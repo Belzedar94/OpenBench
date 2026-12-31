@@ -31,7 +31,10 @@
 //! between and the numbers are calculated the same way (`av2_proof::saved`).
 //! After [`KEEP_DAYS`] the start rebuilds anyway: the incremental numbers have
 //! caps, and small differences would add up.  `AV2_KEEP_PROOF_TABLE=0` turns
-//! both halves off.
+//! both halves off.  While they are read, a batch is only collected: on the
+//! empty tables the first one read tens of thousands of positions from the
+//! disk, 50 s in which nobody could write (30-Dec-2026), for numbers that the
+//! install threw away three seconds after the start.
 use av2_model::{BlobRef, Claim, Core, Edge, Ext, Fingerprint, GraphRead, PosId};
 use av2_proof::rebuild::{RebuildReport, Scope};
 use av2_proof::{ProofTable, SharedProofs};
@@ -117,6 +120,8 @@ pub type CommittedCalls = (Vec<Vec<PosId>>, u64, f64, Vec<PosId>);
 pub struct RebuildSlot {
     /// Proof calls of the batches committed since the build started.
     pub collecting: Option<Vec<CommittedCalls>>,
+    /// The saved tables are being read: a few seconds.
+    pub reading: bool,
     /// The tables, once built (installed by the next commit).
     pub ready: Option<Vec<Built>>,
     /// Set once installed: (rows per campaign, calls replayed).
@@ -126,6 +131,14 @@ pub struct RebuildSlot {
 }
 
 pub type SharedRebuild = Arc<Mutex<RebuildSlot>>;
+
+/// Whether the tables of the moment are about to be replaced, so that a
+/// batch's refresh of them is lost work: [`on_commit`] replays it on the new
+/// ones.
+pub fn replaced_soon(slot: &SharedRebuild) -> bool {
+    let s = slot.lock().unwrap_or_else(|e| e.into_inner());
+    s.reading || s.ready.is_some()
+}
 
 /// Called by the writer after each commit (`PipelineRules::after_commit`),
 /// after the batch's own incremental refresh: keep the batch's calls while
@@ -233,7 +246,10 @@ pub fn spawn(
     slot: SharedRebuild,
     saved: Option<std::path::PathBuf>,
 ) -> std::thread::JoinHandle<()> {
-    slot.lock().unwrap().collecting = Some(Vec::new());
+    {
+        let mut s = slot.lock().unwrap();
+        (s.collecting, s.reading) = (Some(Vec::new()), saved.is_some());
+    }
     // Read after the line above: a batch committed in between is collected,
     // and makes the saved tables not count; none can be missed.
     let (seq0, positions0) = (reader.applied_seq(), reader.read(|v| v.len()));
@@ -255,12 +271,13 @@ pub fn spawn(
                         });
                         let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
                         s.rebuilt = rebuilt;
-                        s.ready = Some(built.collect());
+                        (s.ready, s.reading) = (Some(built.collect()), false);
                         return;
                     }
                     Err(e) => eprintln!("av2-server: the saved proof tables do not count ({e}): calculating them"),
                 }
             }
+            slot.lock().unwrap_or_else(|e| e.into_inner()).reading = false;
             let started = unix_now();
             let g = LiveGraph::new(reader);
             let seq = g.0.applied_seq();

@@ -1,5 +1,5 @@
 //! The positions of a checked provari proof (`docs/FORMAT.md` of provari
-//! 0.8.0, format version 2, atomic only).
+//! 0.10.0, format versions 2 and 3, atomic only).
 //!
 //! `provari check` says that a proof holds and how many positions it has, not
 //! which ones.  A proof holds only the winner's moves, as indices in an order
@@ -9,12 +9,17 @@
 //! its header.  It is no replacement for the check: call it on a proof that
 //! provari accepted.
 //!
+//! Version 3 takes a position and its mirror image as one, and without pawns
+//! and castling rights all eight ways to turn it ([`Turned`]).  A listing has
+//! the positions as the lines meet them, each on its own.
+//!
 //! [`Walked::list`] then gives the positions from the root down, breadth
 //! first, up to a number of positions with the winner to move.
 
 use shakmaty::fen::Fen;
 use shakmaty::variant::Atomic;
-use shakmaty::{CastlingMode, Color, EnPassantMode, KnownOutcome, Move, MoveList, Outcome, Position, PositionError, Setup};
+use shakmaty::{CastlingMode, Color, EnPassantMode, KnownOutcome, Move, MoveList, Outcome, Position, PositionError, Role, Setup, Square};
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read;
 
@@ -68,6 +73,7 @@ pub struct Walked {
     /// Positions proved, a position met with two counters counted twice, as
     /// the checker's `won_positions` counts them.
     pub won: u64,
+    images: bool,
     proven: HashMap<Setup, Step>,
 }
 
@@ -98,12 +104,19 @@ struct Header {
     tablebases: usize,
     moves: u32,
     positions: usize,
+    /// Version 3: the images of a position count as one.
+    images: bool,
 }
 
 fn header(line: &[u8]) -> Result<Header, String> {
     let head: serde_json::Value = serde_json::from_slice(line).map_err(|e| format!("not a proof: {e}"))?;
-    if head["provari"] != 2 || head["variant"] != "atomic" {
-        return Err("not an atomic proof of format version 2".into());
+    let images = match head["provari"].as_u64() {
+        Some(2) => false,
+        Some(3) => true,
+        _ => return Err("not a proof of format version 2 or 3".into()),
+    };
+    if head["variant"] != "atomic" {
+        return Err("not an atomic proof".into());
     }
     let number = |key: &str| head[key].as_u64().ok_or(format!("a bad {key}"));
     let root = head["root"].as_str().ok_or("a bad root")?.to_owned();
@@ -115,7 +128,7 @@ fn header(line: &[u8]) -> Result<Header, String> {
         Some(_) => return Err("a bad attacker".into()),
     };
     let moves = u32::try_from(number("moves")?).ok().filter(|m| *m <= MOST_MOVES).ok_or("too many moves")?;
-    Ok(Header { root, attacker, tablebases: number("tablebases")? as usize, moves, positions: number("positions")? as usize })
+    Ok(Header { root, attacker, tablebases: number("tablebases")? as usize, moves, positions: number("positions")? as usize, images })
 }
 
 /// The pieces of the tablebases a proof stands on (0: none, or no proof).
@@ -158,6 +171,74 @@ fn place(pos: &Atomic) -> Setup {
     setup.halfmoves = 0;
     setup.fullmoves = std::num::NonZeroU32::MIN;
     setup
+}
+
+/// One of the eight ways to turn a board: left for right, then upside down,
+/// then along the long diagonal, a bit each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Turned(u8);
+
+impl Turned {
+    fn square(self, mut sq: Square) -> Square {
+        if self.0 & 1 != 0 {
+            sq = sq.flip_horizontal();
+        }
+        if self.0 & 2 != 0 {
+            sq = sq.flip_vertical();
+        }
+        if self.0 & 4 != 0 { sq.flip_diagonal() } else { sq }
+    }
+
+    /// The square that [`Turned::square`] took there.
+    fn back(self, mut sq: Square) -> Square {
+        if self.0 & 4 != 0 {
+            sq = sq.flip_diagonal();
+        }
+        if self.0 & 2 != 0 {
+            sq = sq.flip_vertical();
+        }
+        if self.0 & 1 != 0 { sq.flip_horizontal() } else { sq }
+    }
+
+    fn setup(self, mut s: Setup) -> Setup {
+        if self.0 & 1 != 0 {
+            s.board.flip_horizontal();
+        }
+        if self.0 & 2 != 0 {
+            s.board.flip_vertical();
+        }
+        if self.0 & 4 != 0 {
+            s.board.flip_diagonal();
+        }
+        s.ep_square = s.ep_square.map(|sq| self.square(sq));
+        s
+    }
+}
+
+/// A move with its squares somewhere else.  No position with castling rights
+/// is ever turned, so castling stays as it is.
+fn moved(m: Move, to: impl Fn(Square) -> Square) -> Move {
+    match m {
+        Move::Normal { role, from, capture, to: at, promotion } => Move::Normal { role, from: to(from), capture, to: to(at), promotion },
+        Move::EnPassant { from, to: at } => Move::EnPassant { from: to(from), to: to(at) },
+        other => other,
+    }
+}
+
+/// What a walk knows a position by, and how the position was turned for it.
+fn known_by(pos: &Atomic, images: bool) -> (Setup, Turned) {
+    let place = place(pos);
+    let ways = match images {
+        false => 1,
+        true if pos.castles().any() => 1,
+        true if pos.board().pawns().any() => 2,
+        true => 8,
+    };
+    let order = |s: &Setup| {
+        let b = &s.board;
+        (Role::ALL.map(|r| u64::from(b.by_role(r))), u64::from(b.white()), s.ep_square)
+    };
+    (0..ways).map(Turned).map(|t| (t.setup(place.clone()), t)).min_by_key(|(s, _)| order(s)).expect("the position itself")
 }
 
 fn show(pos: &Atomic) -> String {
@@ -206,6 +287,7 @@ struct Walker<'a> {
     attacker: Color,
     probe: Option<Probe<'a>>,
     pieces: usize,
+    images: bool,
     indices: &'a [u32],
     read: usize,
     /// Every counter a position was proven at, with what held there.
@@ -250,9 +332,14 @@ impl Walker<'_> {
         if counter > LAST_COUNTER {
             return Err(format!("{}: past the 50-move limit", show(pos)));
         }
-        let place = place(pos);
+        let (place, turned) = known_by(pos, self.images);
+        // Version 2 takes a win up to the counter it was met at, the first of
+        // the shortest; version 3 as far as it holds, the one that holds
+        // furthest.
         let known = self.proven.get(&place).and_then(|at| {
-            at.iter().filter(|(c, s)| *c >= counter && s.length <= budget).min_by_key(|(_, s)| s.length).map(|(_, s)| (s.length, s.holds))
+            let fits = at.iter().filter(|(c, s)| if self.images { s.holds } else { *c } >= counter && s.length <= budget);
+            let best = fits.min_by_key(|(_, s)| (s.length, Reverse(if self.images { s.holds } else { 0 })));
+            best.map(|(_, s)| (s.length, s.holds))
         });
         if let Some(found) = known {
             return Ok(found);
@@ -260,11 +347,13 @@ impl Walker<'_> {
         if self.won >= self.most {
             return Err(format!("more than {} positions", self.most));
         }
-        if !self.line.insert(place.clone()) {
+        // The writers of version 2 never came back to a position.
+        if !self.images && !self.line.insert(place.clone()) {
             return Err(format!("{}: a line repeats it", show(pos)));
         }
-        let step = self.proves(pos, legal, budget)?;
+        let mut step = self.proves(pos, legal, budget)?;
         self.line.remove(&place);
+        step.mv = step.mv.map(|m| moved(m, |sq| turned.square(sq)));
         self.won += 1;
         self.proven.entry(place).or_default().push((counter, step));
         Ok((step.length, step.holds))
@@ -356,7 +445,7 @@ impl Walker<'_> {
             return Ok((0, 0));
         }
         let place = place(pos);
-        if !self.line.insert(place.clone()) {
+        if !self.images && !self.line.insert(place.clone()) {
             return Err(format!("{}: a line repeats it", show(pos)));
         }
         let (mut longest, mut holds) = (0, LAST_COUNTER);
@@ -383,6 +472,7 @@ pub fn walk(bytes: &[u8], probe: Option<Probe>, most: usize) -> Result<Walked, S
         attacker: h.attacker,
         probe,
         pieces: h.tablebases,
+        images: h.images,
         indices: &indices,
         read: 0,
         proven: HashMap::new(),
@@ -410,11 +500,20 @@ pub fn walk(bytes: &[u8], probe: Option<Probe>, most: usize) -> Result<Walked, S
         .into_iter()
         .filter_map(|(p, at)| Some((p, at.into_iter().map(|(_, s)| s).min_by_key(|s| (s.length, LAST_COUNTER.saturating_sub(s.holds)))?)))
         .collect();
-    Ok(Walked { root, attacker_white: h.attacker == Color::White, moves: h.moves, tablebases: h.tablebases, won, proven })
+    Ok(Walked { root, attacker_white: h.attacker == Color::White, moves: h.moves, tablebases: h.tablebases, won, images: h.images, proven })
 }
 
 impl Walked {
-    /// Distinct positions with the winner to move.
+    /// What the proof says of a position with the winner to move, its move as
+    /// the position stands.
+    fn step(&self, pos: &Atomic) -> Option<Step> {
+        let (key, turned) = known_by(pos, self.images);
+        let s = self.proven.get(&key)?;
+        Some(Step { mv: s.mv.map(|m| moved(m, |sq| turned.back(sq))), ..*s })
+    }
+
+    /// Distinct positions with the winner to move; images count as one in
+    /// version 3.
     pub fn distinct(&self) -> usize {
         self.proven.len()
     }
@@ -478,7 +577,7 @@ impl Lister<'_> {
         if let Some(&i) = self.at.get(&key) {
             return i;
         }
-        let step = self.walked.proven.get(&key).copied();
+        let step = self.walked.step(&pos);
         let i = self.row(&pos, key, step);
         self.out.winner_rows += 1;
         self.queue.push_back((pos, i));
@@ -490,7 +589,7 @@ impl Lister<'_> {
     fn loser(&mut self, pos: &Atomic) -> usize {
         let i = self.row(pos, place(pos), None);
         let replies: Vec<(Move, Atomic)> = in_order(pos).into_iter().map(|m| (m, after(pos, m))).collect();
-        if replies.iter().all(|(_, next)| self.walked.proven.contains_key(&place(next))) {
+        if replies.iter().all(|(_, next)| self.walked.step(next).is_some()) {
             for (m, next) in replies {
                 let j = self.winner(next);
                 self.out.rows[i].next.push((uci(m), j));

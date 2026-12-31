@@ -147,6 +147,10 @@ pub struct Task {
     /// without it is logged as it always was.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub trusted_only: bool,
+    /// Adopted past the common places (`backlog::ADOPT_WAITING_MAX`): only
+    /// the author's own workers run it ([`Task::own_extra`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_only: bool,
 }
 
 impl Task {
@@ -184,7 +188,14 @@ impl Task {
             created,
             requested_at: None,
             trusted_only: false,
+            own_only: false,
         }
+    }
+
+    /// Kept for the workers of the author.  Once somebody else asks for the
+    /// position too, it is a request like the others.
+    pub fn own_extra(&self) -> bool {
+        self.own_only && self.source == Source::User && self.also.is_empty()
     }
 
     /// v1 `backers` (Q-1.6).

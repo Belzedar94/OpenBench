@@ -107,8 +107,8 @@
       if (!input.checked) return;
       applyEval(input.value);
       try {
-        if (input.value === 'white') {
-          window.localStorage.setItem(evalKey, 'white');
+        if (input.value === 'stm') {
+          window.localStorage.setItem(evalKey, 'stm');
         } else {
           window.localStorage.removeItem(evalKey);
         }
@@ -125,7 +125,12 @@
   const boardLight = document.getElementById('settings-board-l');
   const boardDark = document.getElementById('settings-board-d');
   const boardReset = document.getElementById('settings-board-reset');
-  const BOARD_DEFAULT = {l: '#f0d9b5', d: '#b58863'};
+  // The stylesheet has the pair of the site's colours.
+  function boardDefault() {
+    const style = getComputedStyle(root);
+    return {l: style.getPropertyValue('--sq-l').trim(),
+            d: style.getPropertyValue('--sq-d').trim()};
+  }
 
   function applyBoard(colours) {
     if (colours) {
@@ -151,7 +156,7 @@
   }
 
   function syncBoard() {
-    const colours = storedBoard() || BOARD_DEFAULT;
+    const colours = storedBoard() || boardDefault();
     if (boardLight) boardLight.value = colours.l;
     if (boardDark) boardDark.value = colours.d;
   }
@@ -177,7 +182,7 @@
   // listens for 'atomicdb-arrow' to repaint the arrow while the picker moves.
   const arrowKey = 'atomicdb-arrow';
   const arrowPicker = document.getElementById('settings-board-arrow');
-  const ARROW_DEFAULT = '#15781b';
+  const ARROW_DEFAULT = root.dataset.look === 'classic' ? '#15781b' : '#ff9d2e';
 
   function storedArrow() {
     try {

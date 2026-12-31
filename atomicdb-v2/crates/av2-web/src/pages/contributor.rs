@@ -60,6 +60,14 @@ pub fn queue_receipt(query: &HashMap<String, String>, is_self: bool) -> Option<(
             None,
         ));
     }
+    if let Some(n) = query.get("front").filter(|n| digits(n)) {
+        let n: u64 = n.parse().unwrap_or(0);
+        let text = match n {
+            0 => "Nothing of that batch was waiting, so nothing changed.".to_string(),
+            _ => format!("Moved {n} request{} to the front of your queue.", s(n)),
+        };
+        return Some((text, None));
+    }
     if let Some(cleared) = query.get("cleared").filter(|c| digits(c)) {
         let count: u64 = cleared.parse().unwrap_or(0);
         let handed: u64 = query.get("handed").filter(|h| digits(h)).and_then(|h| h.parse().ok()).unwrap_or(0);
@@ -362,10 +370,7 @@ fn queue_section(c: &ContributorView, is_self: bool, owner: &str, receipt: Optio
                         Some(p) => view! { <span class="t" title="Place in the visitor queue: how many requests are served before this one">{format!("#{p}")}</span> }.into_any(),
                         None => view! { <span class="t" title="No place yet: this request is outside the band the workers serve right now">"\u{2013}"</span> }.into_any(),
                     };
-                    let wait = view! {
-                        " \u{b7} "<span title=crate::format::ETA_WAIT_TITLE>{format!("est. wait {}", crate::format::eta(q.eta_secs))}</span>
-                    };
-                    let opening = (!q.opening.is_empty()).then(|| view! { " \u{b7} "<span title="Last named Atomic opening on this line">{q.opening.clone()}</span> });
+                    let opening = (!q.opening.is_empty()).then(|| view! { <strong title="Last named opening on this line">{q.opening.clone()}</strong>" " });
                     let when = (!q.when.is_empty()).then(|| format!(" \u{b7} asked {}", q.when));
                     let backers = (q.backers > 0)
                         .then(|| format!(" \u{b7} {} more {} asked for this", q.backers, if q.backers == 1 { "person" } else { "people" }));
@@ -387,9 +392,9 @@ fn queue_section(c: &ContributorView, is_self: bool, owner: &str, receipt: Optio
                         }
                     });
                     view! {
-                        <li>{place}" "
+                        <li>{place}" "{opening}
                             <a class="qline" href=play_href(&q.key, &q.play) title=q.full.clone()>{q.san.clone()}</a>" "
-                            <span class="contrib-when">{format!("\u{a0}{} nodes", human(q.budget))}{wait}{opening}{when}{backers}{background}</span>
+                            <span class="contrib-when">{format!("\u{a0}{} nodes", human(q.budget))}{when}{backers}{background}</span>
                             {withdraw}</li>
                     }
                 })
@@ -537,7 +542,7 @@ pub fn render(c: ContributorView, is_self: bool, query: &HashMap<String, String>
                     view! {
                         <tr>
                             <td>{name}<div class="dim contrib-spec">{r.when.clone()}</div></td>
-                            <td><a class="qline" href=format!("/atomicdb/explore/{}/", r.key) title=r.full.clone()>{r.san.clone()}</a></td>
+                            <td><a class="qline" href=play_href(&r.key, &r.play) title=r.full.clone()>{r.san.clone()}</a></td>
                             <td><span class=format!("chip {css}")></span>{r.status.clone()}</td>
                         </tr>
                     }
@@ -573,7 +578,7 @@ pub fn render(c: ContributorView, is_self: bool, query: &HashMap<String, String>
             </section>
         }
     });
-    Page { meta: Meta { title, suggestions_link: true, ..Default::default() }, main_class: "", body, scripts: vec![] }
+    Page { meta: Meta { title, ..Default::default() }, main_class: "", body, scripts: vec![] }
 }
 
 /// v1's inline "Show all N workers" script, verbatim.

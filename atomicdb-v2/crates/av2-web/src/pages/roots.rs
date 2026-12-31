@@ -5,7 +5,7 @@
 //! Not yet: the best-record chart (`_root_chart.html`, needs the progress
 //! snapshots) and the main line by day.
 
-use super::{Page, html};
+use super::{Page, help, html};
 use crate::format::pawns_white;
 use crate::pages::shell::Meta;
 use crate::read::*;
@@ -14,19 +14,16 @@ use leptos::prelude::*;
 /// v1 `value_h`: pawns from White's side, or the verdict.
 pub fn value_h(value: Option<i32>, status: Option<Status>) -> String {
     match status {
-        Some(Status::WhiteWin) => "White win".into(),
-        Some(Status::BlackWin) => "Black win".into(),
-        Some(Status::Draw) => "Draw".into(),
+        Some(s) if s.is_closed() => crate::format::result_words(s.v1()).into(),
         _ => value.map(pawns_white).unwrap_or_else(|| "\u{2014}".into()),
     }
 }
 
-/// [`value_h`] with the mate length of a win (`mate`, plies): `White win · M30`.
-fn solved_h(value: Option<i32>, status: Option<Status>, mate: Option<u32>) -> String {
-    let v = value_h(value, status);
-    match (status, mate) {
-        (Some(Status::WhiteWin | Status::BlackWin), Some(m)) => format!("{v} \u{b7} {}", crate::format::verdict_mate(m)),
-        _ => v,
+/// [`value_h`] with the mate length of a win (`mate`, plies): `+M30`.
+pub(super) fn solved_h(value: Option<i32>, status: Option<Status>, mate: Option<u32>) -> String {
+    match status {
+        Some(s) if s.is_closed() => crate::format::solved_text(s, mate),
+        _ => value_h(value, status),
     }
 }
 
@@ -36,6 +33,72 @@ fn solved_h(value: Option<i32>, status: Option<Status>, mate: Option<u32>) -> St
 fn mate_rank(value: i32, mate: Option<u32>) -> f64 {
     let m = f64::from(mate.unwrap_or(u32::from(u16::MAX)));
     if value < 0 { m } else { -m }
+}
+
+/// Days the graph of a row goes back.
+pub const GRAPH_DAYS: u32 = 30;
+
+/// The value a row had `ago` days ago, from the days it changed.
+fn value_at(days: &[(u32, i32)], ago: u32) -> Option<i32> {
+    days.iter().rev().find(|d| d.0 >= ago).map(|d| d.1)
+}
+
+/// How far the value moved in the last 7 days, in centipawns; of a position
+/// kept for less, since its first day.  `None` with no days, and for a
+/// solved position (its value is a verdict).
+fn week(r: &RootRow) -> Option<i32> {
+    if r.status.is_some_and(Status::is_closed) {
+        return None;
+    }
+    let then = value_at(&r.days, 7).or_else(|| r.days.first().map(|d| d.1))?;
+    // A proof that was taken back is no eval to measure from.
+    (then.abs() < 10_000).then(|| r.value.map(|v| v - then)).flatten()
+}
+
+const GRAPH_W: f64 = 72.0;
+const GRAPH_H: f64 = 20.0;
+
+/// The tiny graph of a row: a step line over the last [`GRAPH_DAYS`] days,
+/// each row on its own scale (at least one pawn tall, so that noise stays
+/// flat).  `None` with fewer than two days.
+fn graph(r: &RootRow) -> Option<String> {
+    // A verdict is drawn at the edge of the evals.
+    let open: Vec<i32> = r.days.iter().map(|d| d.1).filter(|v| v.abs() < 10_000).collect();
+    let (lo, hi) = (*open.iter().min()?, *open.iter().max()?);
+    if r.days.len() < 2 {
+        return None;
+    }
+    let pad = (100 - (hi - lo)).max(0) / 2;
+    let (lo, hi) = (f64::from(lo - pad), f64::from(hi + pad));
+    let x = |ago: u32| GRAPH_W * (1.0 - f64::from(ago.min(GRAPH_DAYS)) / f64::from(GRAPH_DAYS));
+    let y = |v: i32| 1.5 + (GRAPH_H - 3.0) * (hi - f64::from(v).clamp(lo, hi)) / (hi - lo).max(1.0);
+    let mut path = String::new();
+    for &(ago, v) in &r.days {
+        path.push_str(&if path.is_empty() { format!("M{:.1} {:.1}", x(ago), y(v)) } else { format!("H{:.1}V{:.1}", x(ago), y(v)) });
+    }
+    path.push_str(&format!("H{GRAPH_W}"));
+    Some(path)
+}
+
+/// The change of the last 7 days and its colour.
+pub(super) fn week_words(r: &RootRow) -> (String, &'static str) {
+    match week(r) {
+        Some(0) => ("0.00".to_string(), "dim"),
+        Some(m) => (pawns_white(m), if m > 0 { "up" } else { "down" }),
+        None => ("\u{2014}".to_string(), "dim"),
+    }
+}
+
+/// The graph and the 7 days of a row, a column each (Max, 28-Dec-2026).
+fn week_cell(r: &RootRow) -> impl IntoView + use<> {
+    let line = graph(r).map(|d| {
+        view! { <svg class="row-graph" viewBox=format!("0 0 {GRAPH_W} {GRAPH_H}") width=GRAPH_W height=GRAPH_H aria-hidden="true"><path d=d/></svg> }
+    });
+    let (words, css) = week_words(r);
+    view! {
+        <td class="n">{line}</td>
+        <td class="n week-cell" title=r.changes.map(|c| format!("The value has changed {c} times"))><span class=css>{words}</span></td>
+    }
 }
 
 /// `Y-m-d H:i` of an ISO time (UTC).
@@ -77,11 +140,17 @@ pub fn preview(san: &str) -> String {
 /// against it in `store_site::live`).
 pub const PLAY_LINK_MAX_PLIES: usize = 150;
 
+/// `Y-m-d` of an ISO time (UTC).
 fn day(iso: &str) -> String {
     iso.get(..10).unwrap_or_default().to_string()
 }
 
-fn url(r: &RootRow) -> String {
+/// The moves of a named opening: the line people reach it by, or its own.
+pub(super) fn moves(r: &RootRow) -> String {
+    r.route_san.clone().filter(|l| !l.is_empty()).unwrap_or_else(|| r.line_san.clone())
+}
+
+pub(super) fn url(r: &RootRow) -> String {
     if r.route.is_empty() || r.route.len() > PLAY_LINK_MAX_PLIES {
         format!("/atomicdb/explore/{}/", r.key)
     } else {
@@ -90,17 +159,13 @@ fn url(r: &RootRow) -> String {
 }
 
 fn at_cell(v: String, at: &Option<String>) -> impl IntoView + use<> {
-    let at = at.as_deref().map(minute);
+    let at = at.as_deref().map(day);
     view! { <td class="n">{v}{at.map(|a| view! { <div class="dim contrib-spec" style="white-space:normal">{a}</div> })}</td> }
-}
-
-fn changes(c: Option<u64>) -> String {
-    c.map(|c| c.to_string()).unwrap_or_else(|| "\u{2014}".into())
 }
 
 /// Columns of the openings table (v1 `roots.SORTS`): the name and whether a
 /// click sorts it highest first.  In the header's order.
-const SORTS: [(&str, bool); 6] = [("name", false), ("disputed", true), ("now", true), ("best", true), ("worst", false), ("changes", true)];
+const SORTS: [(&str, bool); 6] = [("name", false), ("disputed", true), ("now", true), ("best", true), ("worst", false), ("week", true)];
 
 /// v1 `_attach_votes` `dispute`: `(down, -share of thumbs up)` of a name
 /// with a vote, `None` otherwise.
@@ -135,7 +200,7 @@ fn sort_openings(mut rows: Vec<RootRow>, sort: &str) -> (Vec<RootRow>, &'static 
             "now" => r.value.map(|v| (f64::from(v), mate_rank(v, r.mate))),
             "best" => r.best_value.map(|v| (f64::from(v), mate_rank(v, r.best_mate))),
             "worst" => r.worst_value.map(|v| (f64::from(v), mate_rank(v, r.worst_mate))),
-            "changes" => r.changes.map(|v| (v as f64, 0.0)),
+            "week" => week(r).map(|v| (f64::from(v.abs()), 0.0)),
             _ => dispute(r).map(|(d, s)| (f64::from(d), s)),
         }
     };
@@ -171,7 +236,6 @@ pub fn render_voted(v: RootsView, sort: &str, voted: &str) -> Page {
     let (openings, column, descending) = sort_openings(v.openings.clone(), sort);
     // What the vote buttons send back (v1 `context['sort']`).
     let sort = if SORTS.iter().any(|(k, _)| *k == sort.trim_start_matches('-')) { sort.to_string() } else { "name".to_string() };
-    let since = v.since.as_deref().map(day);
     // v1: each header sorts by its column; the column in force flips.
     let link = |k: &str, default_descending: bool| {
         if k != column {
@@ -190,24 +254,7 @@ pub fn render_voted(v: RootsView, sort: &str, voted: &str) -> Page {
     let head = SORTS.map(|(k, d)| (link(k, d), arrow(k)));
     let n_openings = openings.len();
     let body = html(move || {
-        let rows = v
-            .positions
-            .iter()
-            .enumerate()
-            .map(|(i, r)| {
-                let indent = (r.route.len() >= 2).then_some("padding-left:1.6rem");
-                let label = if i == 0 { view! { <strong>{r.label.clone()}</strong> }.into_any() } else { r.label.clone().into_any() };
-                view! {
-                    <tr>
-                        <td style=indent><a href=url(r)>{label}</a></td>
-                        <td class="n">{solved_h(r.value, r.status, r.mate)}</td>
-                        {at_cell(solved_h(r.best_value, r.best_status, r.best_mate), &r.best_at)}
-                        {at_cell(solved_h(r.worst_value, r.worst_status, r.worst_mate), &r.worst_at)}
-                        <td class="n dim">{changes(r.changes)}</td>
-                    </tr>
-                }
-            })
-            .collect_view();
+        let first_moves = super::first_moves::view(&v);
         let main_line = match &v.main_line {
             Some(l) => view! {
                 <p>
@@ -254,8 +301,7 @@ pub fn render_voted(v: RootsView, sort: &str, voted: &str) -> Page {
         let open_rows = openings
             .iter()
             .map(|r| {
-                let spec_text = r.route_san.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| r.line_san.clone());
-                let mut spec = spec_text.clone();
+                let mut spec = moves(r);
                 if r.community {
                     if !spec.is_empty() {
                         spec.push_str(" \u{b7} ");
@@ -295,7 +341,7 @@ pub fn render_voted(v: RootsView, sort: &str, voted: &str) -> Page {
                         <td class="n">{solved_h(r.value, r.status, r.mate)}</td>
                         {at_cell(solved_h(r.best_value, r.best_status, r.best_mate), &r.best_at)}
                         {at_cell(solved_h(r.worst_value, r.worst_status, r.worst_mate), &r.worst_at)}
-                        <td class="n dim">{changes(r.changes)}</td>
+                        {week_cell(r)}
                     </tr>
                 }
             })
@@ -305,41 +351,44 @@ pub fn render_voted(v: RootsView, sort: &str, voted: &str) -> Page {
             view! { <a href=format!("?sort={}#openings", h[i].0) title=title>{label}</a>{h[i].1} }
         };
         view! {
-            <h2 style="margin-top:0">"Start position and first moves"</h2>
-            <p class="dim campaign-lede">
-                "Each value is the one the explorer shows for that position, in pawns and from White's side. A solved position shows as White win, Black win or Draw, and a win shows the length of its mate: M30 is mate in 30. "
-                {match since {
-                    Some(d) => format!("Best and worst are the highest and lowest value each position has had since {d}, with the time it first got there (UTC)."),
-                    None => "Best and worst start with the first values recorded.".to_string(),
-                }}
-                " Once a position is solved, they show its shortest and longest mate instead: the shortest is the best of a White win, the longest the best of a Black win. The same for every "<a href="#openings">"named opening"</a>" further down."
-            </p>
-            <div class="contrib-scroll">
-                <table class="lb-table"><tbody>
-                    <tr><th>"Position"</th><th class="n">"Now"</th><th class="n">"Best"</th><th class="n">"Worst"</th><th class="n" title="How many times the value has changed">"Changes"</th></tr>
-                    {rows}
-                </tbody></table>
+            <nav class="page-tabs" aria-label="Sections">
+                <a href="#first-moves">"First moves"</a>
+                <a href="#main-line">"Main line"</a>
+                <a href="#openings">"Named openings"</a>
+            </nav>
+            <script inner_html=TABS_JS></script>
+            {first_moves}
+            <section id="main-line">
+            <div class="with-help">
+                <h2>"Main line"</h2>
+                {help("About the main line", view! {
+                    <p>{format!("The best known move at each step from the start position, until a solved position or {} plies. Recorded every hour.", v.max_plies)}</p>
+                })}
             </div>
-            <h2>"Main line"</h2>
-            <p class="dim campaign-lede">{format!("From the start position, the best known move at each step, until a solved position or {} plies. Recorded every hour.", v.max_plies)}</p>
             {main_line}
             {chart}
             <details id="main-line-by-day">
-                <summary style="cursor:pointer"><h2 style="display:inline-block">"Main line by day"</h2></summary>
-                <p class="dim campaign-lede">{format!("The last recording of each day (UTC), for the last {} days.", v.history_days)}</p>
+                <summary><h2 style="display:inline-block">"Main line by day"</h2></summary>
                 {history}
             </details>
-            <h2 id="openings">"Named openings"</h2>
-            <p class="dim campaign-lede">
-                {format!("Every position the opening catalogue names, and every position a community name has been approved for, {n_openings} in all, followed the same way: the value the explorer shows, from White's side, and the highest and lowest it has had since it was first recorded. A name approved here joins the list as soon as it is approved. Click a column to sort.")}
-            </p>
-            <p class="dim campaign-lede" id="name-votes">
-                {format!("Do you like a name? Give it a thumbs up or a thumbs down: one vote per person and name, and pressing your thumb again takes the vote back. A name with at least {} votes, three quarters of them down, goes under review: it is put to a poll in the ", v.name_min_votes)}
-                <strong>"#opening-names"</strong>
-                " channel of our Discord, and a moderator decides whether to keep it, go back to the catalogue name, remove it or rename it. Sort by "
-                <a href=format!("?sort={}#openings", head[1].0)>"most disputed"</a>
-                " to see the names with the most thumbs down."
-            </p>
+            </section>
+            <section id="openings">
+            <div class="with-help">
+                <h2>"Named openings"</h2>
+                {help("About the named openings", view! {
+                    <p>{format!("The {n_openings} positions with a name, from the opening catalogue or from the community. In pawns, from White's side. M30 is mate in 30.")}</p>
+                    <p>"Best and worst are the highest and lowest value so far, with the day; for a solved position, its shortest and longest mate. The last column is the change in the last 7 days."</p>
+                })}
+                <details class="help" name="help" id="name-votes">
+                    <summary>"How votes work"</summary>
+                    <div>
+                        <p>"One vote per person and name. Press your thumb again to take it back."</p>
+                        <p>{format!("A name with {} votes or more, three quarters of them down, goes to a poll in ", v.name_min_votes)}<strong>"#opening-names"</strong>" on Discord. A moderator then decides."</p>
+                        <p><a href=format!("?sort={}#openings", head[1].0)>"Show the most disputed names"</a></p>
+                    </div>
+                </details>
+            </div>
+            <input type="search" id="opening-filter" class="page-filter" placeholder="Find a name or a line" aria-label="Find a name or a line" hidden=true/>
             {vote_message.map(|m| view! { <p class="campaign-status" role="status">{m}</p> })}
             <div class="contrib-scroll">
                 <table class="lb-table namevote-table" data-votes-url="/atomicdb/names/votes/"><tbody>
@@ -349,11 +398,14 @@ pub fn render_voted(v: RootsView, sort: &str, voted: &str) -> Page {
                         <th class="n">{th(2, "Now", None)}</th>
                         <th class="n">{th(3, "Best", None)}</th>
                         <th class="n">{th(4, "Worst", None)}</th>
-                        <th class="n">{th(5, "Changes", Some("How many times the value has changed"))}</th>
+                        <th class="n">"30 days"</th>
+                    <th class="n">{th(5, "7 days", Some("The biggest moves first"))}</th>
                     </tr>
                     {open_rows}
                 </tbody></table>
             </div>
+            </section>
+            <script inner_html=FILTER_JS></script>
         }
     });
     Page {
@@ -361,13 +413,74 @@ pub fn render_voted(v: RootsView, sort: &str, voted: &str) -> Page {
         main_class: "",
         body,
         // v1 loads name-votes.js on this page.
-        scripts: vec!["/static/atomicdb/name-votes.js"],
+        scripts: vec!["/static/atomicdb/name-votes.js", "/static/atomicdb/first-moves.js"],
     }
 }
+
+/// One section at a time (seaside_cliff, 27-Dec-2026).  The address keeps
+/// working as before: `#openings`, `#op-<key>`, `#name-votes`,
+/// `#main-line-by-day` and `?sort=` open their own section.  Without
+/// JavaScript the page shows them all.
+const TABS_JS: &str = r##"(function () {
+  var root = document.documentElement;
+  function show() {
+    var h = location.hash.slice(1);
+    var now = h === "openings" || h === "name-votes" || h.slice(0, 3) === "op-" ? "openings"
+      : h.slice(0, 9) === "main-line" ? "main-line"
+      : !h && location.search.indexOf("sort=") > 0 ? "openings" : "first-moves";
+    root.dataset.rootsTab = now;
+    document.querySelectorAll(".page-tabs a").forEach(function (a) {
+      if (a.hash === "#" + now) a.setAttribute("aria-current", "true");
+      else a.removeAttribute("aria-current");
+    });
+    var target = h && document.getElementById(h);
+    if (target && target.tagName === "DETAILS") target.open = true;
+    return target;
+  }
+  show();
+  window.addEventListener("hashchange", function () {
+    var target = show();
+    if (target && target.tagName !== "SECTION") target.scrollIntoView();
+  });
+}());"##;
+
+/// The box that narrows the 500 names.
+const FILTER_JS: &str = r##"(function () {
+  var box = document.getElementById("opening-filter");
+  if (!box) return;
+  box.hidden = false;
+  box.addEventListener("input", function () {
+    var words = box.value.toLowerCase().split(/\s+/).filter(Boolean);
+    document.querySelectorAll('tr[id^="op-"]').forEach(function (row) {
+      var text = row.cells[0].textContent.toLowerCase();
+      row.hidden = !words.every(function (w) { return text.indexOf(w) >= 0; });
+    });
+  });
+}());"##;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Max, 27-Dec-2026: how far a row moved in 7 days, and its graph.
+    #[test]
+    fn a_row_shows_its_week() {
+        let row = |days: &[(u32, i32)], value, status| RootRow {
+            days: days.to_vec(),
+            value: Some(value),
+            status: Some(status),
+            ..Default::default()
+        };
+        let r = row(&[(40, 100), (9, 150), (3, 180), (0, 200)], 200, Status::Unknown);
+        assert_eq!(week(&r), Some(50));
+        assert_eq!(graph(&r).as_deref(), Some("M0.0 18.5H50.4V10.0H64.8V4.9H72.0V1.5H72"));
+        // Kept for two days only: since the first.
+        assert_eq!(week(&row(&[(2, 100), (1, 90)], 90, Status::Unknown)), Some(-10));
+        assert_eq!((week(&row(&[], 90, Status::Unknown)), graph(&row(&[(0, 90)], 90, Status::Unknown))), (None, None));
+        // Solved: no number, and the graph ends at its edge.
+        let r = row(&[(9, 700), (1, 10_000)], 10_000, Status::WhiteWin);
+        assert_eq!((week(&r), graph(&r).as_deref()), (None, Some("M50.4 10.0H69.6V1.5H72")));
+    }
 
     #[test]
     fn values() {
@@ -375,8 +488,8 @@ mod tests {
         assert_eq!(value_h(None, Some(Status::Draw)), "Draw");
         assert_eq!(value_h(None, None), "\u{2014}");
         assert_eq!(minute("2026-11-18T14:39:15.027802+00:00"), "2026-11-18 14:39");
-        assert_eq!(solved_h(Some(10_000), Some(Status::WhiteWin), Some(59)), "White win \u{b7} M30");
-        assert_eq!(solved_h(Some(-10_000), Some(Status::BlackWin), None), "Black win");
+        assert_eq!(solved_h(Some(10_000), Some(Status::WhiteWin), Some(59)), "+M30");
+        assert_eq!(solved_h(Some(-10_000), Some(Status::BlackWin), None), "Black wins");
         assert_eq!(solved_h(Some(1184), Some(Status::Unknown), Some(59)), "+11.84");
     }
 

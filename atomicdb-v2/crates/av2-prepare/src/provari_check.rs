@@ -33,18 +33,19 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// The pinned release (the deploy config pins its binary by sha256).
-pub const PROVARI_VERSION: &str = "0.8.0";
-pub const PROVARI_COMMIT: &str = "8f8c47be0bf3d3e0fd4065a2c16d86dbe2b19d96";
-/// The proof format the server reads (FORMAT.md, version 2).
-pub const FORMAT_VERSION: u64 = 2;
+pub const PROVARI_VERSION: &str = "0.10.0";
+pub const PROVARI_COMMIT: &str = "e9cfa8a38bc2f7cb34ac3aac8ea76da2c2ee4c11";
+/// The proof formats the server reads (FORMAT.md): provari writes version 2
+/// up to 0.9.0 and version 3 from 0.10.0 on.
+pub const FORMAT_VERSIONS: std::ops::RangeInclusive<u64> = 2..=3;
 /// Spec, "Limits": compressed size, positions, check time (under the 300 s
 /// that nginx waits for an answer).
 pub const MAX_PROOF_BYTES: usize = 4 << 20;
-pub const MAX_POSITIONS: u64 = 20_000_000;
+pub const MAX_POSITIONS: u64 = 50_000_000;
 pub const WALL_SECONDS: u64 = 270;
-/// provari's checker walks 2,000 positions a MB (USAGE.md): the memory of a
+/// provari's checker walks 5,000 positions a MB (USAGE.md): the memory of a
 /// walk of `MAX_POSITIONS`.
-pub const MEMORY_MB: u64 = MAX_POSITIONS / 2_000;
+pub const MEMORY_MB: u64 = MAX_POSITIONS / 5_000;
 /// What the process may take besides the walk (code, the 256 MB stack of the
 /// checking thread, buffers).
 pub const OVERHEAD_MB: u64 = 1_024;
@@ -170,6 +171,9 @@ pub struct Checker {
     /// The server's Atomic Syzygy WDL directories, and the most pieces they cover.
     pub tablebases: Vec<PathBuf>,
     pub tb_max_men: u32,
+    /// AtomicDB's own pawn tables, for a provari that reads them
+    /// (`PROVARI_OWN`); empty for the released one.
+    pub own_tables: Vec<PathBuf>,
     /// Where each check gets its own scratch directory.
     pub work_dir: PathBuf,
 }
@@ -217,6 +221,7 @@ impl Checker {
             limits: Limits::default(),
             tablebases: Vec::new(),
             tb_max_men: 0,
+            own_tables: Vec::new(),
             work_dir: std::env::temp_dir(),
         };
         c.verify_binary()?;
@@ -244,13 +249,18 @@ impl Checker {
     /// Check `blob` as a proof of a win from `fen` (the position's FEN; the
     /// proof's root must be the same position, counters aside).
     pub fn check(&self, blob: &[u8], fen: &str) -> Verdict {
-        match self.check_inner(blob, fen) {
+        self.check_within(blob, fen, self.limits.wall)
+    }
+
+    /// [`Checker::check`] with another wall clock than its own.
+    pub fn check_within(&self, blob: &[u8], fen: &str, wall: Duration) -> Verdict {
+        match self.check_inner(blob, fen, wall) {
             Ok(r) => Verdict::Accepted(r),
             Err(reason) => Verdict::Rejected(reason),
         }
     }
 
-    fn check_inner(&self, blob: &[u8], fen: &str) -> Result<Report, String> {
+    fn check_inner(&self, blob: &[u8], fen: &str, wall: Duration) -> Result<Report, String> {
         if blob.is_empty() {
             return Err("the proof file is empty".into());
         }
@@ -258,8 +268,9 @@ impl Checker {
             return Err(format!("the proof is {} bytes; at most {MAX_PROOF_BYTES} are accepted", blob.len()));
         }
         let h = parse_header(blob)?;
-        if h.provari != FORMAT_VERSION {
-            return Err(format!("the proof is in format version {}; the server reads version {FORMAT_VERSION}", h.provari));
+        if !FORMAT_VERSIONS.contains(&h.provari) {
+            let (first, last) = FORMAT_VERSIONS.into_inner();
+            return Err(format!("the proof is in format version {}; the server reads versions {first} to {last}", h.provari));
         }
         if h.variant != "atomic" {
             return Err(format!("the proof is for {}, not atomic", h.variant));
@@ -278,7 +289,7 @@ impl Checker {
             return Err(format!("the proof's root ({}) is not this position", h.root));
         }
         let started = Instant::now();
-        let line = self.run(blob, h.tablebases > 0)?;
+        let line = self.run("check", blob, h.tablebases > 0, wall)?;
         let seconds = started.elapsed().as_secs_f64();
         let error = line.get("error").and_then(Value::as_str).unwrap_or("").to_string();
         match line.get("valid") {
@@ -307,7 +318,7 @@ impl Checker {
             positions: h.positions,
             won_positions: line.get("won_positions").and_then(Value::as_u64).unwrap_or(0),
             highest_counter: line.get("highest_counter").and_then(Value::as_u64),
-            version: PROVARI_VERSION.into(),
+            version: if self.own_tables.is_empty() { PROVARI_VERSION.into() } else { format!("{PROVARI_VERSION}+own") },
             commit: PROVARI_COMMIT.into(),
             sha256: self.sha256.clone(),
             seconds,
@@ -315,8 +326,14 @@ impl Checker {
         })
     }
 
-    /// One `provari check` run: its JSON verdict line.
-    fn run(&self, blob: &[u8], tables: bool) -> Result<Value, String> {
+    /// What `provari line` says of an accepted proof: its first move, the
+    /// replies with their lengths, and the longest line.
+    pub fn line(&self, blob: &[u8], wall: Duration) -> Result<Value, String> {
+        self.run("line", blob, parse_header(blob)?.tablebases > 0, wall)
+    }
+
+    /// One run of `provari check` or `provari line`: its JSON line.
+    fn run(&self, what: &str, blob: &[u8], tables: bool, wall: Duration) -> Result<Value, String> {
         self.verify_binary()?;
         #[cfg(unix)]
         if unsafe { libc::geteuid() } == 0 {
@@ -336,12 +353,18 @@ impl Checker {
         let err = std::fs::File::create(scratch.0.join("err")).map_err(|e| e.to_string())?;
         let mut cmd = Command::new(&self.bin);
         // No `--seconds`: the wall clock below is the one time limit.
-        cmd.arg("check").args(["--variant", "atomic"]).args(["--memory", &self.limits.memory_mb.max(1).to_string()]);
+        cmd.arg(what);
+        if what == "check" {
+            cmd.args(["--variant", "atomic"]).args(["--memory", &self.limits.memory_mb.max(1).to_string()]);
+        }
         if tables {
             let joined = std::env::join_paths(&self.tablebases).map_err(|e| format!("tablebase paths: {e}"))?;
             cmd.arg("--tablebases").arg(joined);
         }
         cmd.arg("proof.pvr").current_dir(&scratch.0).env_clear().stdin(Stdio::null()).stdout(out).stderr(err);
+        if !self.own_tables.is_empty() {
+            cmd.env("PROVARI_OWN", std::env::join_paths(&self.own_tables).map_err(|e| format!("our tables' paths: {e}"))?);
+        }
         #[cfg(windows)]
         if let Some(root) = std::env::var_os("SystemRoot") {
             cmd.env("SystemRoot", root);
@@ -359,14 +382,14 @@ impl Checker {
                 return Err(format!("cannot cap provari's memory: {e}"));
             }
         };
-        let deadline = Instant::now() + self.limits.wall;
+        let deadline = Instant::now() + wall;
         let status = loop {
             match child.try_wait() {
                 Ok(Some(s)) => break s,
                 Ok(None) if Instant::now() >= deadline => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(format!("provari did not finish within {} s", self.limits.wall.as_secs_f64()));
+                    return Err(format!("provari did not finish within {} s", wall.as_secs_f64()));
                 }
                 Ok(None) => std::thread::sleep(Duration::from_millis(10)),
                 Err(e) => {

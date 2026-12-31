@@ -1,5 +1,10 @@
 # Stage (a): landing a search (`av2-landing`)
 
+v1 is gone since 8-Dec-2026.  What brought its data over and compared the two
+(the follower, the shadow, the golden replays, the Python shim, the queue import
+and the cut-over scripts) left the repository on 29-Dec-2026; commit 2322ceec is
+the last one with it.
+
 Phase 3 of `docs/atomicdb/v2-plan.md`, steps 3, 4 and 9 of `rules-spec.md`
 section 16: what happens when a worker's search result lands. v1:
 `ingest_queue.apply_job` and `ingest.ingest_analysis` with their helpers.
@@ -229,6 +234,8 @@ A line whose raw `info depth` is below `LandEnv::min_line_depth`
 writes no value: no claim (CLM-1.1), no part in the pass's eval (EXP-2.1),
 no place in the showcase (EXP-2.3 arbitrates the other lines). Its mate
 proof still goes to the closure doors, so a proved line closes as before. A
+line that ends in mate counts at any depth: it is what stopped the search
+(without this, production ran with the threshold off from 8 to 27-Dec-2026). A
 pass with nothing but such lines adds no `nodes_invested` (it is not a search
 of the position, so a claim the position holds cannot start to count as
 searched); `visits` and `time_invested` still move and the pass history keeps

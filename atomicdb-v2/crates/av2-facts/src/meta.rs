@@ -31,6 +31,9 @@ pub type Row = serde_json::Map<String, serde_json::Value>;
 fn proposed() -> String {
     "PROPOSED".to_string()
 }
+fn yes() -> bool {
+    true
+}
 fn new_kind() -> String {
     "NEW".to_string()
 }
@@ -125,6 +128,26 @@ pub enum MetaOp {
         #[serde(default)]
         kind: Option<String>,
     },
+    /// The description of an opening suggested, or the author's own waiting
+    /// one sent again (the row of that id is written whole).
+    DescriptionSuggest {
+        id: u64,
+        key: String,
+        text: String,
+        #[serde(default)]
+        link: String,
+        #[serde(default)]
+        suggested_by: String,
+        #[serde(default)]
+        ip: String,
+    },
+    /// A description decided: `APPROVED` (the one approved before it on the
+    /// position becomes `REPLACED`), `REJECTED` or `REMOVED`.
+    DescriptionResolve {
+        id: u64,
+        status: String,
+        resolved_by: String,
+    },
     /// `OpeningRoute` written (upsert by key).
     RouteSet {
         key: String,
@@ -208,6 +231,38 @@ pub enum MetaOp {
         account: String,
         notify_ready: bool,
     },
+    /// What the bell tells the account (Max and math_god, 27-Dec-2026).
+    NoticePref {
+        account: String,
+        mate: bool,
+        eval: bool,
+        /// How far the eval has to move, in centipawns.
+        eval_cp: u32,
+        batch: bool,
+        single: bool,
+        /// One of the account's computers stopped (Max, 28-Dec-2026).
+        #[serde(default = "yes")]
+        workers: bool,
+        /// Only mates of at least this many moves (seaside_cliff,
+        /// 28-Dec-2026); 0 is every one.
+        #[serde(default)]
+        mate_min: u32,
+    },
+    /// What a requested search changed on its position: the value before and
+    /// after from White's side, and the status it left (`UNKNOWN` while
+    /// open).  The writer logs it for the searches people asked for, on a
+    /// position that was open; the bell's notices are derived from it.
+    AnalysisNews {
+        task: u64,
+        #[serde(default)]
+        before: Option<i32>,
+        #[serde(default)]
+        after: Option<i32>,
+        status: String,
+        /// The mate's length in plies from the position, when it is known.
+        #[serde(default)]
+        mate: Option<u16>,
+    },
     /// How many replies "Request N unanalysed" asks for by default
     /// (seaside_cliff, 9-Dec-2026): `None` is all of them (the button's
     /// cap), as before the setting existed.
@@ -222,6 +277,59 @@ pub enum MetaOp {
     Discreet {
         account: String,
         discreet: bool,
+    },
+    /// The account follows a position, or stops (Max, 27-Dec-2026): the
+    /// moves it came by, and the value and status the page showed then.
+    Follow {
+        account: String,
+        key: String,
+        #[serde(default)]
+        route: String,
+        #[serde(default)]
+        value: Option<i32>,
+        #[serde(default)]
+        status: String,
+        on: bool,
+    },
+    /// What a player says of an endgame (jean_heibig, 29-Dec-2026): the
+    /// `result` (v1 status word), how `sure` (3 provable, 2 confident,
+    /// 1 intuition), and why.  One note per account and position, written
+    /// again when it changes.  The evals, mates and counts never read it.
+    Note {
+        account: String,
+        key: String,
+        result: String,
+        sure: u8,
+        #[serde(default)]
+        tags: Vec<String>,
+        #[serde(default)]
+        why: String,
+    },
+    /// The account takes its note back.
+    NoteGone {
+        account: String,
+        key: String,
+    },
+    /// The value and status a followed position has now, for the bells of
+    /// the accounts that follow it.  The server logs it when it changed
+    /// enough for one of them.
+    FollowNews {
+        key: String,
+        #[serde(default)]
+        value: Option<i32>,
+        status: String,
+    },
+    /// A line sweep of the account ended by itself, for its bell (Max,
+    /// 28-Dec-2026): `state` is `finished`, `cap` or `solved`.
+    SweepEnded {
+        account: String,
+        key: String,
+        #[serde(default)]
+        route: String,
+        state: String,
+        /// Its searches that came back, and how many solved their position.
+        searches: u32,
+        solved: u32,
     },
 
     // --------------------------------------------------------- trust, claims

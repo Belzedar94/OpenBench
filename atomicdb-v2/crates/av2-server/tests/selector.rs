@@ -27,6 +27,8 @@ fn lease_req(account: &str, machine: &str, now: i64, n: u64) -> LeaseReq {
         token: format!("tok-{machine}-{n}"),
         max_budget: None,
         tb: false,
+        batch: 0,
+        only: None,
     }
 }
 

@@ -10,7 +10,7 @@ mod v1_common;
 
 use av2_chess as chess;
 use av2_landing::link::DoorOutcome;
-use av2_landing::verify::{Buy, VerifyOutcome, WalkEnv, enqueue_pv_verification, prepare_walk};
+use av2_landing::verify::{Buy, VerifyOutcome, WalkEnv, enqueue_pv_verification, line_of, prepare_walk};
 use av2_model::{Closure, Ext, GraphRead, GraphWrite, PosId, Proof, Status};
 use av2_queue::consts::{BUDGET_LADDER, REQUEST_BUDGET_LADDER};
 use av2_queue::{GraphEnv, Input, NoRefill, Output, QueueConfig, QueueState, Source, TState, VerifyState};
@@ -169,6 +169,22 @@ fn walks_the_whole_line_and_queues_one_task_per_position() {
         assert_eq!(try_child(&g, parent, uci), Some(id), "{uci} without its edge");
         parent = id;
     }
+}
+
+/// A new search of the position gives a line another number, past the third
+/// too; the walk says which position it waits for and the nodes it had.
+#[test]
+fn a_line_is_found_again_under_its_new_number() {
+    let (mut g, root, mut env) = start();
+    let first = ["e2e4", "d2d4", "c2c4", "b1c3", "g1f3"];
+    store(&mut g, root, Value::Array(first.iter().map(|m| analysis(&[m], None)).collect()));
+    let now = |g: &MemGraph, m: &str, was: usize| line_of(g, root, m, was);
+    assert_eq!((now(&g, "e2e4", 1), now(&g, "g1f3", 1), now(&g, "c2c4", 5)), (Some(1), Some(5), Some(3)));
+    assert_eq!(now(&g, "h2h4", 2), None);
+    let there = pos(&mut g, &line_fens(&["g1f3"])[0]);
+    set_ext(&mut g, there, |e| e.nodes_invested = 7);
+    let out = verify(&mut g, &mut env, root, "ana", 5);
+    assert_eq!((out.next, out.first.as_str()), (Some((there, 7)), "g1f3"));
 }
 
 /// test_pv_verify.py::EnqueuePvVerificationTests::test_a_withdrawn_request_on_the_line_is_bought_again

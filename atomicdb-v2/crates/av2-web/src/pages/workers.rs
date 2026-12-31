@@ -7,7 +7,7 @@
 //! ports `active_workers._groups` and `_servers` line by line.
 
 use super::{Page, html};
-use crate::format::{human, query_value};
+use crate::format::{human, query_value, thousands};
 use crate::pages::shell::Meta;
 use crate::read::{FleetWorker, QuietPing, WorkersView};
 use crate::time::{ago, iso_minutes};
@@ -22,6 +22,16 @@ fn s(n: u64) -> &'static str {
 
 fn es(n: u64) -> &'static str {
     if n == 1 { "" } else { "es" }
+}
+
+/// A speed under a "nodes/s" header: always in millions, so the column can
+/// be read down (Max, 28-Dec-2026).
+fn speed(nps: u64) -> String {
+    match nps {
+        0..10_000 => thousands(nps),
+        10_000..1_000_000_000 => format!("{:.2}M", nps as f64 / 1e6),
+        _ => human(nps),
+    }
 }
 
 /// v1 `active_workers._natural`: `box#2` before `box#10`.
@@ -247,7 +257,8 @@ fn rows_table(rows: &[&FleetWorker], quiet: &[Quiet]) -> AnyView {
     let live = rows
         .iter()
         .map(|w| {
-            let mut spec = if w.threads > 0 { format!("{} thread{}", w.threads, s(u64::from(w.threads))) } else { "threads not reported".into() };
+            let mut spec =
+                if w.threads > 0 { format!("{} thread{}", w.threads, s(u64::from(w.threads))) } else { "threads not reported".into() };
             if w.hash_mb > 0 {
                 spec.push_str(&format!(" \u{b7} {} MB hash", w.hash_mb));
             }
@@ -255,10 +266,11 @@ fn rows_table(rows: &[&FleetWorker], quiet: &[Quiet]) -> AnyView {
                 spec.push_str(&format!(" \u{b7} {}", w.os));
             }
             let build = w.build.map(|b| view! { " \u{b7} "<span title="AtomicDB worker build">{format!("build {b}")}</span> });
-            let speed = if w.nps > 0 {
-                view! { {format!("{} nodes/s", human(w.nps))}<div class="dim contrib-spec">{format!("{} search{} in the last hour", human(w.searches), es(w.searches))}</div> }.into_any()
+            let rate = if w.nps > 0 {
+                view! { {speed(w.nps)}<div class="dim contrib-spec">{format!("{} search{}", human(w.searches), es(w.searches))}</div> }
+                    .into_any()
             } else {
-                view! { <span class="dim">"no search finished in the last hour"</span> }.into_any()
+                no_speed()
             };
             let task = match &w.task {
                 // jean_heibig, 21-Dec-2026: a discreet account's request.
@@ -294,10 +306,10 @@ fn rows_table(rows: &[&FleetWorker], quiet: &[Quiet]) -> AnyView {
                 None => view! { <td><span class="chip cold"></span><span class="dim">"between tasks"</span></td><td></td> }.into_any(),
             };
             view! {
-                <tr>
+                <tr data-machine=w.machine.clone() data-owner=w.owner.clone()>
                     <td><strong>{w.machine.clone()}</strong>
                         <div class="dim contrib-spec">{spec}{build}</div></td>
-                    <td>{speed}</td>
+                    <td class="num">{rate}</td>
                     {task}
                 </tr>
             }
@@ -319,7 +331,7 @@ fn rows_table(rows: &[&FleetWorker], quiet: &[Quiet]) -> AnyView {
     view! {
         <div class="contrib-scroll">
             <table class="contrib-workers fleet-workers"><tbody>
-                <tr><th>"Worker"</th><th title="Nodes per second over the searches the worker finished in the last hour">"Speed"</th><th title="The position it is searching right now">"Searching"</th><th title="Who asked for that search">"Requester"</th></tr>
+                <tr><th>"Worker"</th><th class="num" title="Nodes per second over the searches the worker finished in the last hour">"Speed "<span class="fleet-unit">"nodes/s"</span></th><th title="The position it is searching right now">"Searching"</th><th title="Who asked for that search">"Requester"</th></tr>
                 {live}
                 {gone}
             </tbody></table>
@@ -328,12 +340,12 @@ fn rows_table(rows: &[&FleetWorker], quiet: &[Quiet]) -> AnyView {
     .into_any()
 }
 
+fn no_speed() -> AnyView {
+    view! { <span class="dim" title="No search finished in the last hour">"\u{2013}"</span> }.into_any()
+}
+
 fn speed_cell(nps: u64) -> AnyView {
-    if nps > 0 {
-        view! { <span>{format!("{} nodes/s", human(nps))}</span> }.into_any()
-    } else {
-        view! { <span><span class="dim">"no search finished"</span></span> }.into_any()
-    }
+    if nps > 0 { view! { <span>{speed(nps)}</span> }.into_any() } else { view! { <span>{no_speed()}</span> }.into_any() }
 }
 
 fn server_block(sv: &Server<'_>) -> AnyView {
@@ -345,14 +357,14 @@ fn server_block(sv: &Server<'_>) -> AnyView {
     } else {
         "between tasks".into_any()
     };
-    let slots = if sv.quiet > 0 { format!("{}/{} live", sv.live, sv.slots) } else { format!("{} slot{}", sv.live, s(sv.live)) };
+    let slots = if sv.quiet > 0 { format!("{}/{}", sv.live, sv.slots) } else { sv.live.to_string() };
     view! {
         <details class="fleet-server">
             <summary class="fleet-owner-row fleet-server-row">
                 <span class="fleet-owner-name">{sv.name.clone()}" "<span class="dim contrib-spec">{state}</span></span>
                 <span>{slots}" "<span class="dim contrib-spec">{format!("{} thread{}", human(sv.threads), s(sv.threads))}</span></span>
                 {speed_cell(sv.nps)}
-                <span>{format!("{} search{}", human(sv.searches), es(sv.searches))}</span>
+                <span>{human(sv.searches)}</span>
             </summary>
             {rows_table(&sv.workers, &sv.quiet_workers)}
         </details>
@@ -390,9 +402,9 @@ fn group_block(g: &Group<'_>) -> AnyView {
             <summary class="fleet-owner-row">
                 <span class="fleet-owner-name"><a href=format!("/atomicdb/user/{}/", query_value(&g.owner))>{g.owner.clone()}</a>" "
                     <span class="dim contrib-spec">{state}{quiet}</span></span>
-                <span>{format!("{count} worker{}", s(count))}" "<span class="dim contrib-spec">{format!("{} thread{}", human(g.threads), s(g.threads))}</span></span>
+                <span>{count.to_string()}" "<span class="dim contrib-spec">{format!("{} thread{}", human(g.threads), s(g.threads))}</span></span>
                 {speed_cell(g.nps)}
-                <span>{format!("{} search{}", human(g.searches), es(g.searches))}</span>
+                <span>{human(g.searches)}</span>
             </summary>
             {work}
             {inner}
@@ -420,19 +432,23 @@ pub fn render(v: WorkersView) -> Page {
                     s(count), s(accounts), human(threads), s(threads)
                 )}</p>
                 <div class="fleet-owners">
-                    <div class="fleet-owner-row fleet-owner-head"><span>"Account"</span><span>"Workers"</span><span title="Nodes per second of the account's workers added up, over the searches each finished in the last hour">"Speed"</span><span title="Searches the account's workers finished in the last hour">"Last hour"</span></div>
+                    <div class="fleet-owner-row fleet-owner-head"><span>"Account"</span><span>"Workers"</span><span title="Nodes per second of the account's workers added up, over the searches each finished in the last hour">"Speed "<span class="fleet-unit">"nodes/s"</span></span><span title="Searches the account's workers finished in the last hour">"Last hour "<span class="fleet-unit">"searches"</span></span></div>
                     {groups.iter().map(group_block).collect_view()}
                 </div>
             }
             .into_any()
         };
         view! {
-            <h2 style="margin-top:0" title=format!("Every worker with a heartbeat in the last {LIVE_MINUTES} minutes")>"Active workers "
-                <a href="/atomicdb/queue/" style="font-size:.8rem;font-weight:400" title="Requests still waiting for a worker">"queue"</a></h2>
+            {super::contributors::top(None, "")}
             {content}
         }
     });
-    Page { meta: Meta { title: "Active workers \u{b7} AtomicDB".into(), ..Default::default() }, main_class: "", body, scripts: vec![] }
+    Page {
+        meta: Meta { title: "Active workers \u{b7} AtomicDB".into(), ..Default::default() },
+        main_class: "",
+        body,
+        scripts: vec!["worker-stop.js"],
+    }
 }
 
 #[cfg(test)]
@@ -486,6 +502,29 @@ mod tests {
         assert!(html.contains("1.0M nodes"), "the budget stays: {html}");
         assert!(html.contains("open-line") && html.contains("/atomicdb/user/carol/"), "{html}");
         assert!(!html.contains("/atomicdb/explore//"), "no link to an empty key: {html}");
+    }
+
+    /// Max, 30-Dec-2026: "put it in there as a 4th tab".
+    #[test]
+    fn what_runs_now_is_a_tab_of_the_contributors() {
+        let html = render(WorkersView { workers: vec![w("ann", "a1", 100, None)], quiet: vec![], now: 0 }).body.replace("<!>", "");
+        assert!(
+            html.contains(">Contributors</h2>") && html.contains("<a href=\"/atomicdb/workers/\" aria-current=\"true\">Now</a>"),
+            "{html}"
+        );
+        assert!(html.contains("<a href=\"/atomicdb/contributors/\">24 hours</a>") && html.contains("?since=week\">7 days<"), "{html}");
+        assert_eq!(html.matches("aria-current").count(), 1, "{html}");
+    }
+
+    /// Max, 28-Dec-2026: the header has the words, the rows the numbers.
+    #[test]
+    fn a_row_holds_numbers_and_the_header_their_unit() {
+        assert_eq!([961_365, 12_345_678, 1_234, 2_500_000_000].map(speed), ["0.96M", "12.35M", "1,234", "2.50B"]);
+        let ws = vec![w("ann", "a#1", 961_365, None), w("ann", "a#2", 0, None)];
+        let html = render(WorkersView { workers: ws, quiet: vec![], now: 0 }).body;
+        assert!(html.contains("0.96M") && !html.contains("961,365"), "{html}");
+        assert!(!html.contains("0.96M nodes") && !html.contains("2 workers<") && !html.contains("2 slots"), "{html}");
+        assert!(html.contains("No search finished in the last hour"), "{html}");
     }
 
     #[test]

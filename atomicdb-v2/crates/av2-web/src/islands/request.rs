@@ -30,6 +30,9 @@ pub struct Rung {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DepthProps {
     pub rungs: Vec<Rung>,
+    /// The stop the button buys by itself: the slider starts there.
+    #[serde(default)]
+    pub start: usize,
     pub default_label: String,
     pub spent_label: String,
 }
@@ -39,8 +42,8 @@ impl DepthProps {
     /// position was already searched to).
     pub fn title(&self, i: usize) -> String {
         let (label, unit) = match (i, self.rungs.get(i)) {
-            (0, _) | (_, None) => (self.default_label.clone(), "nodes".to_string()),
-            (_, Some(r)) => (r.label.clone(), r.unit.clone()),
+            (_, Some(r)) if i != self.start => (r.label.clone(), r.unit.clone()),
+            _ => (self.default_label.clone(), "nodes".to_string()),
         };
         if self.spent_label.is_empty() {
             format!("{label} {unit}")
@@ -92,6 +95,15 @@ pub struct RequestProps {
     /// (Black to move, signed in).
     #[serde(default)]
     pub add_missing: usize,
+    /// "Upload a proof" stands in the row.
+    pub proof: bool,
+    /// "Sweep line" (`line-sweep.js`).
+    #[serde(default)]
+    pub sweep: bool,
+    /// The big button: its words and how many moves it searches, from the
+    /// top of the table (`multiselect.js`).
+    #[serde(default)]
+    pub all: Option<(String, u32)>,
 }
 
 /// The N of "Request N unanalysed": every unanalysed reply, or the
@@ -113,16 +125,13 @@ pub fn close_lines(losses: &[(u32, i64)], within: Option<i64>) -> Vec<u32> {
 /// The words beside "Request N unanalysed" on a lost position.
 pub const UNEXPLORED_ONLY_NOTE: &str = "searches each unanalysed defence so its mate distance can be measured";
 
-/// The first word of the button that asks for an engine search.  With Black
-/// to move it stands beside "Add all replies", which asks for none, so it
-/// says "Search" (poll of 25-Dec-2026).
-pub fn verb(fen: &str) -> &'static str {
-    if fen.split(' ').nth(1) == Some("b") { "Search" } else { "Request" }
+/// The button that searches the position itself (vote of 30-Dec-2026).
+pub fn idle_label(p: &RequestProps) -> String {
+    if p.exhausted { format!("Search {} lines below", p.subtree_cap) } else { search_label(&p.due_label) }
 }
 
-pub fn idle_label(p: &RequestProps) -> String {
-    let verb = verb(&p.fen);
-    if p.exhausted { format!("{verb} {}\u{d7}128M", p.subtree_cap) } else { format!("{verb} {}", p.due_label) }
+fn search_label(depth: &str) -> String {
+    format!("Search {depth}")
 }
 
 /// v1 button texts for each answer of `request/<key>/`.
@@ -249,6 +258,37 @@ pub fn all_note(a: AllAnswer) -> String {
     format!("\u{2713} {}", parts.join(" \u{b7} "))
 }
 
+/// The largest proof file the server reads (`av2_prepare::provari_check::MAX_PROOF_BYTES`).
+const PROOF_MAX_BYTES: usize = 4 << 20;
+
+/// "Upload a proof" (seaside_cliff, 23-Dec-2026): a provari proof file of
+/// this position, sent by `proof-upload.js` to `POST /atomicdb/api/proof`.
+pub fn proof_box(fen: &str) -> impl IntoView + use<> {
+    view! {
+        <details id="proofup" data-fen=fen.to_string() data-max=PROOF_MAX_BYTES.to_string()>
+            <summary>"Upload a proof"</summary>
+            <p class="dim" style="font-size:.8rem;margin:.4rem 0">
+                "A .pvr file that "<a href="https://github.com/aiorla/provari" rel="noopener">"provari"</a>
+                " made for this position. The server checks the whole proof. If it is correct, the position closes. "
+                <a href="/atomicdb/docs/method/#upload-proof">"How it works"</a>" \u{b7} "
+                <a href="/atomicdb/proofs/">"Uploaded proofs"</a>
+            </p>
+            <p class="reqrow">
+                <input type="file" id="prooffile" accept=".pvr" aria-label="Proof file"/>" "
+                <button type="button" class="reqbtn" id="proofsend" disabled>"Upload and check"</button>
+            </p>
+            <p class="reqnote" id="proofnote" role="status" hidden></p>
+        </details>
+    }
+}
+
+/// Words that end in dots: something is on its way.
+fn busy(words: &str) -> Option<&'static str> {
+    words.ends_with("...").then_some("true")
+}
+
+/// The request row: the big button and "Search position", then the quiet
+/// ones (vote of 30-Dec-2026).
 #[island]
 pub fn RequestRow(props: RequestProps) -> impl IntoView {
     let idle = idle_label(&props);
@@ -266,8 +306,7 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
     let live_text = RwSignal::new(live_text0);
     let live_chip = RwSignal::new(live_chip0);
     let pv_line = RwSignal::new("0".to_string());
-    let then_verify = RwSignal::new(false);
-    let depth_index = RwSignal::new(0usize);
+    let depth_index = RwSignal::new(props.depth.as_ref().map_or(0, |d| d.start));
 
     #[cfg(feature = "hydrate")]
     let ctl = client::Controls {
@@ -286,7 +325,6 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
         live_text,
         live_chip,
         pv_line,
-        then_verify,
         depth_index,
         state: Default::default(),
     };
@@ -296,8 +334,8 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
         Effect::new(move |_| c.start());
     }
     #[cfg(feature = "hydrate")]
-    let (on_req, on_all, on_pv, on_verify) = {
-        let (a, b, c, d) = (ctl.clone(), ctl.clone(), ctl.clone(), ctl.clone());
+    let (on_req, on_all, on_pv) = {
+        let (a, b, c) = (ctl.clone(), ctl.clone(), ctl.clone());
         (
             move |_| a.click_request(),
             // The second click of a double click is not one more request;
@@ -308,30 +346,32 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
                 }
             },
             move |_| c.click_pv(),
-            move |ev: leptos::ev::Event| d.toggle_verify(event_target_checked(&ev)),
         )
     };
     #[cfg(not(feature = "hydrate"))]
-    let (on_req, on_all, on_pv, on_verify) = (|_| {}, |_: leptos::ev::MouseEvent| {}, |_| {}, |_: leptos::ev::Event| {});
+    let (on_req, on_all, on_pv) = (|_| {}, |_: leptos::ev::MouseEvent| {}, |_| {});
     // v1's slider handler: the tooltip and the button name the chosen stop.
     let on_depth = {
         let rungs = props.depth.as_ref().map(|d| d.rungs.clone()).unwrap_or_default();
-        let verb = verb(&props.fen);
         move |ev: leptos::ev::Event| {
             let i: usize = event_target_value(&ev).parse().unwrap_or(0);
             depth_index.set(i);
             if let Some(r) = rungs.get(i)
                 && !req_disabled.get_untracked()
             {
-                req_text.set(format!("{verb} {}", r.label));
+                req_text.set(search_label(&r.label));
             }
         }
     };
 
     let exhausted = props.exhausted;
     let req_title = exhausted.then(|| {
-        format!("Searched to the top of the ladder already: this queues up to {} searches of 128M on the lines below it", props.subtree_cap)
+        format!(
+            "This position had its deepest search already. This asks for up to {} searches of 64M nodes on the lines below it. Press Q",
+            props.subtree_cap
+        )
     });
+    let req_title = req_title.unwrap_or_else(|| "Queues one engine search of this position itself. Press Q".into());
     let only = props.unexplored_only;
     let show_all = props.unexplored > 0;
     let show_pv = props.pv_verify && !only;
@@ -343,47 +383,58 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
     } else {
         "Queues one engine search for each move that no engine has searched yet, the moves not in the tree included. Press U, or U twice for two clicks"
     };
+    let missing = props.add_missing;
+    let (sweep, sweep_key) = (props.sweep, props.key.clone());
+    let all = props.all.clone();
+    // One big button: the moves, or the position when there are none to ask.
+    let req_class = if all.is_some() { "reqbtn" } else { "reqbtn main" };
+    let all_button = show_all.then(|| view! {
+        <button class=if only { "reqbtn main" } else { "reqbtn ghost" } class:sent=move || all_disabled.get() id="allbtn" title=all_title
+            aria-busy=move || busy(&all_text.get()) disabled=move || all_disabled.get() on:click=on_all>{move || all_text.get()}</button>
+    });
+    let (first, second) = if only { (all_button, None) } else { (None, all_button) };
     view! {
-        <p class="reqrow">
-            // `multiselect.js` sends it, as it does the ticked moves.
-            {(props.add_missing > 0).then(|| view! {
-                <button type="button" class="reqbtn" id="msadd"
-                    title="Puts every legal reply in the tree. It requests no search and uses no worker">{format!("Add all replies ({} missing)", props.add_missing)}</button>
-                <span class="reqnote" id="msaddnote" hidden></span>
+        <div class="act-main">
+            {all.map(|(words, n)| view! {
+                <button type="button" class="reqbtn main" id="msmain" data-pick=n.to_string()
+                    title="Queues one engine search for each of these moves, from the top of the table. A move that is in the queue already is not queued twice">{words}</button>
             })}
             {(!only).then(|| view! {
-                <button class="reqbtn" class:sent=move || req_disabled.get() id="reqbtn" title=req_title disabled=move || req_disabled.get() on:click=on_req>
+                <button class=req_class class:sent=move || req_disabled.get() id="reqbtn" title=req_title aria-busy=move || busy(&req_text.get()) disabled=move || req_disabled.get() on:click=on_req>
                     {move || req_text.get()}
                 </button>
             })}
-            {(!exhausted && !only).then(|| view! {
-                <label class="then-verify" title="When this search lands, queue analysis along the line it finds, so the whole line gets checked">
-                    <input type="checkbox" id="thenverify" autocomplete="off" prop:checked=move || then_verify.get() on:change=on_verify/>
-                    " then verify its line"
-                </label>
-            })}
-            {show_all.then(|| view! {
-                <button class="reqbtn" class:sent=move || all_disabled.get() id="allbtn" title=all_title
-                    disabled=move || all_disabled.get() on:click=on_all>{move || all_text.get()}</button>
-            })}
-            {only.then(|| view! { " "<span class="dim unexplored-only">{UNEXPLORED_ONLY_NOTE}</span> })}
+            {first}
+        </div>
+        <div class="act-more">
+            // In sight (math_god, 28-Dec-2026); the settings can hide each button.
             {show_pv.then(|| view! {
-                <button class="reqbtn" class:sent=move || pv_disabled.get() id="pvbtn" title="Walks down a line and queues engine analysis where it is still missing, skipping what is already verified. With no line picked it moves on to the next one when a line is covered end to end; pick a line and it walks that one only"
-                    disabled=move || pv_disabled.get() on:click=on_pv>{move || pv_text.get()}</button>
-            })}
-            {show_lines.then(|| view! {
                 <span class="pvlinechoice">
-                    <label class="pvlinelab" for="pvline">"line"</label>
-                    <select id="pvline" class="pvline" title="Which line of the engine output to walk. The default buys the nearest gap, moving on when a line is covered end to end; pick a line to walk that one and no other"
-                        on:change=move |ev| pv_line.set(event_target_value(&ev))>
-                        <option value="0">"nearest gap"</option>
-                        {lines.into_iter().map(|(i, label)| view! { <option value=i.to_string()>{format!("{i}. {label}")}</option> }).collect_view()}
-                    </select>
+                    <button class="reqbtn ghost" class:sent=move || pv_disabled.get() id="pvbtn" title="Walks down a line and queues engine analysis where it is still missing, skipping what is already verified. With no line picked it moves on to the next one when a line is covered end to end; pick a line and it walks that one only. Press V"
+                        aria-busy=move || busy(&pv_text.get()) disabled=move || pv_disabled.get() on:click=on_pv>{move || pv_text.get()}</button>
+                    {show_lines.then(|| view! {
+                        <select id="pvline" class="pvline" aria-label="Verify PV line" title="Which line of the engine output to walk. The default buys the nearest gap, moving on when a line is covered end to end; pick a line to walk that one and no other"
+                            on:change=move |ev| pv_line.set(event_target_value(&ev))>
+                            <option value="0">"nearest gap"</option>
+                            {lines.into_iter().map(|(i, label)| view! { <option value=i.to_string()>{format!("{i}. {label}")}</option> }).collect_view()}
+                        </select>
+                    })}
                 </span>
             })}
-            " "
-            <span class="reqnote" id="reqnote" role="status" class:spent=move || note_spent.get() class:went=move || note_went.get() hidden=move || note.get().is_empty()>{move || note.get()}</span>
-        </p>
+            {sweep.then(|| view! {
+                <button type="button" class="reqbtn ghost" id="sweepbtn" aria-expanded="false" aria-controls="sweepbox"
+                    title="Asks for every search that is missing down the line from here, and goes on as results come in. Press S">"Sweep line"</button>
+            })}
+            // Beside the request, by the poll of 25-Dec-2026.  `multiselect.js`
+            // sends it, as it does the ticked moves.
+            {(missing > 0).then(|| view! {
+                <button type="button" class="reqbtn ghost" id="msadd"
+                    title="Puts every legal reply in the tree. It requests no search and uses no worker">{format!("Add all replies ({missing} missing)")}</button>
+            })}
+            {second}
+            {only.then(|| view! { <span class="dim unexplored-only">{UNEXPLORED_ONLY_NOTE}</span> })}
+            {props.proof.then(|| proof_box(&props.fen))}
+        </div>
         {depth.map(|d| {
             let max = d.rungs.len().saturating_sub(1).to_string();
             let spent = d.spent_label.clone();
@@ -391,14 +442,14 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
             let (d1, d2) = (d.clone(), d.clone());
             view! {
                 <div class="depthrow">
-                    <label class="depthlab" for="depth">"Depth"</label>
+                    <label class="depthlab" for="depth">"Depth of the search"</label>
                     <span class="depthscale">
-                        <input type="range" id="depth" min="0" max=max step="1" value="0"
+                        <input type="range" id="depth" min="0" max=max step="1" value=d.start.to_string()
                             aria-valuetext=move || {
                                 let i = depth_index.get();
                                 match (i, d1.rungs.get(i)) {
-                                    (0, _) | (_, None) => format!("{} nodes", d1.default_label),
-                                    (_, Some(r)) => format!("{} {}", r.label, r.unit),
+                                    (_, Some(r)) if i != d1.start => format!("{} {}", r.label, r.unit),
+                                    _ => format!("{} nodes", d1.default_label),
                                 }
                             }
                             title=move || d2.title(depth_index.get()) data-spent=spent on:input=on_depth/>
@@ -407,10 +458,14 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
                 </div>
             }
         })}
+        <p class="reqnote" id="msmainnote" role="status" hidden></p>
+        <p class="reqnote" id="msaddnote" hidden></p>
+        <p class="reqnote" id="reqnote" role="status" class:spent=move || note_spent.get() class:went=move || note_went.get() hidden=move || note.get().is_empty()>{move || note.get()}</p>
         <p class="livereq" id="livereq" hidden=move || !live_shown.get()>
             <span class=move || format!("chip {}", live_chip.get()) id="livereq-chip"></span>
             <span id="livereq-text">{move || live_text.get()}</span>
         </p>
+        {sweep.then(|| view! { <div class="sweepbox" id="sweepbox" data-key=sweep_key hidden></div> })}
     }
 }
 
@@ -467,7 +522,6 @@ mod client {
         pub live_text: RwSignal<String>,
         pub live_chip: RwSignal<String>,
         pub pv_line: RwSignal<String>,
-        pub then_verify: RwSignal<bool>,
         /// The depth slider's stop (0: the default rung, nothing sent).
         pub depth_index: RwSignal<usize>,
         pub state: Rc<State>,
@@ -553,6 +607,11 @@ mod client {
             .sum()
     }
 
+    /// A setting of this browser.
+    fn stored(key: &str) -> Option<String> {
+        window().local_storage().ok().flatten()?.get_item(key).ok().flatten()
+    }
+
     fn generation() -> f64 {
         get(&window(), "__av2Gen").as_f64().unwrap_or(0.0)
     }
@@ -567,9 +626,6 @@ mod client {
             self.state.generation.set(generation());
             if self.p.exhausted {
                 *self.state.below.borrow_mut() = Some(self.p.key.clone());
-            }
-            if let Some(s) = window().local_storage().ok().flatten() {
-                self.then_verify.set(s.get_item("atomicdb-then-verify").ok().flatten().as_deref() == Some("1"));
             }
             if self.live_shown.get_untracked() {
                 self.state.live_seen.set(true);
@@ -592,12 +648,7 @@ mod client {
 
         /// The lines that the setting "Verify PV" adds to one click.
         fn close_lines(&self) -> Vec<u32> {
-            let within = window()
-                .local_storage()
-                .ok()
-                .flatten()
-                .and_then(|s| s.get_item("atomicdb-pvwithin").ok().flatten())
-                .and_then(|v| v.parse::<i64>().ok());
+            let within = stored("atomicdb-pvwithin").and_then(|v| v.parse::<i64>().ok());
             close_lines(&self.p.pv_losses, within)
         }
 
@@ -609,13 +660,6 @@ mod client {
             self.note.set(text.to_string());
             self.note_spent.set(spent);
             self.note_went.set(false);
-        }
-
-        pub fn toggle_verify(&self, on: bool) {
-            self.then_verify.set(on);
-            if let Some(s) = window().local_storage().ok().flatten() {
-                let _ = s.set_item("atomicdb-then-verify", if on { "1" } else { "0" });
-            }
         }
 
         fn show_cascade(&self) {
@@ -749,17 +793,17 @@ mod client {
                 return;
             }
             let mut body = vec![("route", play_route())];
-            if self.then_verify.get_untracked() {
-                body.push(("then_verify", "1".into()));
-            }
             if !self.p.exhausted {
+                if stored("atomicdb-then-verify").as_deref() == Some("1") {
+                    body.push(("then_verify", "1".into()));
+                }
                 body.push(("expect", self.p.due_nodes.to_string()));
             }
-            // The slider's stop (v1: index 0 sends nothing).  The searches
+            // The slider's stop (where it starts it sends nothing).  The searches
             // below the position ask first, once per click: a retry after a
             // busy server does not ask again, and "no" leaves the button ready.
             let i = self.depth_index.get_untracked();
-            if let Some(r) = self.p.depth.as_ref().and_then(|d| d.rungs.get(i)).filter(|_| i > 0) {
+            if let Some(r) = self.p.depth.as_ref().filter(|d| i != d.start).and_then(|d| d.rungs.get(i)) {
                 body.push(("budget", r.nodes.to_string()));
                 if r.subtree {
                     if attempt == 0 && !window().confirm_with_message(&r.confirm).unwrap_or(false) {
@@ -1046,7 +1090,7 @@ mod tests {
             "Moved to the front of your queue, waiting for a worker... (~0 ahead)"
         );
         assert_eq!(request_text("already-analyzed", false, None, 512_000_000, "x"), "Already searched to 512.0M");
-        assert_eq!(request_text("saturated", false, None, 0, "Request 78\u{d7}128M"), "Request 78\u{d7}128M");
+        assert_eq!(request_text("saturated", false, None, 0, "Request 78\u{d7}64M"), "Request 78\u{d7}64M");
         assert_eq!(request_text("nonsense", false, None, 0, "x"), "Something went wrong");
         assert_eq!(human_nodes(2_000_000_000), "2.00B");
     }
@@ -1093,12 +1137,8 @@ mod tests {
     #[test]
     fn idle_labels() {
         let mut p = RequestProps { due_label: "128M".into(), subtree_cap: 78, ..Default::default() };
-        assert_eq!(idle_label(&p), "Request 128M");
-        p.exhausted = true;
-        assert_eq!(idle_label(&p), "Request 78\u{d7}128M");
-        p.fen = "4k3/8/8/8/8/8/8/R3K3 b - - 0 1".into();
-        assert_eq!(idle_label(&p), "Search 78\u{d7}128M", "Black to move: beside \"Add all replies\"");
-        p.exhausted = false;
         assert_eq!(idle_label(&p), "Search 128M");
+        p.exhausted = true;
+        assert_eq!(idle_label(&p), "Search 78 lines below");
     }
 }

@@ -16,7 +16,191 @@ fn the_window_is_four_minutes() {
     assert_eq!(LEASE_MINUTES, 4 * MINUTE);
     const { assert!(RESTART_RECYCLE_MINUTES < LEASE_MINUTES) };
     assert_eq!(LEASES_PER_MACHINE, 32);
-    assert_eq!(RELEASE_MAX_LEASES, LEASES_PER_MACHINE + 1);
+    assert_eq!(RELEASE_MAX_LEASES, LEASES_PER_MACHINE * LEASE_BATCH_MAX + 1);
+}
+
+// ------------------------------------------------------------ several small searches in one lease
+
+const B8: u64 = 8_000_000;
+
+/// The ids one lease gives a worker that can hold `batch`.
+fn batch(h: &mut H, machine: &str, session: &str, batch: usize) -> Vec<u64> {
+    let mut r = h.lease_req("alice", machine);
+    (r.session, r.batch) = (session.into(), batch);
+    match h.lease_out(r) {
+        LeaseOut::Task { grant } => vec![grant.id],
+        LeaseOut::Batch { grants } => {
+            assert!(grants.len() > 1);
+            grants.iter().map(|g| g.id).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Max, 29-Dec-2026: the small searches at the head of the queue come
+/// together, in the queue's order, and never past a larger one.
+#[test]
+fn small_searches_come_together() {
+    let mut h = H::new();
+    let ids: Vec<u64> = [B8, B8, B8, B8, B8, B128, B8].iter().map(|&b| h.auto(b)).collect();
+    // The order is the queue's: what one lease after another would give.
+    let mut one = H { ..H::new() };
+    let _: Vec<u64> = [B8, B8, B8, B8, B8, B128, B8].iter().map(|&b| one.auto(b)).collect();
+    let order: Vec<u64> = (0..7).map(|i| batch(&mut one, &format!("m{i}"), "s", 1)[0]).collect();
+    let big = order.iter().position(|id| *id == ids[5]).unwrap();
+    let mut got = Vec::new();
+    let mut n = 0;
+    while got.len() < 7 {
+        let b = batch(&mut h, &format!("box{n}"), "s", 4);
+        assert!(b.len() <= 4 && !b.is_empty());
+        assert!(b.len() == 1 || !b.contains(&ids[5]), "the 128M search comes alone: {b:?}");
+        got.extend(b);
+        n += 1;
+    }
+    assert_eq!(got, order, "the order of the queue");
+    assert_eq!(n, big.div_ceil(4) + 1 + (6 - big).div_ceil(4));
+    // A worker that does not say it, or a server that does not do it.
+    for asked in [0, 1] {
+        let mut h = H::new();
+        h.auto(B8);
+        h.auto(B8);
+        assert_eq!(batch(&mut h, "box", "s", asked).len(), 1);
+    }
+    // Never more than the limit, whatever the worker says.
+    let mut h = H::new();
+    (0..40).for_each(|_| {
+        h.auto(B8);
+    });
+    assert_eq!(batch(&mut h, "box", "s", 1000).len(), LEASE_BATCH_MAX);
+}
+
+/// "Search here": a browser gets the search of the page it shows, whatever is
+/// before it in the queue, and nothing when that position has none.
+#[test]
+fn a_browser_gets_the_search_of_its_position() {
+    let mut h = H::new();
+    let ids: Vec<u64> = (0..4).map(|_| h.auto(B8)).collect();
+    let pos = h.q.task(ids[3]).unwrap().pos;
+    let only = |h: &mut H, machine: &str, pos: u64| {
+        let mut r = h.lease_req("alice", machine);
+        (r.session, r.batch, r.only) = (machine.into(), 4, Some(pos));
+        h.lease_out(r)
+    };
+    let LeaseOut::Task { grant } = only(&mut h, "browser-1", pos) else { panic!("no lease") };
+    assert_eq!((grant.id, grant.pos), (ids[3], pos));
+    // Somebody searches it already; and a position nobody asked for.
+    assert!(matches!(only(&mut h, "browser-2", pos), LeaseOut::Empty));
+    assert!(matches!(only(&mut h, "browser-3", 987_654), LeaseOut::Empty));
+    // The rest of the queue is as it was.
+    assert_eq!(batch(&mut h, "box", "s", 4).len(), 3);
+}
+
+/// The rows kept for the workers of their author keep their place in a
+/// batch, and a large one of them ends it as any other.
+#[test]
+fn a_batch_keeps_the_place_of_the_own_searches() {
+    for large in [false, true] {
+        let mut hs = [H::new(), H::new()];
+        let mut kept = Vec::new();
+        for h in &mut hs {
+            let mine = h.user("alice", B8);
+            for account in ["bob", "bob", "carol"] {
+                h.user(account, B8);
+            }
+            kept = [B8, if large { B128 } else { B8 }, B8]
+                .iter()
+                .map(|&b| {
+                    h.row(b, |t| {
+                        t.source = Source::User;
+                        t.requested_by = "alice".into();
+                        t.own_only = true;
+                    })
+                })
+                .collect();
+            kept.insert(0, mine);
+        }
+        let [mut h, mut one] = hs;
+        let order: Vec<u64> = (0..7).map(|i| batch(&mut one, &format!("m{i}"), "s", 1)[0]).collect();
+        assert_eq!(order[..4], kept, "own requests, the kept ones, then the others");
+        let first = batch(&mut h, "box#0", "s", 6);
+        assert_eq!(first, order[..if large { 2 } else { 6 }]);
+        if large {
+            assert_eq!(batch(&mut h, "box#1", "s", 6), order[2..3]);
+        }
+    }
+}
+
+/// The site says what a worker is at: the next search of its batch once a
+/// result is in.
+#[test]
+fn a_batch_shows_the_search_it_is_at() {
+    let mut h = H::new();
+    (0..4).for_each(|_| {
+        h.user("bob", B8);
+    });
+    let mine = batch(&mut h, "box", "s", 4);
+    assert_eq!(mine.len(), 4);
+    let at = |h: &H| h.q.ping("box", "alice").unwrap().current_task;
+    assert_eq!(at(&h), Some(mine[0]));
+    for i in 0..4 {
+        h.advance(SECOND);
+        let done = SubmitReq { account: "alice".into(), ..h.submit_req(mine[i]) };
+        assert!(matches!(h.submit(done), SubmitOut::Accepted { .. }));
+        assert_eq!(at(&h), mine.get(i + 1).copied());
+    }
+}
+
+/// A batch is one lease: a lost answer brings all of it again, a beat for
+/// one of its searches keeps the others, and a silent worker loses all.
+#[test]
+fn a_batch_lives_and_dies_together() {
+    let mut h = H::new();
+    (0..6).for_each(|_| {
+        h.auto(B8);
+    });
+    let mine = batch(&mut h, "box#0", "one", 4);
+    assert_eq!(mine.len(), 4);
+    h.advance(SECOND);
+    let mut again = batch(&mut h, "box#0", "one", 4);
+    again.sort();
+    let mut all = mine.clone();
+    all.sort();
+    assert_eq!(again, all, "the same lease again");
+    assert!(mine.iter().all(|&id| h.t(id).attempts == 1));
+    // Somebody else's beat names none of them; ours keeps the four.
+    h.advance(2 * MINUTE);
+    let (id, token) = (mine[1], h.t(mine[1]).token.clone());
+    let beat = HeartbeatReq { now: h.now, account: "alice".into(), machine: "box#0".into(), task: Some(id), token, ..Default::default() };
+    h.apply(Input::Heartbeat(beat));
+    h.advance(3 * MINUTE);
+    assert_eq!(h.lease("bob", "other"), Some(*(1..7).collect::<Vec<u64>>().iter().find(|i| !mine.contains(i)).unwrap()));
+    assert!(mine.iter().all(|&id| h.t(id).state == TState::Leased));
+    // One is done, three are left: another session waits, as before.
+    h.complete(mine[0]);
+    assert!(batch(&mut h, "box#0", "two", 4).is_empty());
+    // Silent for the restart window: the slot gets the three again.
+    h.advance(RESTART_RECYCLE_MINUTES + SECOND);
+    let next = batch(&mut h, "box#0", "three", 4);
+    assert!(mine[1..].iter().all(|id| next.contains(id)), "{next:?}");
+    // The last result brings the next lease.
+    for &id in &next {
+        h.complete(id);
+    }
+    assert!(h.lease("alice", "box#0").is_none(), "nothing is left");
+}
+
+/// The cap of a machine counts its slots, not the searches they hold.
+#[test]
+fn a_batch_is_one_lease_of_the_machine() {
+    let mut h = H::new();
+    (0..LEASES_PER_MACHINE * 4 + 4).for_each(|_| {
+        h.auto(B8);
+    });
+    for i in 0..LEASES_PER_MACHINE {
+        assert_eq!(batch(&mut h, &format!("box#{i}"), "s", 4).len(), 4, "slot {i}");
+    }
+    assert!(batch(&mut h, "box#99", "s", 4).is_empty());
+    assert_eq!(batch(&mut h, "other", "s", 4).len(), 4);
 }
 
 /// test_fencing.py::LeaseWindowTests::test_five_silent_minutes_give_the_task_to_somebody_else
@@ -481,7 +665,13 @@ impl Refill for OneShot {
             .0
             .drain(..)
             .take(n)
-            .map(|pos| MintTask { pos, budget: B128, multipv: multipv_for_test(env.visits(pos)), source: Source::Auto, arm: String::new() })
+            .map(|pos| MintTask {
+                pos,
+                budget: SERVER_PICKED_MIN_NODES,
+                multipv: multipv_for_test(env.visits(pos)),
+                source: Source::Auto,
+                arm: String::new(),
+            })
             .collect();
         MintPlan { tasks, ..Default::default() }
     }
@@ -498,7 +688,7 @@ fn refill_from_an_empty_queue() {
     let p = h.pos();
     h.refill = Box::new(OneShot(vec![p]));
     let id = h.lease("w", "m").unwrap();
-    assert_eq!(h.t(id).budget, B128);
+    assert_eq!(h.t(id).budget, SERVER_PICKED_MIN_NODES);
     assert_eq!(h.t(id).source, Source::Auto);
     assert_eq!(h.t(id).state, TState::Leased);
 

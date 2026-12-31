@@ -6,7 +6,7 @@
 use crate::{Out, Result, emit_closure};
 use av2_model::record::NO_SLACK;
 use av2_model::{Closure, GraphRead, GraphWrite, Key, PosId, Status};
-use av2_prepare::tb::{PreparedTb, ServerTables};
+use av2_prepare::tb::{OWN_MEN, PreparedTb, ServerTables};
 use av2_rules::climb::{ClimbEnv, ClimbReport, climb};
 use av2_rules::effects::ClosureSource;
 use av2_rules::exact::slack_from_dtz;
@@ -15,8 +15,9 @@ use serde_json::Value;
 /// TB-2.4 `_apply_prepared_tb(key, prepared)`: close `pos` from a validated
 /// table result, then climb from it (cascade, backed values).  False, with
 /// nothing written, when the prepared result is not this position's, or the
-/// position closed, changed or stopped being TB-shaped meanwhile.  Proof,
-/// `mate_in`, `won_line` and `best_move` are not touched.
+/// position closed, changed or stopped being TB-shaped meanwhile.  `mate_in`
+/// is written when the mate length tables hold the position; proof, `won_line`
+/// and `best_move` are not touched.
 pub fn apply_prepared_tb(
     g: &mut dyn GraphWrite,
     env: &mut ClimbEnv,
@@ -30,26 +31,46 @@ pub fn apply_prepared_tb(
         return Ok(None);
     }
     let mut c = g.core(pos);
-    if !c.is_open() || fen != prepared.fen || !av2_chess::tb_applicable(&fen, 6) {
+    if !c.is_open() || fen != prepared.fen || !av2_chess::tb_applicable(&fen, if prepared.own { OWN_MEN } else { 6 }) {
         return Ok(None);
     }
     let stm_white = fen.split_whitespace().nth(1) == Some("w");
     let status = av2_chess::wdl_to_status(prepared.wdl, stm_white);
     c.set_status(status, Closure::Tb, c.proof());
     c.clock_slack = if status == Status::Draw { NO_SLACK } else { slack_from_dtz(prepared.dtz) };
+    if let Some(m) = prepared.mate {
+        c.mate_in = m;
+    }
     g.put_core(pos, c)?;
     let slack = if c.clock_slack == NO_SLACK { Value::Null } else { Value::from(c.clock_slack) };
-    emit_closure(
-        g,
-        env,
-        pos,
-        vec![
-            ("dtz".into(), prepared.dtz.map(Value::from).unwrap_or(Value::Null)),
-            ("dtz_verified".into(), Value::Bool(prepared.dtz_verified)),
-            ("clock_slack".into(), slack),
-        ],
-    );
+    let mut extra = vec![
+        ("dtz".into(), prepared.dtz.map(Value::from).unwrap_or(Value::Null)),
+        ("dtz_verified".into(), Value::Bool(prepared.dtz_verified)),
+        ("clock_slack".into(), slack),
+    ];
+    if prepared.own {
+        extra.push(("own_tables".into(), Value::Bool(true)));
+    }
+    emit_closure(g, env, pos, extra);
     Ok(Some(climb(g, &[pos], &[pos], env)?))
+}
+
+/// Write the tables' mate lengths to positions already closed by the tables,
+/// then climb from the ones that changed.  Returns how many did.
+pub fn write_lengths(g: &mut dyn GraphWrite, env: &mut ClimbEnv, rows: &[(PosId, u16)]) -> Result<u64> {
+    let mut changed = Vec::new();
+    for &(pos, mate) in rows {
+        let mut c = g.core(pos);
+        if c.closure() == Closure::Tb && matches!(c.status(), Status::WhiteWin | Status::BlackWin) && c.mate_in != mate {
+            c.mate_in = mate;
+            g.put_core(pos, c)?;
+            changed.push(pos);
+        }
+    }
+    if !changed.is_empty() {
+        climb(g, &changed, &changed, env)?;
+    }
+    Ok(changed.len() as u64)
 }
 
 /// One PENDING task, as the queue lists them for the sweep (task id order).
@@ -101,7 +122,7 @@ pub fn plan_tb_sweep(
             continue;
         }
         let Some(fen) = g.fen(t.pos) else { continue };
-        if !av2_chess::tb_applicable(&fen, tables.server_max_men) {
+        if !tables.covers(&fen) {
             continue;
         }
         order.push(t.pos);

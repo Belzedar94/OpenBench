@@ -47,7 +47,38 @@ pub fn migrate(c: &Connection) -> rusqlite::Result<()> {
             )));
         }
     }
-    Ok(())
+    let old: bool =
+        c.query_row("SELECT NOT EXISTS(SELECT 1 FROM pragma_table_info('notice_pref') WHERE name = 'workers')", [], |r| r.get(0))?;
+    if old {
+        // An account that wants no notice at all gets none of the new ones.
+        c.execute_batch(
+            "ALTER TABLE notice_pref ADD COLUMN workers INTEGER NOT NULL DEFAULT 1;
+             UPDATE notice_pref SET workers = 0 WHERE NOT (mate OR eval OR batch OR single);",
+        )?;
+    }
+    let old: bool =
+        c.query_row("SELECT NOT EXISTS(SELECT 1 FROM pragma_table_info('notice_pref') WHERE name = 'mate_min')", [], |r| r.get(0))?;
+    if old {
+        c.execute_batch("ALTER TABLE notice_pref ADD COLUMN mate_min INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    fill_request_totals(c)
+}
+
+/// The requests made before `request_total` existed, counted once (one pass
+/// over the index `task_requester`).
+fn fill_request_totals(c: &Connection) -> rusqlite::Result<()> {
+    if get(c, "request_totals")?.is_some() {
+        return Ok(());
+    }
+    let tx = c.unchecked_transaction()?;
+    tx.execute_batch(
+        "DELETE FROM request_total;
+         INSERT INTO request_total(account, asked, done, first)
+             SELECT requested_by, SUM(state <> 'CANCELLED'), SUM(state = 'COMPLETED'), MIN(id) FROM task
+             WHERE requested_by > '' AND source = 'USER' GROUP BY requested_by;",
+    )?;
+    set(&tx, "request_totals", "1")?;
+    tx.commit()
 }
 
 pub fn get(c: &Connection, name: &str) -> rusqlite::Result<Option<String>> {

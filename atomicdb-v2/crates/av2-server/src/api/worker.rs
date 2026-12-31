@@ -20,8 +20,8 @@ use av2_queue::protocol::{
     parse_threads, parse_worker_build, sha_field, trim_lines, validate_lines,
 };
 use av2_queue::{
-    HeartbeatOut, HeartbeatReq, Input, LeaseOut, LeaseReq, Output, ReleaseReq, SolveAcquireReq, SolveHeartbeatReq, SolveSubmitOut,
-    SolveSubmitReq, SolveVerdict, Source, SubmitOut, SubmitReq, Telemetry,
+    HeartbeatOut, HeartbeatReq, Input, LeaseGrant, LeaseOut, LeaseReq, Output, ReleaseReq, SolveAcquireReq, SolveHeartbeatReq,
+    SolveSubmitOut, SolveSubmitReq, SolveVerdict, Source, SubmitOut, SubmitReq, Telemetry,
 };
 use av2_view::json::Json;
 use base64::Engine;
@@ -70,6 +70,20 @@ fn auth(st: &ApiState, f: &Form) -> Option<Account> {
     st.auth(f.str("username"), f.str("password"))
 }
 
+/// Who calls a worker's door: a worker signs in with every call; a browser
+/// that searches the page it shows ("Search here") has the site's session, and
+/// then the call must come from the site's own pages.
+fn who(st: &ApiState, req: &Req, f: &Form) -> Result<Account, Resp> {
+    let signs_in = !f.str("username").is_empty() || !f.str("password").is_empty();
+    if signs_in || req.method != "POST" || req.cookie("sessionid").is_none() {
+        return auth(st, f).ok_or_else(bad_credentials);
+    }
+    match super::site::csrf_check(st, req) {
+        Some(refused) => Err(refused),
+        None => super::site::session_user(st, req).ok_or_else(bad_credentials),
+    }
+}
+
 /// `request.POST.get('machine', user.username)[:64]` (`_touch_worker`).
 fn machine_of(f: &Form, user: &Account) -> String {
     cut(f.get("machine").unwrap_or(&user.username), 64)
@@ -83,6 +97,12 @@ fn telemetry(f: &Form) -> Telemetry {
         os: cut(f.str("os"), 64),
         worker_build: parse_worker_build(f.get("worker_build")),
     }
+}
+
+/// Whether this worker's owner stopped it (`worker_stop.rs`).
+fn told_to_stop(st: &ApiState, f: &Form, user: &Account) -> bool {
+    let age = f.get("age").and_then(|a| a.parse::<u32>().ok()).map(|s| i64::from(s) * 1000);
+    st.stops.told(&user.username, &machine_of(f, user), age, st.now())
 }
 
 fn queue_input(st: &ApiState, input: Input) -> Result<(Output, u64), Resp> {
@@ -122,66 +142,145 @@ pub fn live_moves(g: &dyn GraphRead, pos: PosId) -> Vec<String> {
 /// the same code with an empty form and is answered 403.
 pub fn lease(st: &ApiState, req: &Req) -> Resp {
     let f = req.form();
-    let Some(user) = auth(st, &f) else { return bad_credentials() };
+    let user = match who(st, req, &f) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    match next_tasks(st, &f, &user) {
+        Ok(tasks) => {
+            // Else a browser's worker would wait for a position that never
+            // comes; the others hear it at their next heartbeat.
+            let stop = tasks.is_empty() && told_to_stop(st, &f, &user);
+            let mut out = vec![("tasks", Json::Arr(tasks))];
+            if stop {
+                out.push(("stop", Json::Bool(true)));
+            }
+            Resp::json(200, &obj(out))
+        }
+        Err(r) => r,
+    }
+}
+
+/// The lease of `f`: its task, or none when there is no work for it.
+fn next_tasks(st: &ApiState, f: &Form, user: &Account) -> Result<Vec<Json>, Resp> {
     let Ok(max_budget) = parse_max_budget(f.get("max_budget")) else {
-        return Resp::error(400, "max_budget must be a positive whole number of nodes");
+        return Err(Resp::error(400, "max_budget must be a positive whole number of nodes"));
     };
     let build = parse_build_capability(f.get("worker_build"));
     if build < LEASE_TOKEN_BUILD {
         // D8: nothing leased, no WorkerPing written (contract section 10).
-        return Resp::error(400, "upgrade-required");
+        return Err(Resp::error(400, "upgrade-required"));
     }
+    if told_to_stop(st, f, user) {
+        return Ok(Vec::new());
+    }
+    let only = match f.get("only") {
+        None => None,
+        Some(key) => match st.reader.read(|g| super::public::by_key(g, key)) {
+            Some(id) => Some(id.0),
+            None => return Err(Resp::error(404, "no position with that key")),
+        },
+    };
     let input = Input::Lease(LeaseReq {
         now: st.now(),
         account: user.username.clone(),
-        machine: machine_of(&f, &user),
-        telemetry: telemetry(&f),
+        machine: machine_of(f, user),
+        telemetry: telemetry(f),
         build,
         session: cut(f.str("lease_session"), 64),
         token: new_token(),
         max_budget,
         tb: f.get("tb") == Some("1"),
+        batch: f.str("batch").parse::<usize>().unwrap_or(1).min(st.lease_batch),
+        only,
     });
-    let out = match queue_input(st, input) {
-        Ok((o, _)) => o,
-        Err(r) => return r,
-    };
-    let empty = || Resp::json(200, &obj(vec![("tasks", Json::Arr(Vec::new()))]));
-    match out {
-        Output::Lease(LeaseOut::Task { grant }) => {
-            let (fen, searchmoves, multipv) = st.reader.read(|v| {
-                let (id, c) = (PosId(grant.pos), v.core(PosId(grant.pos)));
-                let fen = v.fen(id).unwrap_or_default();
-                let multipv = st.all_lines.lines(grant.multipv, c.is_open(), c.black_to_move(), &fen);
-                (fen, live_moves(v, id), multipv)
-            });
-            let mut task = vec![
-                ("id", Json::Int(grant.id as i64)),
-                ("fen", Json::str(fen)),
-                ("budget_nodes", Json::Int(grant.budget as i64)),
-                ("multipv", Json::Int(multipv as i64)),
-                ("searchmoves", Json::Arr(searchmoves.into_iter().map(Json::Str).collect())),
-                ("lease_token", Json::str(grant.token)),
-                ("source", Json::str(source_word(grant.source))),
-                ("requested_by", Json::str(grant.requested_by)),
-                // `_lease_lines`: the SAN line from the label caches, never
-                // waited for; "" when no label is cached (v2: no cache yet).
-                ("line", Json::str("")),
-            ];
-            // v2 (5-Dec-2026): an "improve distance" search runs its whole
-            // budget, without the first-mate stop, or it could never find a
-            // shorter mate.  Only on such a task: every other lease keeps
-            // v1's exact keys.
-            if grant.improve {
-                task.push(("improve", Json::Bool(true)));
-            }
-            let task = obj(task);
-            Resp::json(200, &obj(vec![("tasks", Json::Arr(vec![task]))]))
-        }
-        Output::Lease(LeaseOut::Busy { .. }) | Output::Lease(LeaseOut::Empty) => empty(),
-        Output::Lease(LeaseOut::UpgradeRequired) => Resp::error(400, "upgrade-required"),
-        other => unexpected(other),
+    match queue_input(st, input)?.0 {
+        Output::Lease(LeaseOut::Task { grant }) => Ok(vec![task_of(st, f, grant, looks_for(f), user)]),
+        Output::Lease(LeaseOut::Batch { grants }) => Ok(grants.into_iter().map(|g| task_of(st, f, g, false, user)).collect()),
+        Output::Lease(LeaseOut::Busy { .. }) | Output::Lease(LeaseOut::Empty) => Ok(Vec::new()),
+        Output::Lease(LeaseOut::UpgradeRequired) => Err(Resp::error(400, "upgrade-required")),
+        other => Err(unexpected(other)),
     }
+}
+
+/// Whether this worker gets blocks of quick looks (`looks.rs`): it says so
+/// with `look_blocks=1`, and only the evals of the newest net are of use.
+fn looks_for(f: &Form) -> bool {
+    f.get("look_blocks") == Some("1") && av2_model::nets::is_new(&sha_field(f.str("engine_sha")))
+}
+
+/// The memory of a worker's provari: enough for the seconds it gets.
+const PROVE_MEMORY_MB: i64 = 150;
+
+/// One granted task as the worker reads it; `looks`: with a block of quick
+/// looks, when the search is a big one and there is a block.
+fn task_of(st: &ApiState, f: &Form, grant: LeaseGrant, looks: bool, user: &Account) -> Json {
+    let (fen, searchmoves, look) = st.reader.read(|v| {
+        let (id, c) = (PosId(grant.pos), v.core(PosId(grant.pos)));
+        let fen = v.fen(id).unwrap_or_default();
+        let look = c.is_open() && c.black_to_move() && !grant.improve && grant.multipv > 1;
+        (fen, live_moves(v, id), look)
+    });
+    let lease = (grant.token.clone(), grant.id, grant.replayed);
+    let mut task = vec![
+        ("id", Json::Int(grant.id as i64)),
+        ("fen", Json::str(fen)),
+        ("budget_nodes", Json::Int(grant.budget as i64)),
+        ("multipv", Json::Int(grant.multipv as i64)),
+        ("searchmoves", Json::Arr(searchmoves.into_iter().map(Json::Str).collect())),
+        ("lease_token", Json::str(grant.token)),
+        ("source", Json::str(source_word(grant.source))),
+        ("requested_by", Json::str(grant.requested_by)),
+        // `_lease_lines`: the SAN line from the label caches, never
+        // waited for; "" when no label is cached (v2: no cache yet).
+        ("line", Json::str("")),
+    ];
+    // v2 (5-Dec-2026): an "improve distance" search runs its whole
+    // budget, without the first-mate stop, or it could never find a
+    // shorter mate.  Only on such a task: every other lease keeps
+    // v1's exact keys.
+    if grant.improve {
+        task.push(("improve", Json::Bool(true)));
+    }
+    // A quick look at the replies the search does not list; workers
+    // before build 2026122802 ignore the word.
+    if look && st.look_nodes > 0 {
+        task.push(("look", Json::Int(i64::from(st.look_nodes))));
+    }
+    // If the search ends with a win that the site cannot check, the worker
+    // looks for a proof and sends it to `api/proof`.
+    if st.prove_seconds > 0 && !grant.improve && f.get("prover") == Some("1") {
+        let asked = vec![("seconds", Json::Int(i64::from(st.prove_seconds))), ("memory_mb", Json::Int(PROVE_MEMORY_MB))];
+        task.push(("prove", obj(asked)));
+    }
+    // A shown win for the same provari, when it has nothing to do.
+    if f.get("wins") == Some("1")
+        && let Some(win) = st.wins.as_ref().and_then(|w| w.take(&st.reader, &lease.0, lease.1, lease.2))
+    {
+        task.push(("win", win));
+    }
+    // Workers from build 2026123102 on answer it with the result.
+    if looks
+        && !grant.improve
+        && grant.budget >= super::looks::LEAST_BUDGET
+        && let Some(block) = st.look_blocks.as_ref().and_then(|b| b.take(&user.username, st.now()))
+    {
+        task.push(("looks", block));
+    }
+    obj(task)
+}
+
+/// The answer to a submit the server took.  A worker that says `next=1` gets
+/// its next lease with it, one trip instead of two (celierra, 29-Dec-2026);
+/// when that lease fails the answer has no `tasks`, and the worker asks for
+/// it itself with the same nonce.
+fn taken(st: &ApiState, f: &Form, user: &Account, mut answer: Vec<(&'static str, Json)>) -> Resp {
+    if f.get("next") == Some("1")
+        && let Ok(tasks) = next_tasks(st, f, user)
+    {
+        answer.push(("tasks", Json::Arr(tasks)));
+    }
+    Resp::json(200, &obj(answer))
 }
 
 fn unexpected(o: Output) -> Resp {
@@ -207,7 +306,10 @@ pub fn heartbeat(st: &ApiState, req: &Req) -> Resp {
         return post_required();
     }
     let f = req.form();
-    let Some(user) = auth(st, &f) else { return bad_credentials() };
+    let user = match who(st, req, &f) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
     let Ok(nps) = parse_nps(f.get("nps")) else { return Resp::error(400, "invalid nps") };
     let raw_task = f.str("task_id");
     let task = if raw_task.is_empty() {
@@ -228,14 +330,18 @@ pub fn heartbeat(st: &ApiState, req: &Req) -> Resp {
         nps,
     });
     match queue_input(st, input) {
-        Ok((Output::Heartbeat(HeartbeatOut::Ok { machine, current }), _)) => Resp::json(
-            200,
-            &obj(vec![
+        Ok((Output::Heartbeat(HeartbeatOut::Ok { machine, current }), _)) => {
+            let mut out = vec![
                 ("ok", Json::Bool(true)),
                 ("machine", Json::str(machine)),
                 ("current_task_id", current.map(|c| Json::Int(c as i64)).unwrap_or(Json::Null)),
-            ]),
-        ),
+            ];
+            // Only when it is so: every other answer keeps v1's exact keys.
+            if told_to_stop(st, &f, &user) {
+                out.push(("stop", Json::Bool(true)));
+            }
+            Resp::json(200, &obj(out))
+        }
         Ok((Output::Heartbeat(HeartbeatOut::StaleLease), _)) => Resp::error(409, "stale-lease"),
         Ok((other, _)) => unexpected(other),
         Err(r) => r,
@@ -273,7 +379,10 @@ fn check_lines(raw: &str) -> Result<(), String> {
 pub fn submit(st: &ApiState, req: &Req) -> Resp {
     let started = Instant::now();
     let f = req.form();
-    let Some(user) = auth(st, &f) else { return bad_credentials() };
+    let user = match who(st, req, &f) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
     // `int(request.POST['task_id'])`, `request.POST['lines']`, then the rules.
     let Some(raw_task) = f.get("task_id") else { return malformed("'task_id'") };
     let task = match py_int_wide(raw_task) {
@@ -291,6 +400,7 @@ pub fn submit(st: &ApiState, req: &Req) -> Resp {
     let Ok(tb_wdl) = parse_tb_wdl(f.get("tb_wdl")) else { return malformed("invalid tb_wdl") };
     let tb_dtz = parse_tb_dtz(f.get("tb_dtz"));
     let engine_sha = sha_field(f.str("engine_sha"));
+    let kept_sha = engine_sha.clone();
     let input = SubmitReq {
         now: st.now(),
         account: user.username.clone(),
@@ -315,7 +425,7 @@ pub fn submit(st: &ApiState, req: &Req) -> Resp {
     // Held until the accepted search is handed to the landers: the shutdown
     // drain waits for it.  Once the drain began the result is refused with
     // a 503 (nothing is written; the worker retries it after the restart).
-    let Some(_pass) = st.drain.enter() else {
+    let Some(_pass) = st.drain.enter(st.reader.applied_seq() + 1, st.now()) else {
         return Resp::json(503, &obj(vec![("error", Json::str("server restarting, retry"))])).with_header("Retry-After", "5");
     };
     let (out, seq) = match st.write(PipelineInput::Api(Box::new(crate::door::DoorInput::Submit(Box::new(door))))) {
@@ -331,13 +441,24 @@ pub fn submit(st: &ApiState, req: &Req) -> Resp {
     let transaction = transaction.elapsed().as_secs_f64();
     match out {
         Output::Submit(SubmitOut::Accepted { claim }) => {
-            let job = claim.task;
+            let (job, pos) = (claim.task, claim.pos);
             let fen = st.reader.read(|v| v.fen(PosId(claim.pos)).unwrap_or_default());
+            if let Some(t) = &st.trails {
+                t.keep(&super::time::iso_ms(st.now()), job, &fen, nodes, &kept_sha, f.str("trail"), f.str("looked"), f.str("look_evals"));
+            }
+            if let Some(b) = st.look_blocks.as_ref().filter(|_| av2_model::nets::is_new(&kept_sha)) {
+                b.answer(&user.username, f.str("looks"));
+                if let Some(evals) = super::trails::clean_evals(f.str("look_evals")) {
+                    b.after_search(pos, &evals, st.now());
+                }
+            }
             st.landings.accepted(AcceptedSearch { job, seq, received: st.now(), fen, claim: *claim });
             let total = started.elapsed().as_secs_f64();
-            Resp::json(
-                200,
-                &obj(vec![
+            taken(
+                st,
+                &f,
+                &user,
+                vec![
                     ("ok", Json::Bool(true)),
                     (
                         "summary",
@@ -354,10 +475,10 @@ pub fn submit(st: &ApiState, req: &Req) -> Resp {
                             ),
                         ]),
                     ),
-                ]),
+                ],
             )
         }
-        Output::Submit(SubmitOut::Dup) => Resp::json(200, &obj(vec![("ok", Json::Bool(true)), ("dup", Json::Bool(true))])),
+        Output::Submit(SubmitOut::Dup) => taken(st, &f, &user, vec![("ok", Json::Bool(true)), ("dup", Json::Bool(true))]),
         Output::Submit(SubmitOut::UnknownTask) => malformed("unknown task"),
         Output::Submit(SubmitOut::NotLeased) => Resp::error(400, "not-leased"),
         Output::Submit(SubmitOut::NotYourLease) => Resp::error(409, "not-your-lease"),
@@ -378,7 +499,10 @@ pub fn release(st: &ApiState, req: &Req) -> Resp {
         return post_required();
     }
     let f = req.form();
-    let Some(user) = auth(st, &f) else { return bad_credentials() };
+    let user = match who(st, req, &f) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
     let machine = machine_of(&f, &user);
     // `json.loads(raw or '[]')`.
     let raw = f.get("leases").filter(|s| !s.is_empty());

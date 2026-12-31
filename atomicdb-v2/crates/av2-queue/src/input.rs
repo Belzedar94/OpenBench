@@ -53,6 +53,15 @@ pub struct LeaseReq {
     /// POST `tb == '1'`.
     #[serde(default)]
     pub tb: bool,
+    /// How many small searches (`LEASE_BATCH_NODES`) this lease may give at
+    /// once: what the worker can hold, up to the server's limit.  0 and 1
+    /// give one.
+    #[serde(default)]
+    pub batch: usize,
+    /// Only a search of this position: a browser that searches the page it
+    /// shows ("Search here").
+    #[serde(default)]
+    pub only: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -79,6 +88,9 @@ pub struct LeaseGrant {
 pub enum LeaseOut {
     /// `{"tasks": [task]}`.
     Task { grant: LeaseGrant },
+    /// `{"tasks": [task, task, …]}`: small searches given together, in the
+    /// order of the queue.  They share the lease's token and session.
+    Batch { grants: Vec<LeaseGrant> },
     /// `{"tasks": []}`, the slot holds this live lease (Q-2.12).
     Busy { held: u64 },
     /// `{"tasks": []}`: machine cap (Q-2.13) or nothing to serve.
@@ -416,6 +428,15 @@ pub enum Input {
         account: String,
         task: u64,
     },
+    /// A line sweep takes back a request that it does not need any more:
+    /// as `Withdraw`, but only while the request is still in the background.
+    /// The account may have asked by hand, or moved it up, since the sweep
+    /// looked.
+    TakeBack {
+        now: Ms,
+        account: String,
+        task: u64,
+    },
     /// Undo a withdrawal (Q-6.21).
     Undo {
         now: Ms,
@@ -743,6 +764,7 @@ impl Input {
             Input::SolveSubmit(r) => r.now,
             Input::Request(r) => r.now,
             Input::Withdraw { now, .. }
+            | Input::TakeBack { now, .. }
             | Input::Undo { now, .. }
             | Input::ClearQueue { now, .. }
             | Input::Bump { now, .. }

@@ -16,8 +16,8 @@
   // AtomicDB pages state nothing and keep their own canvas colours; OpenBench
   // declares its two on the meta tag.
   const chrome = {
-    light: (themeColour && themeColour.dataset.themeLight) || '#f5f2ea',
-    dark: (themeColour && themeColour.dataset.themeDark) || '#161512',
+    light: (themeColour && themeColour.dataset.themeLight) || '#f4f3f1',
+    dark: (themeColour && themeColour.dataset.themeDark) || '#0e0f11',
   };
 
   function readStoredTheme() {

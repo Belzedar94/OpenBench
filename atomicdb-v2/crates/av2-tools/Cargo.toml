@@ -1,6 +1,6 @@
 ﻿[package]
 name = "av2-tools"
-description = "AtomicDB v2 tools: loader from a Postgres export, checker, replay, crash test, performance"
+description = "AtomicDB v2 tools: replay, crash test, performance, impact of a rule"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,15 +12,12 @@ av2-model.workspace = true
 av2-facts.workspace = true
 av2-store.workspace = true
 av2-rules.workspace = true
-# Cut-over seeding of the queue arms (src/queue_seed.rs).
 av2-queue = { path = "../av2-queue" }
 # av2-impact's tb-dtz probe (the tables' own DTZ).
 av2-tb = { path = "../av2-tb" }
 av2-chess.workspace = true
-# av2-shadow follows the log.
+# av2-shown follows the log.
 av2-projection = { path = "../av2-projection" }
-csv.workspace = true
-memmap2.workspace = true
 serde_json.workspace = true
 xxhash-rust.workspace = true
 flate2.workspace = true

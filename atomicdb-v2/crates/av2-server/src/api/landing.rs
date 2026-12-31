@@ -55,6 +55,13 @@ pub trait Landings: Send + Sync {
     fn outstanding(&self) -> u64 {
         0
     }
+
+    /// The frame ([`AcceptedSearch::seq`]) of the first of them in the log
+    /// and when it was received: every search before that frame is in the
+    /// tree.  0 for one from before a restart.
+    fn oldest(&self) -> Option<(u64, Ms)> {
+        None
+    }
 }
 
 /// The placeholder until stage (a)'s landing pipeline plugs in: keeps the
@@ -106,10 +113,15 @@ impl Landings for RecordOnly {
 /// [`DRAIN_SECS`] bounds the wait: the unit's `TimeoutStopSec=60`
 /// (deploy/systemd/atomicdb-v2.service) SIGKILLs a process still running
 /// after 60 s.
+///
+/// The passes also say what [`Landings::oldest`] cannot know yet: a search
+/// that the log has and that nobody handed over ([`Drain::oldest`]).
 #[derive(Default)]
 pub struct Drain {
     stopping: std::sync::atomic::AtomicBool,
     submits: std::sync::atomic::AtomicU64,
+    passes: std::sync::atomic::AtomicU64,
+    held: Mutex<std::collections::BTreeSet<(u64, u64, Ms)>>,
 }
 
 /// The default bound of the shutdown drain (`--drain-secs`).  A landing is
@@ -122,10 +134,11 @@ pub struct Drain {
 pub const DRAIN_SECS: u64 = 20;
 
 /// A submit allowed in before the drain began (counted until dropped).
-pub struct SubmitPass<'a>(&'a Drain);
+pub struct SubmitPass<'a>(&'a Drain, (u64, u64, Ms));
 
 impl Drop for SubmitPass<'_> {
     fn drop(&mut self) {
+        self.0.held().remove(&self.1);
         self.0.submits.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
@@ -143,11 +156,23 @@ pub struct DrainReport {
 }
 
 impl Drain {
-    /// A pass for one submit, or `None` once the drain began.
-    pub fn enter(&self) -> Option<SubmitPass<'_>> {
+    fn held(&self) -> std::sync::MutexGuard<'_, std::collections::BTreeSet<(u64, u64, Ms)>> {
+        self.held.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The first frame a submit in flight can have, and when it came in.
+    /// Read it before [`Landings::oldest`]: a search goes from here to there.
+    pub fn oldest(&self) -> Option<(u64, Ms)> {
+        self.held().first().map(|p| (p.0, p.2))
+    }
+
+    /// A pass for one submit, or `None` once the drain began.  `frame`: the
+    /// first one the submit can have, after the last one of the store.
+    pub fn enter(&self, frame: u64, now: Ms) -> Option<SubmitPass<'_>> {
         use std::sync::atomic::Ordering::SeqCst;
         self.submits.fetch_add(1, SeqCst);
-        let pass = SubmitPass(self);
+        let pass = SubmitPass(self, (frame, self.passes.fetch_add(1, SeqCst), now));
+        self.held().insert(pass.1);
         if self.stopping.load(SeqCst) {
             return None;
         }
@@ -206,12 +231,34 @@ pub struct LanderLandings {
     tx: Mutex<std::sync::mpsc::Sender<AcceptedSearch>>,
     pub landed: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub failed: std::sync::Arc<std::sync::atomic::AtomicU64>,
-    /// Handed over and not settled (queued in the channel or being landed).
-    outstanding: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Handed over and not settled (queued in the channel or being landed),
+    /// by the frame, the task and the time received.
+    outstanding: std::sync::Arc<Outstanding>,
 }
+
+#[derive(Default)]
+struct Outstanding(Mutex<std::collections::BTreeSet<(u64, u64, Ms)>>);
+
+impl Outstanding {
+    fn set(&self) -> std::sync::MutexGuard<'_, std::collections::BTreeSet<(u64, u64, Ms)>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Told the position of every search that landed; must not block.
+pub type Landed = std::sync::Arc<dyn Fn(u64) + Send + Sync>;
 
 impl LanderLandings {
     pub fn start(svc: std::sync::Arc<super::Svc>, lander: crate::landing::Lander, threads: usize) -> LanderLandings {
+        Self::start_and_tell(svc, lander, threads, None)
+    }
+
+    pub fn start_and_tell(
+        svc: std::sync::Arc<super::Svc>,
+        lander: crate::landing::Lander,
+        threads: usize,
+        tell: Option<Landed>,
+    ) -> LanderLandings {
         use std::sync::atomic::Ordering;
         let (tx, rx) = std::sync::mpsc::channel::<AcceptedSearch>();
         let rx = std::sync::Arc::new(Mutex::new(rx));
@@ -219,10 +266,10 @@ impl LanderLandings {
         drop(svc);
         let landed = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let failed = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let outstanding = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let outstanding = std::sync::Arc::new(Outstanding::default());
         for i in 0..threads.max(1) {
-            let (rx, weak, lander, landed, failed, outstanding) =
-                (rx.clone(), weak.clone(), lander.clone(), landed.clone(), failed.clone(), outstanding.clone());
+            let (rx, weak, lander, landed, failed, outstanding, tell) =
+                (rx.clone(), weak.clone(), lander.clone(), landed.clone(), failed.clone(), outstanding.clone(), tell.clone());
             let _ = std::thread::Builder::new().name(format!("av2-land-{i}")).spawn(move || {
                 loop {
                     let next = rx.lock().map(|r| r.recv());
@@ -231,13 +278,16 @@ impl LanderLandings {
                     match lander.land_or_fail(&svc, &s.claim, s.received) {
                         Ok(_) => {
                             landed.fetch_add(1, Ordering::Relaxed);
+                            if let Some(tell) = &tell {
+                                tell(s.claim.pos);
+                            }
                         }
                         Err(e) => {
                             failed.fetch_add(1, Ordering::Relaxed);
                             eprintln!("av2-api: landing of task {} failed: {e}", s.job);
                         }
                     }
-                    outstanding.fetch_sub(1, Ordering::SeqCst);
+                    outstanding.set().remove(&(s.seq, s.job, s.received));
                 }
             });
         }
@@ -250,15 +300,20 @@ impl Landings for LanderLandings {
         if let Ok(tx) = self.tx.lock() {
             // Counted before the send, so a drain never sees 0 while a
             // search sits in the channel.
-            self.outstanding.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mark = (search.seq, search.job, search.received);
+            self.outstanding.set().insert(mark);
             if tx.send(search).is_err() {
-                self.outstanding.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                self.outstanding.set().remove(&mark);
             }
         }
     }
 
     fn outstanding(&self) -> u64 {
-        self.outstanding.load(std::sync::atomic::Ordering::SeqCst)
+        self.outstanding.set().len() as u64
+    }
+
+    fn oldest(&self) -> Option<(u64, Ms)> {
+        self.outstanding.set().first().map(|m| (m.0, m.2))
     }
 }
 
@@ -287,17 +342,22 @@ mod tests {
         let drain = Arc::new(Drain::default());
         let landings = Arc::new(Counted::default());
         // A submit in flight: its pass is held across the drain's start.
-        let pass = drain.enter().expect("before the drain, a pass");
+        let pass = drain.enter(8, 80).expect("before the drain, a pass");
+        let later = drain.enter(9, 70).unwrap();
+        assert_eq!(drain.oldest(), Some((8, 80)));
+        drop(later);
         let (d, l) = (drain.clone(), landings.clone());
         let waiter = std::thread::spawn(move || d.wait(&*l, Duration::from_secs(30)));
         while !drain.stopping() {
             std::thread::yield_now();
         }
-        assert!(drain.enter().is_none(), "no pass once the drain began");
+        assert!(drain.enter(9, 90).is_none(), "no pass once the drain began");
+        assert_eq!(drain.oldest(), Some((8, 80)), "the refused one left nothing");
         // The submit hands its search over, then lets its pass go; the
         // landing settles a little later.
         landings.0.fetch_add(1, Ordering::SeqCst);
         drop(pass);
+        assert_eq!(drain.oldest(), None);
         std::thread::sleep(Duration::from_millis(50));
         assert!(!waiter.is_finished(), "a handed-over search is waited for");
         landings.0.fetch_sub(1, Ordering::SeqCst);

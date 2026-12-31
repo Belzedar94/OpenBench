@@ -345,6 +345,16 @@ pub fn principal_variations(src: &dyn ViewSource, root: PosId, line_count: usize
     ])
 }
 
+/// The answer about a finished request (`api/my-results`): the values of the
+/// query block without its moves and lines.
+pub fn result_block(src: &dyn ViewSource, id: PosId, budget: &mut LineBudget) -> Vec<(String, Json)> {
+    let p = &Pos::load(src.graph(), id);
+    let best = if p.core.closure() == Closure::Terminal { None } else { arrow_move(&child_moves(src, p, budget), p) };
+    let mut block = compact_record(p);
+    block.push(("best_move".into(), Json::opt_str(best.as_deref())));
+    block
+}
+
 /// `_compact_record`.
 fn compact_record(p: &Pos) -> Vec<(String, Json)> {
     vec![

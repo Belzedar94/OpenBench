@@ -272,8 +272,11 @@ impl QueueState {
             if !ok {
                 return HeartbeatOut::StaleLease;
             }
+            // The rest of its batch waits in the same worker.
             let now = r.now;
-            self.update_task(id, |t| t.heartbeat_at = Some(now));
+            for id in self.batch_of(&r.machine, &r.token) {
+                self.update_task(id, |t| t.heartbeat_at = Some(now));
+            }
         }
         let p = self.ping_mut(&r.machine, &r.account);
         p.current_task = r.task;
@@ -326,12 +329,14 @@ impl QueueState {
             t.net_sha = r.net_sha.clone();
         });
         let claim = claim_of(&self.tasks[&r.task], r);
+        // The worker is at the next search of its batch already.
+        let next = self.batch_of(&r.machine, &r.token).first().copied();
         // Q-2.45: only an existing ping of (machine, account) is stamped.
         if let Some(p) = self.ping_mut_existing(&r.machine, &r.account) {
             p.tasks_done += 1;
             p.last_seen = now;
             p.last_result_at = Some(now);
-            p.current_task = None;
+            p.current_task = next;
             if nodes > 0 && r.elapsed > 0.0 {
                 p.last_nps = py_round(nodes as f64 / r.elapsed).min(MAX_REPORTED_NPS as f64) as u64;
                 p.nps_updated = Some(now);
@@ -502,10 +507,12 @@ mod tests {
         assert_eq!(parse_release(None, "m").unwrap(), vec![]);
         assert_eq!(parse_release(Some("{"), "m").unwrap_err(), "leases is not JSON");
         assert_eq!(parse_release(Some("{}"), "m").unwrap_err(), "leases must be a list");
-        let many = serde_json::Value::Array((1..=34).map(|i| serde_json::json!({"task_id": i, "lease_token": "t"})).collect());
+        let many =
+            serde_json::Value::Array((0..=RELEASE_MAX_LEASES).map(|i| serde_json::json!({"task_id": i + 1, "lease_token": "t"})).collect());
         assert!(parse_release(Some(&many.to_string()), "m").is_err());
-        let at_limit = serde_json::Value::Array((1..=33).map(|i| serde_json::json!({"task_id": i, "lease_token": "t"})).collect());
-        assert_eq!(parse_release(Some(&at_limit.to_string()), "m").unwrap().len(), 33);
+        let at_limit =
+            serde_json::Value::Array((1..=RELEASE_MAX_LEASES).map(|i| serde_json::json!({"task_id": i, "lease_token": "t"})).collect());
+        assert_eq!(parse_release(Some(&at_limit.to_string()), "m").unwrap().len(), RELEASE_MAX_LEASES);
         assert!(parse_release(Some(r#"[{"task_id": true}]"#), "m").is_err());
         assert!(parse_release(Some(r#"[{"task_id": 1, "kind": "x"}]"#), "m").is_err());
         let e = parse_release(Some(r#"[{"task_id": 7, "lease_token": "t", "kind": "solve"}]"#), "box#1").unwrap();

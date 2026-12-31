@@ -13,18 +13,17 @@
 //! - [`query::MetaReader`] is what the site and the API read: one helper
 //!   per v1 function (leaderboards, clubs, contributor pages, queues,
 //!   notifications, milestones, campaigns, names, backlog, snapshots).
-//! - [`import`] loads v1's relational tables from the CSV export of a
-//!   restored backup (`atomicdb-v2/sql/export.sql`).
 //!
 //! The model inventory (graph / projection / dropped, for every v1 model)
 //! and the facts each table is fed from are in `docs/projection.md`.
 
+pub mod closing;
 pub mod compact;
-pub mod import;
 pub mod project;
 pub mod query;
 pub mod schema;
 pub mod tail;
+mod ts;
 
 pub use project::{FnResolver, NoResolver, ProjError, Projector, Resolver, Stats, key_from_graph};
 pub use query::MetaReader;

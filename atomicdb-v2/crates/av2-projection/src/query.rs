@@ -11,6 +11,7 @@
 //! Times are passed in (`now_ms`) rather than read, so a page and a test see
 //! the same numbers.
 
+use crate::closing::{self, NODE_CLOSED};
 use crate::schema;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::Serialize;
@@ -37,6 +38,10 @@ pub const FULL_LEADERBOARD_ROWS: usize = 500;
 pub const WORKER_ROWS: usize = 10;
 /// `contributors.FLEET_CACHE_SECONDS`.
 pub const FLEET_CACHE_SECONDS: i64 = 60;
+/// How old the totals behind an account's page may be: they read every
+/// analysis of the last day, 1 to 9 seconds, and the contributors page, kept
+/// ready every two minutes, measures them for the others.
+const FLEET_PAGE_SECONDS: i64 = 300;
 /// `contributors.MILESTONES`, highest first.
 pub const CLUBS: [(u64, &str); 6] = [
     (100_000_000_000_000, "100T club"),
@@ -110,9 +115,12 @@ pub struct Fleet {
     pub users_all: HashMap<String, Totals>,
     pub users_24h: HashMap<String, Totals>,
     pub users_today: HashMap<String, Totals>,
+    /// The last seven days: today (UTC) and the six before.
+    pub users_week: HashMap<String, Totals>,
     pub nodes_all: u64,
     pub nodes_24h: u64,
     pub nodes_today: u64,
+    pub nodes_week: u64,
     pub measured_at: i64,
 }
 
@@ -130,7 +138,7 @@ pub struct Standing {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Board {
-    /// `Today (UTC)`, `Last 24 hours`, `All time`.
+    /// `Today (UTC)`, `Last 24 hours`, `Last 7 days`, `All time`.
     pub window: &'static str,
     pub empty: &'static str,
     pub rows: Vec<Standing>,
@@ -140,6 +148,19 @@ pub struct Board {
     pub fleet_nodes: u64,
     /// Nodes no account can claim (0: none).
     pub unclaimed: u64,
+}
+
+/// How many of the longest mates of an account are given: a mate gets shorter
+/// when somebody improves it, and then the next one is the longest.
+const LONGEST_KEPT: usize = 12;
+
+/// What the searches of an account closed since some time.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SolvedSince {
+    pub n: u64,
+    /// The longest mates when they were found, in plies, the longest first
+    /// (one an hour), with their positions.
+    pub longest: Vec<(u64, String)>,
 }
 
 /// `contributors._rank`.
@@ -344,6 +365,37 @@ fn suggestion_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<SuggestionRow> {
     })
 }
 
+/// A description of an opening, waiting or in force.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct DescriptionRow {
+    pub id: u64,
+    pub key: String,
+    pub text: String,
+    pub link: String,
+    pub suggested_by: String,
+    pub created: i64,
+    pub status: String,
+    pub resolved_by: String,
+    pub resolved_at: Option<i64>,
+}
+
+const DESCRIPTION_COLS: &str = "id, key, text, link, suggested_by, created, status, resolved_by, resolved_at, ip";
+
+fn description_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(DescriptionRow, String)> {
+    let row = DescriptionRow {
+        id: r.get::<_, i64>(0)? as u64,
+        key: r.get(1)?,
+        text: r.get(2)?,
+        link: r.get(3)?,
+        suggested_by: r.get(4)?,
+        created: r.get(5)?,
+        status: r.get(6)?,
+        resolved_by: r.get(7)?,
+        resolved_at: r.get(8)?,
+    };
+    Ok((row, r.get(9)?))
+}
+
 /// Everything of a contributor's page that comes from the projection
 /// (`contributors.present`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -384,12 +436,144 @@ pub struct AccountQueue {
     pub served_hour: u64,
 }
 
-/// A notice of the bell (`RequestNotification`).
+/// What the bell tells an account (Max and math_god, 27-Dec-2026).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoticePrefs {
+    pub mate: bool,
+    pub eval: bool,
+    pub eval_cp: u32,
+    pub batch: bool,
+    pub single: bool,
+    /// All the workers of one of its computers stopped.
+    pub workers: bool,
+    /// The shortest mate worth a notice, in moves; 0 is every one.
+    pub mate_min: u32,
+}
+
+impl NoticePrefs {
+    /// Is a solved position news for it?  `mate` is the length in plies; a
+    /// draw, or a win without a known length, has none and is told.
+    pub fn wants_mate(&self, mate: Option<u16>) -> bool {
+        self.mate && mate.is_none_or(|plies| u32::from(plies).div_ceil(2) >= self.mate_min)
+    }
+}
+
+impl Default for NoticePrefs {
+    fn default() -> NoticePrefs {
+        NoticePrefs { mate: true, eval: true, eval_cp: 100, batch: true, single: false, workers: true, mate_min: 0 }
+    }
+}
+
+/// The account's choice; without one, the defaults, or nothing at all for
+/// an account that had turned the old "ready" notices off.
+pub(crate) fn notice_prefs_of(c: &Connection, account: &str) -> Result<NoticePrefs> {
+    let own = c
+        .prepare_cached("SELECT mate, eval, eval_cp, batch, single, workers, mate_min FROM notice_pref WHERE account = ?1")?
+        .query_row([account], |r| {
+            Ok(NoticePrefs {
+                mate: r.get(0)?,
+                eval: r.get(1)?,
+                eval_cp: r.get(2)?,
+                batch: r.get(3)?,
+                single: r.get(4)?,
+                workers: r.get(5)?,
+                mate_min: r.get(6)?,
+            })
+        })
+        .optional()?;
+    if let Some(p) = own {
+        return Ok(p);
+    }
+    let off: Option<bool> = c
+        .prepare_cached("SELECT notify_ready = 0 FROM contributor_pref WHERE account = ?1")?
+        .query_row([account], |r| r.get(0))
+        .optional()?;
+    Ok(match off {
+        Some(true) => NoticePrefs { mate: false, eval: false, batch: false, workers: false, ..Default::default() },
+        _ => NoticePrefs::default(),
+    })
+}
+
+/// Is a followed position's change, from what the bell told last to now
+/// (value, status), worth the bell of an account that asked for `least`
+/// centipawns?
+pub fn worth_telling(told: (Option<i32>, &str), now: (Option<i32>, &str), least: u32) -> bool {
+    match (now.1 == "UNKNOWN", told.1 == now.1) {
+        (_, false) => true,
+        (false, true) => false,
+        (true, true) => match (told.0, now.0) {
+            (Some(x), Some(y)) => x.abs_diff(y) >= least.max(1),
+            (None, Some(_)) => true,
+            (_, None) => false,
+        },
+    }
+}
+
+/// A batch of an account's requests, not finished yet (a row of `batch`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Batch {
+    pub id: u64,
+    /// Its last request.
+    pub last: i64,
+    pub done: u64,
+    pub running: u64,
+    pub waiting: u64,
+    /// The position of its first request, and the moves they all start with.
+    pub first: String,
+    pub route: String,
+}
+
+/// A position an account follows (a row of `follow`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Follow {
+    pub key: String,
+    pub route: String,
+    pub since: i64,
+    /// What the page showed then.
+    pub value: Option<i32>,
+    pub status: String,
+}
+
+/// What a player says of an endgame (a row of `note`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Note {
+    pub key: String,
+    pub account: String,
+    pub result: String,
+    pub sure: u8,
+    pub tags: Vec<String>,
+    pub why: String,
+    pub updated: i64,
+}
+
+/// What one account was last told about a position it follows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Told {
+    pub key: String,
+    pub value: Option<i32>,
+    pub status: String,
+    /// How far the eval has to move for this account, in centipawns.
+    pub least: u32,
+}
+
+/// A notice of the bell (a row of `news`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Notice {
     pub id: u64,
+    /// `mate`, `eval`, `batch`, `single`, `workers` or `sweep` (its state in
+    /// `status`, its solved positions in `after`).
+    pub kind: String,
+    /// Empty for a batch, and for more than one mate, eval or analysis.
     pub key: String,
+    /// Without `key`: the position of the first one, and in `route` the
+    /// moves they all start with (empty: none known).
+    pub first: String,
     pub route: String,
+    pub status: String,
+    pub before: Option<i32>,
+    pub after: Option<i32>,
+    /// How many analyses it tells of.
+    pub count: u64,
     pub created: i64,
     pub seen: bool,
 }
@@ -419,6 +603,33 @@ pub struct Event {
     pub kind: String,
     pub key: Option<String>,
     pub payload: serde_json::Value,
+}
+
+/// The newest `limit` of the events of both tables.
+fn newest(mut all: Vec<Event>, limit: usize) -> Vec<Event> {
+    all.sort_by_key(|e| std::cmp::Reverse((e.ts, e.id)));
+    all.truncate(limit);
+    all
+}
+
+type BySource = HashMap<Option<String>, u64>;
+
+/// The closings since `from`, and since `late` among them, by source.
+fn closed_by_source(c: &Connection, from: i64, late: i64) -> Result<(BySource, BySource)> {
+    let mut st = c.prepare_cached(
+        "SELECT source, COUNT(*), SUM(ts >= ?2) FROM db_event WHERE kind = 'NODE_CLOSED' AND ts >= ?1 GROUP BY source
+         UNION ALL
+         SELECT k.source, n, m FROM (SELECT kind, COUNT(*) AS n, SUM(ts >= ?2) AS m FROM closing WHERE ts >= ?1 GROUP BY kind) c
+         CROSS JOIN closing_kind k ON k.id = c.kind",
+    )?;
+    let rows = st.query_map([from, late], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))?;
+    let (mut all, mut since) = (BySource::new(), BySource::new());
+    for row in rows {
+        let (source, n, m) = row?;
+        *all.entry(source.clone()).or_default() += n as u64;
+        *since.entry(source).or_default() += m as u64;
+    }
+    Ok((all, since))
 }
 
 fn event_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Event> {
@@ -696,11 +907,24 @@ pub struct MetaReader {
     /// The shared fleet snapshot (`contributors.fleet`: fresh for
     /// `FLEET_CACHE_SECONDS`).
     fleet_cache: Mutex<Option<Arc<Fleet>>>,
+    /// The proof uploads counted so far (`proof_upload_counts`).
+    uploads: Mutex<Uploads>,
+}
+
+/// The proof uploads of each account, up to an event.
+#[derive(Default)]
+struct Uploads {
+    /// The last event counted, and the latest time of one.
+    id: i64,
+    ts: i64,
+    /// Accepted ones and all.
+    by: HashMap<String, (u64, u64)>,
 }
 
 impl MetaReader {
     pub fn open(path: &Path) -> Result<MetaReader> {
-        let r = MetaReader { path: path.to_path_buf(), pool: Mutex::new(Vec::new()), fleet_cache: Mutex::new(None) };
+        let r =
+            MetaReader { path: path.to_path_buf(), pool: Mutex::new(Vec::new()), fleet_cache: Mutex::new(None), uploads: Mutex::default() };
         let c = r.connect()?;
         r.pool.lock().unwrap().push(c);
         Ok(r)
@@ -745,7 +969,7 @@ impl MetaReader {
     /// `contributors.fleet(now)`: the shared snapshot, measured again when
     /// it is `FLEET_CACHE_SECONDS` old (or from the future of `now_ms`).
     pub fn fleet(&self, now_ms: i64) -> Result<Arc<Fleet>> {
-        self.with(|c| self.fleet_snapshot(c, now_ms))
+        self.with(|c| self.fleet_within(c, now_ms, FLEET_CACHE_SECONDS))
     }
 
     /// `contributors.measure_fleet(now)`, uncached.
@@ -754,9 +978,13 @@ impl MetaReader {
     }
 
     fn fleet_snapshot(&self, c: &Connection, now_ms: i64) -> Result<Arc<Fleet>> {
+        self.fleet_within(c, now_ms, FLEET_PAGE_SECONDS)
+    }
+
+    fn fleet_within(&self, c: &Connection, now_ms: i64, seconds: i64) -> Result<Arc<Fleet>> {
         if let Some(f) = self.fleet_cache.lock().unwrap().as_ref()
             && now_ms >= f.measured_at
-            && now_ms < f.measured_at + FLEET_CACHE_SECONDS * 1000
+            && now_ms < f.measured_at + seconds * 1000
         {
             return Ok(f.clone());
         }
@@ -777,6 +1005,41 @@ impl MetaReader {
     pub fn leaderboard(&self, now_ms: i64, limit: usize, all_time_limit: Option<usize>, with_today: bool) -> Result<Vec<Board>> {
         let f = self.fleet(now_ms)?;
         Ok(leaderboard_of(&f, now_ms, limit, all_time_limit, with_today))
+    }
+
+    /// The same from totals up to five minutes old, for a page that a person
+    /// waits for.
+    pub fn leaderboard_at_hand(&self, now_ms: i64, limit: usize) -> Result<Vec<Board>> {
+        let f = self.with(|c| self.fleet_snapshot(c, now_ms))?;
+        Ok(leaderboard_of(&f, now_ms, limit, Some(limit), true))
+    }
+
+    /// What the searches of each account closed since `from_ms`, in whole
+    /// hours, and the hour (Unix ms) of the first closing counted at all.
+    pub fn solved(&self, from_ms: i64) -> Result<(HashMap<String, SolvedSince>, Option<i64>)> {
+        self.with(|c| {
+            let first: Option<i64> = c.query_row("SELECT MIN(hour) FROM solved_hour", [], |r| r.get(0))?;
+            let mut st =
+                c.prepare_cached("SELECT account, n, mate, key FROM solved_hour WHERE hour >= ?1 ORDER BY mate DESC, hour DESC")?;
+            let mut rows = st.query([(from_ms + HOUR_MS - 1).div_euclid(HOUR_MS)])?;
+            let mut out: HashMap<String, SolvedSince> = HashMap::new();
+            while let Some(r) = rows.next()? {
+                let account = r.get_ref(0)?.as_str()?;
+                if !out.contains_key(account) {
+                    out.insert(account.to_string(), SolvedSince::default());
+                }
+                let of = out.get_mut(account).expect("just added");
+                of.n += r.get::<_, i64>(1)? as u64;
+                let mate = r.get::<_, i64>(2)? as u64;
+                if mate > 0 && of.longest.len() < LONGEST_KEPT {
+                    let key = hex::encode(r.get::<_, [u8; 32]>(3)?);
+                    if of.longest.iter().all(|(_, k)| *k != key) {
+                        of.longest.push((mate, key));
+                    }
+                }
+            }
+            Ok((out, first.map(|h| h * HOUR_MS)))
+        })
     }
 
     /// `contributors.clubs` (each account in its highest club only).
@@ -839,13 +1102,11 @@ impl MetaReader {
             } else {
                 (suggestions, 0)
             };
-            let requests_total: i64 = c
-                .prepare_cached("SELECT COUNT(*) FROM task WHERE requested_by = ?1 AND source = 'USER' AND state != 'CANCELLED'")?
-                .query_row([username], |r| r.get(0))?;
+            let totals = request_totals(c, username)?;
             let share = if f.nodes_24h > 0 { round1(100.0 * nodes_24h as f64 / f.nodes_24h as f64) } else { 0.0 };
             Ok(Contributor {
                 username: username.to_string(),
-                requests_total: requests_total as u64,
+                requests_total: totals.asked,
                 queue,
                 workers_more: pings.len() - shown.len(),
                 workers_total: pings.len(),
@@ -862,7 +1123,7 @@ impl MetaReader {
                 badges: badges(nodes_all),
                 suggestions,
                 suggestions_more,
-                first_at: first_contribution(c, username, &machines)?,
+                first_at: first_contribution(c, username, &machines, totals.first)?,
                 spark: spark(c, &machines, now_ms)?,
             })
         })
@@ -963,7 +1224,10 @@ impl MetaReader {
         self.with(|c| {
             let analyses: i64 = c.query_row("SELECT COALESCE(SUM(tasks), 0) FROM contrib_total", [], |r| r.get(0))?;
             let closed: i64 = c
-                .prepare_cached("SELECT COUNT(*) FROM db_event WHERE kind = 'NODE_CLOSED' AND ts >= ?1")?
+                .prepare_cached(
+                    "SELECT (SELECT COUNT(*) FROM db_event WHERE kind = 'NODE_CLOSED' AND ts >= ?1)
+                          + (SELECT COUNT(*) FROM closing WHERE ts >= ?1)",
+                )?
                 .query_row([now_ms - DAY_MS], |r| r.get(0))?;
             let nodes: i64 = c
                 .prepare_cached("SELECT COALESCE(SUM(nodes_searched), 0) FROM task WHERE state = 'COMPLETED' AND completed >= ?1")?
@@ -987,22 +1251,8 @@ impl MetaReader {
     /// last 7 days.
     pub fn attribution(&self, now_ms: i64) -> Result<Attribution> {
         self.with(|c| {
-            let day = now_ms - DAY_MS;
-            let mut week_by: HashMap<Option<String>, u64> = HashMap::new();
-            let mut day_by: HashMap<Option<String>, u64> = HashMap::new();
-            let mut st = c.prepare_cached(
-                "SELECT source, COUNT(*), SUM(CASE WHEN ts >= ?2 THEN 1 ELSE 0 END) FROM db_event
-                 WHERE kind = 'NODE_CLOSED' AND ts >= ?1 GROUP BY source",
-            )?;
-            let rows = st.query_map(params![now_ms - 7 * DAY_MS, day], |r| {
-                Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
-            })?;
-            for row in rows {
-                let (s, n, d) = row?;
-                week_by.insert(s.clone(), n as u64);
-                day_by.insert(s, d as u64);
-            }
-            Ok(Attribution { day: window(24, &day_by), week: window(24 * 7, &week_by) })
+            let (week, day) = closed_by_source(c, now_ms - 7 * DAY_MS, now_ms - DAY_MS)?;
+            Ok(Attribution { day: window(24, &day), week: window(24 * 7, &week) })
         })
     }
 
@@ -1040,16 +1290,64 @@ impl MetaReader {
         })
     }
 
+    /// The nodes and the engine of a position's finished searches, newest
+    /// first, also those imported from v1, which have a key and no id.
+    pub fn searches_of(&self, key: &str) -> Result<Vec<(u64, String)>> {
+        self.with(|c| {
+            c.prepare_cached(
+                "SELECT nodes_searched, engine_sha FROM task WHERE key = ?1 AND state = 'COMPLETED' ORDER BY id DESC LIMIT 200",
+            )?
+            .query_map([key], |r| Ok((r.get::<_, i64>(0)?.max(0) as u64, r.get(1)?)))?
+            .collect()
+        })
+    }
+
     pub fn task(&self, id: u64) -> Result<Option<TaskRow>> {
         self.with(|c| c.prepare_cached(&format!("SELECT {TASK_COLS} FROM task WHERE id = ?1"))?.query_row([id as i64], task_row).optional())
+    }
+
+    /// The requests of an account that ended at `from` or later, its own and
+    /// the ones it shares with others, in the order the log has them: the
+    /// frames after `after`, up to `upto`.  Also the last frame the list
+    /// covers, before `upto` when there are more than `limit`.  The requests
+    /// of one frame are never split.
+    pub fn finished_of(&self, account: &str, from: i64, after: u64, upto: u64, limit: usize) -> Result<(Vec<TaskRow>, u64)> {
+        self.with(|c| {
+            let mut q = c.prepare_cached(&format!(
+                "SELECT {TASK_COLS}, seq FROM task
+                 WHERE state = 'COMPLETED' AND completed >= ?2 AND seq > ?3 AND seq <= ?4 AND source = 'USER'
+                   AND (requested_by = ?1 OR (backers > 0 AND EXISTS (SELECT 1 FROM json_each(also_requested_by) WHERE value = ?1)))
+                 ORDER BY seq, id LIMIT ?5"
+            ))?;
+            let mut ask = |after: u64, upto: u64, limit: i64| -> Result<Vec<(TaskRow, u64)>> {
+                q.query_map(params![account, from, after as i64, upto as i64, limit], |r| Ok((task_row(r)?, r.get::<_, i64>(22)? as u64)))?
+                    .collect()
+            };
+            let mut rows = ask(after, upto, limit as i64 + 1)?;
+            let end = match rows.get(limit).map(|r| r.1) {
+                None => upto,
+                Some(cut) if rows[0].1 == cut => {
+                    rows = ask(cut - 1, cut, -1)?;
+                    cut
+                }
+                Some(cut) => {
+                    rows.retain(|r| r.1 < cut);
+                    cut - 1
+                }
+            };
+            Ok((rows.into_iter().map(|r| r.0).collect(), end))
+        })
     }
 
     /// The events that name a position, newest first.
     pub fn events_of(&self, key: &str, limit: usize) -> Result<Vec<Event>> {
         self.with(|c| {
-            c.prepare_cached("SELECT id, ts, kind, key, payload FROM db_event WHERE key = ?1 ORDER BY ts DESC, id DESC LIMIT ?2")?
+            let mut all: Vec<Event> = c
+                .prepare_cached("SELECT id, ts, kind, key, payload FROM db_event WHERE key = ?1 ORDER BY ts DESC, id DESC LIMIT ?2")?
                 .query_map(params![key, limit as i64], event_row)?
-                .collect()
+                .collect::<Result<_>>()?;
+            all.extend(closing::of_key(c, key, limit)?);
+            Ok(newest(all, limit))
         })
     }
 
@@ -1062,31 +1360,76 @@ impl MetaReader {
         for kind in MILESTONE_KINDS {
             all.extend(self.events(&[kind], limit)?);
         }
-        all.sort_by_key(|e| std::cmp::Reverse((e.ts, e.id)));
-        all.truncate(limit);
-        Ok(all)
+        Ok(newest(all, limit))
     }
 
     /// The latest events of some kinds, newest first.
     pub fn events(&self, kinds: &[&str], limit: usize) -> Result<Vec<Event>> {
         self.with(|c| {
             let ks = kinds.iter().map(|k| format!("'{}'", k.replace('\'', "''"))).collect::<Vec<_>>().join(",");
-            c.prepare(&format!("SELECT id, ts, kind, key, payload FROM db_event WHERE kind IN ({ks}) ORDER BY ts DESC, id DESC LIMIT ?1"))?
+            let mut all: Vec<Event> = c
+                .prepare(&format!(
+                    "SELECT id, ts, kind, key, payload FROM db_event WHERE kind IN ({ks}) ORDER BY ts DESC, id DESC LIMIT ?1"
+                ))?
                 .query_map([limit as i64], event_row)?
-                .collect()
+                .collect::<Result<_>>()?;
+            if kinds.contains(&NODE_CLOSED) {
+                all.extend(closing::latest(c, limit)?);
+            }
+            Ok(newest(all, limit))
         })
     }
 
-    /// The checked proof uploads (`PROVARI_ACCEPTED`, `PROVARI_REJECTED`),
-    /// newest first; of one account, or of everybody.
-    pub fn proof_uploads(&self, account: Option<&str>, limit: usize) -> Result<Vec<Event>> {
+    /// The checked proof uploads (`PROVARI_ACCEPTED`, `PROVARI_REJECTED`) of
+    /// one account, or of everybody but the operator and the workers
+    /// (`source`, in the index: theirs are not read), `limit` positions after the first
+    /// `skip`.  A position with several proofs is there once, with the
+    /// smallest one, and the others beside it, the smallest first (Max,
+    /// 29-Dec-2026).  `sort`: `size` (positions in the proof) or `mate` (its length), the
+    /// largest first, or with a `-` before it the smallest; else by the last
+    /// upload, the newest first.  Those without the number come last: the refused ones, and for
+    /// `mate` the proofs that end in the tablebases, which bound no mate.
+    pub fn proof_uploads(&self, account: Option<&str>, sort: &str, skip: usize, limit: usize) -> Result<Vec<(Event, Vec<Event>)>> {
+        const SIZE: &str = "NULLIF(json_extract(payload, '$.positions'), 0)";
+        let number = match sort.trim_start_matches('-') {
+            "size" => "CASE WHEN kind = 'PROVARI_ACCEPTED' THEN NULLIF(json_extract(payload, '$.positions'), 0) END",
+            "mate" => {
+                "CASE WHEN kind = 'PROVARI_ACCEPTED' AND COALESCE(json_extract(payload, '$.tablebases'), 0) = 0
+                 THEN NULLIF(json_extract(payload, '$.moves'), 0) END"
+            }
+            _ => "NULL",
+        };
+        let way = if sort.starts_with('-') { "ASC" } else { "DESC" };
         self.with(|c| {
-            c.prepare_cached(
-                "SELECT id, ts, kind, key, payload FROM db_event WHERE kind IN ('PROVARI_ACCEPTED', 'PROVARI_REJECTED')
-                 AND (?1 IS NULL OR json_extract(payload, '$.account') = ?1) ORDER BY ts DESC, id DESC LIMIT ?2",
-            )?
-            .query_map(params![account, limit as i64], event_row)?
-            .collect()
+            let rows: Vec<(Event, u64)> = c
+                .prepare_cached(&format!(
+                    "SELECT id, ts, kind, key, payload, proofs FROM (
+                       SELECT id, ts, kind, key, payload, {number} AS number, COUNT(*) OVER same AS proofs, MAX(ts) OVER same AS latest,
+                              ROW_NUMBER() OVER (PARTITION BY {one} ORDER BY {SIZE} IS NULL, {SIZE}, id DESC) AS place
+                       FROM db_event WHERE kind IN ('PROVARI_ACCEPTED', 'PROVARI_REJECTED')
+                       AND (?1 IS NOT NULL OR COALESCE(source, '') NOT IN ('operator', 'worker'))
+                       AND (?1 IS NULL OR json_extract(payload, '$.account') = ?1)
+                       WINDOW same AS (PARTITION BY {one}))
+                     WHERE place = 1 ORDER BY number IS NULL, number {way}, latest DESC, id DESC LIMIT ?2 OFFSET ?3",
+                    // A refused proof stands on its own.
+                    one = "CASE kind WHEN 'PROVARI_ACCEPTED' THEN key ELSE id END"
+                ))?
+                .query_map(params![account, limit as i64, skip as i64], |r| Ok((event_row(r)?, r.get::<_, i64>(5)? as u64)))?
+                .collect::<rusqlite::Result<_>>()?;
+            let mut others = c.prepare_cached(&format!(
+                "SELECT id, ts, kind, key, payload FROM db_event WHERE key = ?1 AND +kind = 'PROVARI_ACCEPTED' AND id <> ?2
+                 AND (?3 IS NOT NULL OR COALESCE(source, '') NOT IN ('operator', 'worker'))
+                 AND (?3 IS NULL OR json_extract(payload, '$.account') = ?3) ORDER BY {SIZE} IS NULL, {SIZE}, id DESC"
+            ))?;
+            rows.into_iter()
+                .map(|(e, proofs)| {
+                    let more = match proofs {
+                        0 | 1 => Vec::new(),
+                        _ => others.query_map(params![e.key, e.id as i64, account], event_row)?.collect::<rusqlite::Result<_>>()?,
+                    };
+                    Ok((e, more))
+                })
+                .collect()
         })
     }
 
@@ -1104,20 +1447,55 @@ impl MetaReader {
         })
     }
 
-    /// How many proofs an account uploaded: `(accepted, all)`.
-    pub fn proof_upload_counts(&self, account: &str) -> Result<(u64, u64)> {
+    /// One accepted proof upload of a position, by its number.
+    pub fn proof_upload(&self, key: &str, id: i64) -> Result<Option<Event>> {
         self.with(|c| {
-            c.prepare_cached(
-                "SELECT COALESCE(SUM(kind = 'PROVARI_ACCEPTED'), 0), COUNT(*) FROM db_event
-                 WHERE kind IN ('PROVARI_ACCEPTED', 'PROVARI_REJECTED') AND json_extract(payload, '$.account') = ?1",
-            )?
-            .query_row([account], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)))
+            c.prepare_cached("SELECT id, ts, kind, key, payload FROM db_event WHERE id = ?1 AND key = ?2 AND kind = 'PROVARI_ACCEPTED'")?
+                .query_row(params![id, key], event_row)
+                .optional()
         })
     }
 
+    /// The positions of the accepted proof uploads after event `after`, with
+    /// their events.
+    pub fn accepted_proof_keys(&self, after: i64) -> Result<Vec<(i64, String)>> {
+        self.with(|c| {
+            c.prepare_cached("SELECT id, key FROM db_event WHERE kind = 'PROVARI_ACCEPTED' AND +id > ?1 AND key IS NOT NULL")?
+                .query_map([after], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect()
+        })
+    }
+
+    /// How many proofs an account uploaded: `(accepted, all)`.
+    ///
+    /// The count is kept and each call reads only the events since the last
+    /// one: they come by the ten thousand, and every person's page waited one
+    /// to seven seconds for all of them (30-Dec-2026).
+    pub fn proof_upload_counts(&self, account: &str) -> Result<(u64, u64)> {
+        let mut up = self.uploads.lock().unwrap();
+        // Numbers only go up; times may step back a little, never a day.
+        let new: Vec<(i64, i64, bool, Option<String>)> = self.with(|c| {
+            c.prepare_cached(
+                "SELECT id, ts, kind = 'PROVARI_ACCEPTED', json_extract(payload, '$.account') FROM db_event
+                 WHERE kind IN ('PROVARI_ACCEPTED', 'PROVARI_REJECTED') AND ts >= ?1 AND id > ?2",
+            )?
+            .query_map([up.ts - DAY_MS, up.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect()
+        })?;
+        for (id, ts, accepted, who) in new {
+            (up.id, up.ts) = (up.id.max(id), up.ts.max(ts));
+            let n = up.by.entry(who.unwrap_or_default()).or_default();
+            (n.0, n.1) = (n.0 + u64::from(accepted), n.1 + 1);
+        }
+        Ok(up.by.get(account).copied().unwrap_or_default())
+    }
+
+    /// Who closed a position last.
     pub fn provenance(&self, key: &str) -> Result<Option<Provenance>> {
         self.with(|c| {
-            c.prepare_cached(
+            let new = closing::provenance(c, key)?;
+            let old = c
+                .prepare_cached(
                 "SELECT key, closed_at, status, closure, proof, source, task_id, account, engine_sha FROM closure_provenance WHERE key = ?1",
             )?
             .query_row([key], |r| {
@@ -1133,7 +1511,14 @@ impl MetaReader {
                     engine_sha: r.get(8)?,
                 })
             })
-            .optional()
+            .optional()?;
+            // `compact` leaves a provenance it finds no closing for in the old
+            // table, and those closings without one.
+            let blank = |p: &Provenance| p.task_id.is_none() && p.proof.is_empty() && p.account.is_empty() && p.engine_sha.is_empty();
+            Ok(match (new, old) {
+                (Some(new), Some(old)) if blank(&new) && old.closed_at >= new.closed_at => Some(old),
+                (new, old) => new.or(old),
+            })
         })
     }
 
@@ -1189,11 +1574,12 @@ impl MetaReader {
         }
         self.with(|c| {
             let unseen: i64 = c
-                .prepare_cached("SELECT COUNT(*) FROM (SELECT 1 FROM notification WHERE username = ?1 AND seen = 0 LIMIT ?2)")?
+                .prepare_cached("SELECT COUNT(*) FROM (SELECT 1 FROM news WHERE username = ?1 AND seen = 0 LIMIT ?2)")?
                 .query_row(params![username, UNSEEN_CAP as i64], |r| r.get(0))?;
             let rows = c
                 .prepare_cached(
-                    "SELECT id, key, route, created, seen FROM notification WHERE username = ?1 ORDER BY seen, created DESC, id DESC LIMIT ?2",
+                    "SELECT id, key, route, created, seen, kind, status, before, after, count, first FROM news
+                     WHERE username = ?1 ORDER BY seen, created DESC, id DESC LIMIT ?2",
                 )?
                 .query_map(params![username, limit as i64], |r| {
                     Ok(Notice {
@@ -1202,6 +1588,12 @@ impl MetaReader {
                         route: r.get(2)?,
                         created: r.get(3)?,
                         seen: r.get::<_, i64>(4)? != 0,
+                        kind: r.get(5)?,
+                        status: r.get(6)?,
+                        before: r.get(7)?,
+                        after: r.get(8)?,
+                        count: r.get::<_, i64>(9)? as u64,
+                        first: r.get(10)?,
                     })
                 })?
                 .collect::<Result<_>>()?;
@@ -1209,11 +1601,124 @@ impl MetaReader {
         })
     }
 
+    /// The account's unfinished batches of two requests or more, the latest
+    /// first (Max, 27-Dec-2026).
+    pub fn batches(&self, account: &str, limit: usize) -> Result<Vec<Batch>> {
+        self.with(|c| {
+            c.prepare_cached(
+                "SELECT b.id, b.last, b.done, SUM(t.state = 'LEASED'), SUM(t.state = 'PENDING'), b.first, b.route
+                 FROM batch b JOIN batch_task bt ON bt.batch = b.id JOIN task t ON t.id = bt.task
+                 WHERE b.account = ?1 AND b.open + b.done > 1 GROUP BY b.id ORDER BY b.last DESC LIMIT ?2",
+            )?
+            .query_map(params![account, limit as i64], |r| {
+                let n = |i: usize| r.get::<_, i64>(i).map(|x| x.max(0) as u64);
+                Ok(Batch { id: n(0)?, last: r.get(1)?, done: n(2)?, running: n(3)?, waiting: n(4)?, first: r.get(5)?, route: r.get(6)? })
+            })?
+            .collect()
+        })
+    }
+
+    /// The waiting requests of one of the account's batches, as asked.
+    pub fn batch_waiting(&self, account: &str, batch: u64) -> Result<Vec<u64>> {
+        self.with(|c| {
+            c.prepare_cached(
+                "SELECT t.id FROM batch b JOIN batch_task bt ON bt.batch = b.id JOIN task t ON t.id = bt.task
+                 WHERE b.id = ?1 AND b.account = ?2 AND t.state = 'PENDING' ORDER BY t.id",
+            )?
+            .query_map(params![batch as i64, account], |r| r.get::<_, i64>(0).map(|x| x as u64))?
+            .collect()
+        })
+    }
+
+    /// The batch of each of these requests that is in one.
+    pub fn batch_of(&self, tasks: &[u64]) -> Result<HashMap<u64, u64>> {
+        self.with(|c| {
+            let mut st = c.prepare_cached("SELECT batch FROM batch_task WHERE task = ?1")?;
+            let mut out = HashMap::new();
+            for &t in tasks {
+                if let Some(b) = st.query_row([t as i64], |r| r.get::<_, i64>(0)).optional()? {
+                    out.insert(t, b as u64);
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    /// The positions the account follows, the latest first.
+    pub fn follows(&self, account: &str) -> Result<Vec<Follow>> {
+        self.with(|c| {
+            c.prepare_cached("SELECT key, route, since, value, status FROM follow WHERE account = ?1 ORDER BY since DESC, key")?
+                .query_map([account], |r| {
+                    Ok(Follow { key: r.get(0)?, route: r.get(1)?, since: r.get(2)?, value: r.get(3)?, status: r.get(4)? })
+                })?
+                .collect()
+        })
+    }
+
+    pub fn is_following(&self, account: &str, key: &str) -> Result<bool> {
+        self.with(|c| {
+            c.prepare_cached("SELECT EXISTS(SELECT 1 FROM follow WHERE account = ?1 AND key = ?2)")?.query_row([account, key], |r| r.get(0))
+        })
+    }
+
+    /// The notes on one position (`None`: every note), the oldest first.
+    pub fn notes(&self, key: Option<&str>) -> Result<Vec<Note>> {
+        self.with(|c| {
+            // Two statements: the notes of one position come from the index.
+            let one = if key.is_some() { "WHERE key = ?1" } else { "" };
+            let sql = format!("SELECT key, account, result, sure, tags, why, updated FROM note {one} ORDER BY created, account");
+            c.prepare_cached(&sql)?
+                .query_map(rusqlite::params_from_iter(key), |r| {
+                    let tags: String = r.get(4)?;
+                    Ok(Note {
+                        key: r.get(0)?,
+                        account: r.get(1)?,
+                        result: r.get(2)?,
+                        sure: r.get(3)?,
+                        tags: tags.split(',').filter(|t| !t.is_empty()).map(str::to_string).collect(),
+                        why: r.get(5)?,
+                        updated: r.get(6)?,
+                    })
+                })?
+                .collect()
+        })
+    }
+
+    /// How many notes there are and when the last one changed: another pair
+    /// when a note came, changed or went.
+    pub fn notes_stamp(&self) -> Result<(i64, i64)> {
+        self.with(|c| {
+            c.prepare_cached("SELECT count(*), coalesce(max(updated), 0) FROM note")?.query_row([], |r| Ok((r.get(0)?, r.get(1)?)))
+        })
+    }
+
+    /// What every follower was last told, by position.
+    pub fn told(&self) -> Result<Vec<Told>> {
+        self.with(|c| {
+            let mut rows = c
+                .prepare_cached("SELECT key, told_value, told_status, account FROM follow ORDER BY key")?
+                .query_map([], |r| Ok((Told { key: r.get(0)?, value: r.get(1)?, status: r.get(2)?, least: 0 }, r.get::<_, String>(3)?)))?
+                .collect::<Result<Vec<_>>>()?;
+            let mut least: HashMap<String, u32> = HashMap::new();
+            for (t, account) in &mut rows {
+                t.least = match least.get(account) {
+                    Some(l) => *l,
+                    None => {
+                        let l = notice_prefs_of(c, account)?.eval_cp;
+                        least.insert(account.clone(), l);
+                        l
+                    }
+                };
+            }
+            Ok(rows.into_iter().map(|(t, _)| t).collect())
+        })
+    }
+
     /// Is `key` among the account's `latest` newest unseen notices?
     pub fn unseen_at(&self, username: &str, key: &str, latest: usize) -> Result<bool> {
         self.with(|c| {
             c.prepare_cached(
-                "SELECT EXISTS(SELECT 1 FROM (SELECT key FROM notification WHERE username = ?1 AND seen = 0
+                "SELECT EXISTS(SELECT 1 FROM (SELECT key FROM news WHERE username = ?1 AND seen = 0
                      ORDER BY created DESC, id DESC LIMIT ?3) WHERE key = ?2)",
             )?
             .query_row(params![username, key, latest as i64], |r| r.get(0))
@@ -1230,6 +1735,11 @@ impl MetaReader {
                 .map(|v| v != 0)
                 .unwrap_or(true))
         })
+    }
+
+    /// What the bell tells the account.
+    pub fn notice_prefs(&self, account: &str) -> Result<NoticePrefs> {
+        self.with(|c| notice_prefs_of(c, account))
     }
 
     /// The account's default for "Request N unanalysed" (seaside_cliff,
@@ -1348,6 +1858,37 @@ impl MetaReader {
         })
     }
 
+    /// Every description with its address, in id order (the writer's state
+    /// at startup, and the approvers' page).
+    pub fn all_descriptions(&self) -> Result<Vec<(DescriptionRow, String)>> {
+        self.with(|c| {
+            c.prepare_cached(&format!("SELECT {DESCRIPTION_COLS} FROM opening_description ORDER BY id"))?
+                .query_map([], description_row)?
+                .collect()
+        })
+    }
+
+    /// The description a position shows.
+    pub fn description(&self, key: &str) -> Result<Option<DescriptionRow>> {
+        self.with(|c| {
+            c.prepare_cached(&format!("SELECT {DESCRIPTION_COLS} FROM opening_description WHERE key = ?1 AND status = 'APPROVED'"))?
+                .query_row([key], |r| Ok(description_row(r)?.0))
+                .optional()
+        })
+    }
+
+    /// The account's own description waiting for review on a position.
+    pub fn waiting_description(&self, key: &str, account: &str) -> Result<Option<DescriptionRow>> {
+        self.with(|c| {
+            c.prepare_cached(&format!(
+                "SELECT {DESCRIPTION_COLS} FROM opening_description
+                 WHERE key = ?1 AND status = 'PENDING' AND suggested_by = ?2 ORDER BY id DESC LIMIT 1"
+            ))?
+            .query_row([key, account], |r| Ok(description_row(r)?.0))
+            .optional()
+        })
+    }
+
     /// Every `OpeningNameFlag` row: `(id, key, name, catalogue_name,
     /// named_by, community, up, down, flagged_at, resolution, resolved_by,
     /// resolved_at)`.
@@ -1387,6 +1928,15 @@ impl MetaReader {
                 .query_map([], |r| {
                     Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get::<_, i64>(5)? != 0, r.get(6)?, r.get(7)?))
                 })?
+                .collect()
+        })
+    }
+
+    /// How many votes every campaign got since `since` (ms).
+    pub fn campaign_votes_since(&self, since: i64) -> Result<HashMap<u64, u64>> {
+        self.with(|c| {
+            c.prepare_cached("SELECT campaign_id, COUNT(*) FROM campaign_vote WHERE created >= ?1 GROUP BY campaign_id")?
+                .query_map([since], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)))?
                 .collect()
         })
     }
@@ -1517,6 +2067,12 @@ impl MetaReader {
         self.with(|c| Ok(c.query_row("SELECT COUNT(*) FROM name_suggestion WHERE status = 'PENDING'", [], |r| r.get::<_, i64>(0))? as u64))
     }
 
+    pub fn pending_descriptions_count(&self) -> Result<u64> {
+        self.with(|c| {
+            Ok(c.query_row("SELECT COUNT(*) FROM opening_description WHERE status = 'PENDING'", [], |r| r.get::<_, i64>(0))? as u64)
+        })
+    }
+
     /// The moderation page's suggestions (v1 `views.suggestions`): the
     /// PENDING rows oldest first (at most `pending`), and the resolved ones
     /// most recently resolved first (at most `history`), each with its
@@ -1543,7 +2099,8 @@ impl MetaReader {
 
     /// A number that changes whenever the names in force or the declared
     /// lines change: the approved suggestions (an approval is how a name,
-    /// a hide or a removal lands) and the routes, counted and dated.  The
+    /// a hide or a removal lands), the descriptions decided and the routes,
+    /// counted and dated.  The
     /// pages that show names fold it into their version (v1
     /// `name_votes.invalidate_names`).
     pub fn names_epoch(&self) -> Result<u64> {
@@ -1552,11 +2109,13 @@ impl MetaReader {
                 "SELECT (SELECT COUNT(*) FROM name_suggestion WHERE status = 'APPROVED'),
                         (SELECT COALESCE(MAX(resolved_at), 0) FROM name_suggestion WHERE status = 'APPROVED'),
                         (SELECT COUNT(*) FROM opening_route),
-                        (SELECT COALESCE(MAX(set_at), 0) FROM opening_route)",
+                        (SELECT COALESCE(MAX(set_at), 0) FROM opening_route),
+                        (SELECT COUNT(*) FROM opening_description WHERE status <> 'PENDING'),
+                        (SELECT COALESCE(MAX(resolved_at), 0) FROM opening_description)",
             )?
             .query_row([], |r| {
                 let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-                for i in 0..4 {
+                for i in 0..6 {
                     h = (h ^ r.get::<_, i64>(i)? as u64).wrapping_mul(0x0100_0000_01b3);
                 }
                 Ok(h)
@@ -1719,19 +2278,20 @@ impl MetaReader {
     }
 
     /// The `AnalysisTask` aggregate of the hourly capture
-    /// (`capture_atomicdb_progress._other_values`), over the whole history.
-    pub fn task_totals(&self) -> Result<TaskTotals> {
+    /// (`capture_atomicdb_progress._other_values`), over the whole history up
+    /// to the searches that completed before `to`: every row is read.
+    pub fn task_totals(&self, to: i64) -> Result<TaskTotals> {
         self.with(|c| {
             c.query_row(
-                "SELECT COALESCE(SUM(CASE WHEN state = 'COMPLETED' THEN nodes_searched END), 0),
-                        COALESCE(SUM(CASE WHEN state = 'COMPLETED' THEN elapsed_seconds END), 0.0),
-                        COUNT(CASE WHEN state = 'COMPLETED' THEN 1 END),
+                "SELECT COALESCE(SUM(CASE WHEN state = 'COMPLETED' AND COALESCE(completed, 0) < ?1 THEN nodes_searched END), 0),
+                        COALESCE(SUM(CASE WHEN state = 'COMPLETED' AND COALESCE(completed, 0) < ?1 THEN elapsed_seconds END), 0.0),
+                        COUNT(CASE WHEN state = 'COMPLETED' AND COALESCE(completed, 0) < ?1 THEN 1 END),
                         COUNT(CASE WHEN state = 'PENDING' THEN 1 END),
                         COUNT(CASE WHEN state = 'LEASED' THEN 1 END),
                         COUNT(CASE WHEN attempts > 1 THEN 1 END),
                         COALESCE(SUM(CASE WHEN attempts > 1 THEN attempts - 1 ELSE 0 END), 0)
                  FROM task",
-                [],
+                [to],
                 |r| {
                     Ok(TaskTotals {
                         engine_nodes_total: r.get(0)?,
@@ -1747,20 +2307,51 @@ impl MetaReader {
         })
     }
 
-    /// `DBEvent.objects.filter(kind=kind).count()`.
-    pub fn event_count(&self, kind: &str) -> Result<u64> {
+    /// The searches that completed in `from..to`, and the queue as it is now:
+    /// what [`MetaReader::task_totals`] needs every row for (the retries) is
+    /// zero here.
+    pub fn task_totals_between(&self, from: i64, to: i64) -> Result<TaskTotals> {
         self.with(|c| {
-            Ok(c.prepare_cached("SELECT COUNT(*) FROM db_event WHERE kind = ?1")?.query_row([kind], |r| r.get::<_, i64>(0))? as u64)
+            let (nodes, seconds, done) = c
+                .prepare_cached(
+                    "SELECT COALESCE(SUM(nodes_searched), 0), COALESCE(SUM(elapsed_seconds), 0.0), COUNT(*)
+                     FROM task WHERE state = 'COMPLETED' AND completed >= ?1 AND completed < ?2",
+                )?
+                .query_row([from, to], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            let mut in_state = c.prepare_cached("SELECT COUNT(*) FROM task WHERE state = ?1")?;
+            let mut count = |s: &str| in_state.query_row([s], |r| r.get::<_, i64>(0));
+            Ok(TaskTotals {
+                engine_nodes_total: nodes,
+                engine_seconds_total: seconds,
+                analyses_completed: done,
+                tasks_pending: count("PENDING")?,
+                tasks_leased: count("LEASED")?,
+                ..TaskTotals::default()
+            })
         })
     }
 
-    /// `metrics._source_groups(None)[0]`: every `NODE_CLOSED` by its
-    /// `payload.source` (`None`: no source), all time.
-    pub fn closures_by_source(&self) -> Result<HashMap<Option<String>, u64>> {
+    /// `DBEvent.objects.filter(kind=kind).count()`.
+    pub fn event_count(&self, kind: &str) -> Result<u64> {
         self.with(|c| {
-            c.prepare_cached("SELECT source, COUNT(*) FROM db_event WHERE kind = 'NODE_CLOSED' GROUP BY source")?
-                .query_map([], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)? as u64)))?
-                .collect()
+            let n: i64 = c.prepare_cached("SELECT COUNT(*) FROM db_event WHERE kind = ?1")?.query_row([kind], |r| r.get(0))?;
+            let packed: i64 = match kind {
+                NODE_CLOSED => c.query_row("SELECT COUNT(*) FROM closing", [], |r| r.get(0))?,
+                _ => 0,
+            };
+            Ok((n + packed) as u64)
+        })
+    }
+
+    /// `metrics._source_groups(None)[0]`: the `NODE_CLOSED` of `from..to` by
+    /// their `payload.source` (`None`: no source).
+    pub fn closures_by_source(&self, from: i64, to: i64) -> Result<HashMap<Option<String>, u64>> {
+        self.with(|c| {
+            let (mut all, later) = closed_by_source(c, from, to)?;
+            for (source, n) in later {
+                *all.entry(source).or_default() -= n;
+            }
+            Ok(all)
         })
     }
 
@@ -1775,7 +2366,10 @@ impl MetaReader {
             let mut closed: HashMap<String, i64> = HashMap::new();
             {
                 let mut st = c.prepare_cached(
-                    "SELECT key, ts FROM db_event WHERE kind = 'NODE_CLOSED' AND ts >= ?1 ORDER BY ts DESC, id DESC LIMIT ?2",
+                    "SELECT * FROM (SELECT key, ts, id FROM db_event WHERE kind = 'NODE_CLOSED' AND ts >= ?1 ORDER BY ts DESC, id DESC LIMIT ?2)
+                     UNION ALL
+                     SELECT * FROM (SELECT lower(hex(key)), ts, id FROM closing WHERE ts >= ?1 ORDER BY ts DESC, id DESC LIMIT ?2)
+                     ORDER BY ts DESC, id DESC LIMIT ?2",
                 )?;
                 let rows = st.query_map(params![now_ms - HUMAN_CLOSE_WINDOW_DAYS * DAY_MS, HUMAN_CLOSE_MAX_EVENTS], |r| {
                     Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)?))
@@ -1812,6 +2406,19 @@ impl MetaReader {
         self.with(|c| {
             c.query_row(&format!("SELECT {MAIN_LINE_COLS} FROM main_line_snapshot ORDER BY bucket_start DESC LIMIT 1"), [], main_line_row)
                 .optional()
+        })
+    }
+
+    /// `(ms, value)` of the saved main lines from `since_ms` on that end in a
+    /// position still open, oldest first.
+    pub fn main_line_values_since(&self, since_ms: i64) -> Result<Vec<(i64, i64)>> {
+        self.with(|c| {
+            c.prepare_cached(
+                "SELECT bucket_start, value FROM main_line_snapshot
+                 WHERE bucket_start >= ?1 AND status = 'UNKNOWN' AND value IS NOT NULL ORDER BY bucket_start",
+            )?
+            .query_map([since_ms], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect()
         })
     }
 
@@ -1858,6 +2465,25 @@ impl MetaReader {
             })?
             .map(|e| e.map(|e| (e.key.clone(), e)))
             .collect()
+        })
+    }
+
+    /// The days each watched position's value changed, from `since` (days
+    /// since 1970) on and the last one before it, oldest first: `(day,
+    /// value, status)`.
+    #[allow(clippy::type_complexity)]
+    pub fn root_days(&self, since: i64) -> Result<HashMap<String, Vec<(i64, i64, String)>>> {
+        self.with(|c| {
+            let mut st = c.prepare_cached(
+                "SELECT key, day, value, status FROM root_day d
+                 WHERE day >= COALESCE((SELECT MAX(day) FROM root_day WHERE key = d.key AND day <= ?1), ?1) ORDER BY key, day",
+            )?;
+            let mut out: HashMap<String, Vec<(i64, i64, String)>> = HashMap::new();
+            for r in st.query_map([since], |r| Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?, r.get(3)?))))? {
+                let (key, day) = r?;
+                out.entry(key).or_default().push(day);
+            }
+            Ok(out)
         })
     }
 
@@ -2010,6 +2636,22 @@ fn fleet(c: &Connection, now_ms: i64) -> Result<Fleet> {
             }
         }
     }
+    // The week, from the totals kept per day.
+    let mut st = c.prepare_cached(
+        "SELECT machine, delivered_by, SUM(nodes), SUM(tasks) FROM contrib_day WHERE day >= ?1 GROUP BY machine, delivered_by",
+    )?;
+    let rows = st.query_map([midnight / DAY_MS - 6], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))
+    })?;
+    for row in rows {
+        let (machine, delivered, nodes, tasks) = row?;
+        let (nodes, tasks) = (nodes.max(0) as u64, tasks.max(0) as u64);
+        f.nodes_week += nodes;
+        let user = if delivered.is_empty() { owner.get(&machine).cloned() } else { Some(delivered) };
+        if let Some(u) = &user {
+            fold(&mut f.users_week, u, nodes, tasks);
+        }
+    }
     f.nodes_all = f.machines_all.values().map(|m| m.nodes).sum();
     f.nodes_24h = f.machines_24h.values().map(|m| m.nodes).sum();
     Ok(f)
@@ -2061,6 +2703,9 @@ pub fn leaderboard_of(f: &Fleet, now_ms: i64, limit: usize, all_time_limit: Opti
         out.push(board("Today (UTC)", "No worker has searched anything since 00:00 UTC.", users, nodes, limit));
     }
     out.push(board("Last 24 hours", "No worker has searched anything in the last 24 hours.", &f.users_24h, f.nodes_24h, limit));
+    if with_today {
+        out.push(board("Last 7 days", "No worker has searched anything this week.", &f.users_week, f.nodes_week, limit));
+    }
     out.push(board("All time", "No worker has searched anything yet.", &f.users_all, f.nodes_all, all_time_limit.unwrap_or(limit)));
     out
 }
@@ -2142,11 +2787,36 @@ fn queue_lists(c: &Connection, username: &str, with_done: bool) -> Result<QueueL
         .query_map(params![username, (QUEUE_ROWS + 1) as i64], task_row)?
         .collect::<Result<_>>()?;
     let (done, done_more) = if done.len() > QUEUE_ROWS {
-        (done[..QUEUE_ROWS].to_vec(), count("COMPLETED")?.saturating_sub(QUEUE_ROWS as u64))
+        (done[..QUEUE_ROWS].to_vec(), request_totals(c, username)?.done.saturating_sub(QUEUE_ROWS as u64))
     } else {
         (done, 0)
     };
     Ok(QueueLists { pending, pending_more, leased, running_total, done, done_more })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct RequestTotals {
+    asked: u64,
+    done: u64,
+    first: Option<i64>,
+}
+
+/// An account's requests: the row the triggers of `task` keep, or a count
+/// when it has none.
+fn request_totals(c: &Connection, username: &str) -> Result<RequestTotals> {
+    let row = |r: &rusqlite::Row| {
+        Ok(RequestTotals { asked: r.get::<_, i64>(0)?.max(0) as u64, done: r.get::<_, i64>(1)?.max(0) as u64, first: r.get(2)? })
+    };
+    if let Some(t) =
+        c.prepare_cached("SELECT asked, done, first FROM request_total WHERE account = ?1")?.query_row([username], row).optional()?
+    {
+        return Ok(t);
+    }
+    c.prepare_cached(
+        "SELECT COALESCE(SUM(state <> 'CANCELLED'), 0), COALESCE(SUM(state = 'COMPLETED'), 0), MIN(id) FROM task
+         WHERE requested_by = ?1 AND source = 'USER'",
+    )?
+    .query_row([username], row)
 }
 
 /// `contributors.speeds`: `{(account, machine): (nps, searches)}` over the
@@ -2253,7 +2923,7 @@ fn worker_rows(c: &Connection, pings: &[Ping], f: &Fleet, now_ms: i64) -> Result
 }
 
 /// `contributors._first_contribution`.
-fn first_contribution(c: &Connection, username: &str, machines: &[String]) -> Result<Option<i64>> {
+fn first_contribution(c: &Connection, username: &str, machines: &[String], first_request: Option<i64>) -> Result<Option<i64>> {
     let mut stamps = Vec::new();
     if !machines.is_empty() {
         // contrib_day keeps the first completion of every (day, machine,
@@ -2267,10 +2937,9 @@ fn first_contribution(c: &Connection, username: &str, machines: &[String]) -> Re
     }
     if let Some(t) = c
         // Ids are given in creation order, so the first request is the lowest
-        // id: an index-only scan (task_requester carries the rowid) and one
-        // row read, instead of reading `created` from every row.
-        .prepare_cached("SELECT created FROM task WHERE id = (SELECT MIN(id) FROM task WHERE requested_by = ?1 AND source = 'USER')")?
-        .query_row([username], |r| r.get::<_, i64>(0))
+        // id.
+        .prepare_cached("SELECT created FROM task WHERE id = ?1")?
+        .query_row([first_request], |r| r.get::<_, i64>(0))
         .optional()?
     {
         stamps.push(t);
@@ -2321,6 +2990,53 @@ mod tests {
 
     fn t(n: u64) -> Totals {
         Totals { nodes: n, tasks: 1, seconds: 0.0 }
+    }
+
+    /// Whatever writes to `task`, the kept totals are the count over it.
+    #[test]
+    fn request_totals_are_the_count() {
+        let c = Connection::open_in_memory().unwrap();
+        crate::schema::migrate(&c).unwrap();
+        let put = |id: i64, who: &str, source: &str, state: &str| {
+            c.execute(
+                "INSERT INTO task(id, pos_id, state, source, requested_by, created) VALUES (?1, ?1, ?4, ?3, ?2, ?1)
+                 ON CONFLICT(id) DO UPDATE SET state = ?4, source = ?3, requested_by = ?2",
+                params![id, who, source, state],
+            )
+            .unwrap();
+        };
+        let check = |want: &[(&str, u64, u64, Option<i64>)]| {
+            for &(who, asked, done, first) in want {
+                let t = RequestTotals { asked, done, first };
+                assert_eq!(request_totals(&c, who).unwrap(), t, "kept, {who}");
+                let kept: i64 = c.query_row("SELECT COUNT(*) FROM request_total WHERE account = ?1", [who], |r| r.get(0)).unwrap();
+                assert_eq!(kept, 1, "{who} has a row");
+                c.execute_batch("SAVEPOINT s; DELETE FROM request_total").unwrap();
+                assert_eq!(request_totals(&c, who).unwrap(), t, "counted, {who}");
+                c.execute_batch("ROLLBACK TO s; RELEASE s").unwrap();
+            }
+        };
+        put(1, "ann", "USER", "PENDING");
+        put(2, "ann", "USER", "PENDING");
+        put(3, "ann", "USER", "CANCELLED");
+        put(4, "", "AUTO", "PENDING");
+        check(&[("ann", 2, 0, Some(1))]);
+        put(2, "ann", "USER", "LEASED");
+        put(2, "ann", "USER", "COMPLETED");
+        check(&[("ann", 2, 1, Some(1))]);
+        // An automatic search somebody asks for; a request that changes hands.
+        put(4, "bob", "USER", "PENDING");
+        put(1, "bob", "USER", "COMPLETED");
+        check(&[("ann", 1, 1, Some(2)), ("bob", 2, 1, Some(1))]);
+        // Withdrawn, and searched again after it was served.
+        c.execute("DELETE FROM task WHERE id = 1", []).unwrap();
+        put(2, "ann", "USER", "PENDING");
+        check(&[("ann", 1, 0, Some(2)), ("bob", 1, 0, Some(4))]);
+        // A file from before the table: one pass fills it.
+        c.execute_batch("DELETE FROM request_total; DELETE FROM meta WHERE name = 'request_totals'").unwrap();
+        crate::schema::migrate(&c).unwrap();
+        check(&[("ann", 1, 0, Some(2)), ("bob", 1, 0, Some(4))]);
+        assert_eq!(request_totals(&c, "nobody").unwrap(), RequestTotals { asked: 0, done: 0, first: None });
     }
 
     #[test]

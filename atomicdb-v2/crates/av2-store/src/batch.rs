@@ -15,7 +15,7 @@ use av2_model::fen::FEN_SIZE;
 use av2_model::graph::GraphError;
 use av2_model::id::{get_u40, put_u40};
 use av2_model::record::{CORE_SIZE, EXT_SIZE};
-use av2_model::{BlobRef, Claim, Core, Edge, Ext, Fingerprint, GraphRead, GraphWrite, MAX_ID, Move, PackedFen, PosId};
+use av2_model::{BlobRef, Claim, Core, Edge, Ext, Fingerprint, GraphRead, GraphWrite, MAX_ID, Move, PackedFen, PosId, Status};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -184,7 +184,7 @@ impl Batch {
 
     #[inline]
     fn view(&self) -> View<'_> {
-        View { maps: &self.maps, shard_bits: self.shard_bits, shown: None }
+        View { maps: &self.maps, shard_bits: self.shard_bits, shown: None, old: None }
     }
 
     /// True when the batch changes nothing (a frame is still logged if the
@@ -233,7 +233,7 @@ impl Batch {
 
     /// Turn the batch into a frame body for sequence number `seq`.
     pub(crate) fn finalize(&self, seq: u64, facts: &[u8]) -> Result<Finalized, GraphError> {
-        let v = View { maps: &self.maps, shard_bits: self.shard_bits, shown: None };
+        let v = View { maps: &self.maps, shard_bits: self.shard_bits, shown: None, old: None };
         if self.prev.is_some() || v.counter(C_POSITIONS) != self.n0 {
             return Err(GraphError::Store("batch finalized before the batch it was built on was applied".into()));
         }
@@ -539,6 +539,15 @@ impl Batch {
         if let Some(on) = self.claim_mode {
             op(&mut f, F_CTL, C_CLAIM_MODE as u64, &(on as u64).to_le_bytes());
         }
+        // The open positions, by the records this frame replaces.
+        let open = |c: &Core| u64::from(c.status() == Status::Unknown);
+        let mut opened = self.new_cores.iter().map(open).sum::<u64>();
+        for (id, c) in &self.cores {
+            opened = opened.wrapping_add(open(c)).wrapping_sub(open(&v.stored(PosId(*id))));
+        }
+        if opened != 0 {
+            op(&mut f, F_CTL, C_OPEN as u64, &v.counter(C_OPEN).wrapping_add(opened).to_le_bytes());
+        }
         if self.format != v.counter(C_FORMAT) {
             op(&mut f, F_CTL, C_FORMAT as u64, &self.format.to_le_bytes());
         }
@@ -780,6 +789,15 @@ impl GraphRead for Batch {
         match &self.prev {
             Some(p) => p.fen(id),
             None => self.view().fen(id),
+        }
+    }
+    fn packed(&self, id: PosId) -> PackedFen {
+        if id.0 >= self.n0 {
+            return self.new_fens.get((id.0 - self.n0) as usize).copied().unwrap_or_default();
+        }
+        match &self.prev {
+            Some(p) => p.packed(id),
+            None => self.view().packed(id),
         }
     }
     fn blob(&self, r: BlobRef) -> Option<Vec<u8>> {

@@ -42,6 +42,8 @@ short status every few minutes; -v/--verbose adds the server's raw replies.
 
 import argparse
 import ast
+import functools
+import getpass
 import gzip
 import hashlib
 import json
@@ -76,12 +78,17 @@ from urllib3.util.retry import Retry
 # start.  Such a worker refuses any file that does not speak its protocol,
 # so it never installs this build and never takes that path because of it.
 ATOMICDB_WORKER_UPDATE_PROTOCOL = 2
-ATOMICDB_WORKER_BUILD = 2026122502
+ATOMICDB_WORKER_BUILD = 2027010201
 WORKER_UPDATE_INTERVAL_SECONDS = 30 * 60
 # Windows restart: how long the new worker must stay up before this one
 # hands over and exits.  Failures of the restart itself (a mangled command
 # line, an import error) show up well within it.
 WORKER_RESTART_GRACE_SECONDS = 5
+# The engine list for workers that ask for the tree's eval scale (build
+# 2026122701 and later).  Older workers read manifest.json, which stays on an
+# engine that needs no such option: with a newer one their evals would be on
+# another scale.
+ENGINE_MANIFEST_PATH = '/atomicdb/engines/manifest-2.json'
 # Engine hot swap: how often a running worker re-reads the engine manifest
 # (jittered by +-20 % so a fleet does not download a new binary in the same
 # second), and how long a job whose switch failed waits before retrying.
@@ -115,7 +122,30 @@ LEASE_CONNECT_TIMEOUT_SECONDS = HTTP_CONNECT_TIMEOUT_SECONDS
 LEASE_READ_TIMEOUT_SECONDS = 60
 LEASE_RETRY_INITIAL_SECONDS = 5
 LEASE_RETRY_MAX_SECONDS = 60
+# How many small searches one lease may bring; the server decides how many it
+# gives, and one that does not know the word gives one.
+LEASE_BATCH = 8
 HEARTBEAT_INTERVAL_SECONDS = 60
+# provari after a search that ends with a win the site cannot check by itself
+# (§ Prover): the program and its files, the proofs that may wait to be sent,
+# how often a busy server is asked again, the failures in a row after which
+# it is not run any more, the memory left free besides its own, and how long
+# a job that leaves waits for the proof on its way.
+PROVER_MANIFEST_PATH = '/atomicdb/engines/provari.json'
+PROVER_KEEP = 100
+PROVER_TRIES = 8
+PROVER_FAILURES = 3
+PROVER_FREE_MB = 512
+PROVER_LEAVE_SECONDS = 60
+# --provari-only (§ WinList): the list of open positions that show a win, the
+# threads that send proofs (the server checks two at a time for one account),
+# the most positions one answer brings, what one provari takes of the memory
+# with its network, and how long to wait when the list is empty.
+WIN_LIST_PATH = '/atomicdb/api/prove-list'
+WIN_LIST_SENDERS = 2
+WIN_LIST_MOST = 64
+WIN_LIST_JOB_MB = 450
+WIN_LIST_PAUSE_SECONDS = 60
 # The least time a search may go without a new UCI ``nodes`` counter before
 # the heartbeat stops renewing its lease.  The engine prints that counter only
 # at the end of an iteration (or per line with MultiPV), and each iteration of
@@ -693,14 +723,20 @@ def _restart_updated_worker(script_path=None, once=False):
     """
     script = Path(script_path or __file__).resolve()
     argv = [sys.executable, str(script), *sys.argv[1:]]
-    if os.name == 'nt':
-        return _spawn_replacement(argv, once=once)
+    # A password typed at the start is in no file and on no command line, and
+    # nobody may be there to type it again.
+    if _asked_password:
+        os.environ[RESTART_PASSWORD_ENV] = _asked_password
     try:
+        if os.name == 'nt':
+            return _spawn_replacement(argv, once=once)
         os.execv(sys.executable, argv)
     except OSError as exc:
         print(f'AtomicDB worker restart failed: {exc}; the validated update '
               'is installed and will load on the next start', flush=True)
         return False
+    finally:
+        os.environ.pop(RESTART_PASSWORD_ENV, None)
     return True
 
 
@@ -817,7 +853,27 @@ def _lost_lease_error(response):
     return error if error in HEARTBEAT_LOST_LEASE_ERRORS else None
 
 
-def _heartbeat_loop(server, auth, current_task, stop, on_lease_lost=None):
+_STARTED = time.monotonic()
+
+
+def _age_seconds():
+    """How long this process has run: a stop asked for on the website before
+    it started was meant for the process before it."""
+    return int(time.monotonic() - _STARTED)
+
+
+def _asks_to_stop(response):
+    """The heartbeat's ``stop``: "Stop after this search" on the workers
+    page (Max, 28-Dec-2026)."""
+    try:
+        body = response.json()
+    except (ValueError, TypeError):
+        return False
+    return isinstance(body, dict) and body.get('stop') is True
+
+
+def _heartbeat_loop(server, auth, current_task, stop, on_lease_lost=None,
+                    leave=None):
     """Keep capacity visible during long blocking engine searches.
 
     A 409 that says the lease of the task it named is gone flags that task
@@ -829,7 +885,8 @@ def _heartbeat_loop(server, auth, current_task, stop, on_lease_lost=None):
         try:
             current = current_task.snapshot()
             payload = dict(auth, worker_build=ATOMICDB_WORKER_BUILD,
-                           nps=current['nps'] if current else 0)
+                           nps=current['nps'] if current else 0,
+                           age=_age_seconds())
             if current:
                 payload.update(task_id=current['id'],
                                lease_token=current['lease_token'])
@@ -846,6 +903,8 @@ def _heartbeat_loop(server, auth, current_task, stop, on_lease_lost=None):
                           'longer be submitted', flush=True)
             else:
                 response.raise_for_status()
+                if leave is not None:
+                    leave.asked(_asks_to_stop(response))
         except requests.RequestException as exc:
             print(f'heartbeat skipped: {exc}', flush=True)
         if SESSION.due():
@@ -862,7 +921,8 @@ def _request_tasks(server, auth, lease_session):
     try:
         response = _http_session().post(
             server + '/atomicdb/api/lease',
-            data=dict(auth, lease_session=lease_session),
+            data=dict(auth, lease_session=lease_session,
+                      age=_age_seconds()),
             timeout=(LEASE_CONNECT_TIMEOUT_SECONDS,
                      LEASE_READ_TIMEOUT_SECONDS))
     except requests.RequestException as exc:
@@ -1149,6 +1209,8 @@ class GracefulStop:
         self.server, self.auth, self.held, self.stop = server, auth, held, stop
         self.threads = list(threads)
         self.processes = processes
+        # The last line; None: what the searches did.
+        self.status = None
         self.requested = threading.Event()
         self.done = threading.Event()
         self._lock = threading.Lock()
@@ -1186,7 +1248,7 @@ class GracefulStop:
             _say(f'stop: {exc}')
         finally:
             try:
-                _say(SESSION.status_line())
+                _say((self.status or SESSION.status_line)())
             finally:
                 self.done.set()
 
@@ -1333,6 +1395,44 @@ class Drain:
                 return
             self._finished.add(name)
         _say(f'[{name}] has finished working')
+
+
+class SlotLeave:
+    """One job's way out: the worker's own drain, or "Stop after this search"
+    pressed for this job on the workers page.
+
+    The job finishes and sends its search and then ends; the worker exits
+    with its last job.  Until the job has ended, "Keep running" on the page
+    takes the stop back (``asked(False)``).
+    """
+
+    def __init__(self, drain, name):
+        self._drain = drain
+        self._name = name
+        self._event = threading.Event()
+        self._lock = threading.Lock()
+        self._over = False
+
+    def is_set(self):
+        return self._event.is_set() or self._drain.is_set()
+
+    def asked(self, stop):
+        with self._lock:
+            if self._over or stop == self._event.is_set():
+                return
+            (self._event.set if stop else self._event.clear)()
+        _say(f'[{self._name}] stop asked for on the website: finishing this '
+             'search first' if stop else
+             f'[{self._name}] keeps running (asked for on the website)')
+
+    def leaves(self):
+        """True when the job ends here, which can no longer be undone."""
+        with self._lock:
+            self._over = self._over or self.is_set()
+            return self._over
+
+    def finished(self, name):
+        self._drain.finished(name)
 
 
 def _idle_wait(stop, drain, seconds):
@@ -1527,6 +1627,20 @@ def _exit_now(code, exit_process=os._exit):
 # against 128M spent, audit of 11-Nov-2026, section 2.7).
 MATE_STOP_MOVES = 250
 
+# After the quick look, more nodes for Black's replies that look lost (Max,
+# 29-Dec-2026): so many nodes when the look before it gave White at least so
+# many centipawns, or a mate without all its moves.  On 226 searches of that day
+# this closed 1.25 replies more a search, for 3.8M nodes a search.
+SECOND_LOOKS = ((100_000, 400), (1_000_000, 500))
+
+# The longest a block of quick looks may take (Max and jean_heibig,
+# 29-Dec-2026): 256 positions of 10,000 nodes are 2 to 5 seconds on one modern
+# thread.  A slow machine sends what it has by then, and an engine that does
+# not even answer ``stop`` this much later is ended: the search that is over
+# must not wait for them.
+LOOK_BLOCK_SECONDS = 30
+LOOK_BLOCK_GRACE = 10
+
 
 def improve_search(task):
     """The extra ``analyse`` arguments of a leased task.
@@ -1545,6 +1659,12 @@ _INFO_PV = re.compile(
     r'(.*?) pv (.+)')
 _INFO_BOUND = re.compile(r'\b(?:lower|upper)bound\b')
 _INFO_NODES = re.compile(r' nodes (\d+)')
+_INFO_HASHFULL = re.compile(r' hashfull \d+')
+
+# The trail of a search: the eval and the best move it had at 8M nodes and at
+# every doubling below its budget, sent with the result (``trail``).  It says
+# how much a longer search changes (Max, 28-Dec-2026).
+TRAIL_FIRST_NODES = 8_000_000
 
 
 def last_complete_iteration(snapshots):
@@ -1664,6 +1784,27 @@ def check_engine_identity(path, timeout=60):
     return engine_identity_problem(output)
 
 
+def sister_positions(a, b):
+    """True for two replies of one position: the same side to move, and boards
+    that differ in at most four squares, all of them with pieces of one side,
+    as two moves of that side without a capture leave them.  False for the same
+    position twice, and for a position two plies further down the same line:
+    there the old table saves nothing (29-Dec-2026, 171 steps of sweeps)."""
+    def squares(board):
+        return ''.join('.' * int(c) if c.isdigit() else c
+                       for c in board if c != '/')
+    a, b = a.split(), b.split()
+    if a[1:2] != b[1:2]:
+        return False
+    x, y = squares(a[0]), squares(b[0])
+    if len(x) != len(y):
+        return False
+    changed = [p + q for p, q in zip(x, y) if p != q]
+    pieces = ''.join(changed).replace('.', '')
+    return (0 < len(changed) <= 4
+            and (pieces.isupper() or pieces.islower()))
+
+
 def _engine_alive(engine):
     """False once ``engine``'s process has exited; True while it runs, and
     for an engine without a process to ask (a stand-in)."""
@@ -1684,6 +1825,10 @@ class Engine:
     _io_lock = threading.RLock()
     _stop_requested = False
     _searching = False
+    _budget = 0
+    _last_fen = None
+    trail = ()
+    hash_mb = 0
 
     def __init__(self, path, threads=1, hash_mb=256, syzygy=''):
         # Every write to the engine goes through this lock: the heartbeat
@@ -1692,6 +1837,7 @@ class Engine:
         self._io_lock = threading.RLock()
         self._stop_requested = False
         self._searching = False
+        self.hash_mb = hash_mb
         self.p = subprocess.Popen([path], stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, text=True, bufsize=1,
                                   **_engine_process_options())
@@ -1738,10 +1884,12 @@ class Engine:
                 mate=MATE_STOP_MOVES):
         """Devuelve lines=[{'move','eval_cp','mate','pv','raw'}] White-POV.
 
-        Every task starts from a cleared engine (``ucinewgame``, then
-        ``isready`` so the clearing is over before the search starts): a hash
-        table still warm from another position changes scores and move order,
-        and a result nobody can reproduce cannot be audited.
+        A task starts from a cleared engine (``ucinewgame``, then ``isready``
+        so the clearing is over before the search starts): a hash table still
+        warm from another position changes scores and move order.  The one
+        exception is a reply of the same position as the task before
+        (``sister_positions``): it keeps the table, which saves about 12% of
+        the time and lost no mate in the tests (jean_heibig, 28-Dec-2026).
 
         The search stops at the first mate (``mate``; 0 or None searches the
         whole budget) and only the exact lines of the last group the engine
@@ -1752,7 +1900,11 @@ class Engine:
         aplica solo a este go, verificado empiricamente).  It goes last on
         the ``go`` line because every word after it is read as a move."""
         self.last_nodes = 0
-        self._send('ucinewgame')
+        self.trail = []
+        self._budget = nodes
+        if self._last_fen is None or not sister_positions(self._last_fen, fen):
+            self._send('ucinewgame')
+        self._last_fen = fen
         self._send(f'setoption name MultiPV value {multipv}')
         self._send('isready')
         if not self._wait('readyok'):
@@ -1763,6 +1915,9 @@ class Engine:
             go += f' mate {int(mate)}'
         if searchmoves:
             go += ' searchmoves ' + ' '.join(searchmoves)
+        return self._go(go, fen.split()[1] == 'w', progress)
+
+    def _go(self, go, stm_white, progress=None):
         with self._io_lock:
             if self._stop_requested:
                 # The task's lease went while the search was being set up.
@@ -1770,16 +1925,148 @@ class Engine:
             self._send(go)
             self._searching = True
         try:
-            return self._read_search(fen, progress)
+            return self._read_search(stm_white, progress)
         finally:
             with self._io_lock:
                 self._searching = False
 
-    def _read_search(self, fen, progress):
+    def legal_moves(self, fen):
+        """The legal moves of ``fen``, as the engine lists them."""
+        self._send(f'position fen {fen}')
+        self._send('go perft 1')
+        moves = []
+        while True:
+            line = self.p.stdout.readline()
+            if not line:
+                raise self._died('while listing moves')
+            m = re.match(r'([a-h][1-8][a-h][1-8][qrbnk]?): \d+\s*$', line)
+            if m:
+                moves.append(m.group(1))
+            elif line.startswith('Nodes searched'):
+                return moves
+
+    def look(self, fen, nodes, skip=(), moves=None):
+        """A quick look at the replies the search did not list: ``nodes``
+        each, after a search of ``fen``.  Returns ``(looked, lines)``, one
+        line for each reply that is a mate and whose moves run to the end of
+        the game, so that the server can check it.  The table stays warm: a
+        line that does not check is worth nothing, so nothing depends on it.
+        Black's replies that look lost get more nodes (``SECOND_LOOKS``).
+
+        What ``analyse`` left (``last_nodes``, ``trail``) stays as it is.
+        ``look_evals`` keeps ``[move, 'cp' or 'mate', value]`` of every reply
+        looked at with ``nodes``, from White's side: for measurements, never
+        a result."""
+        kept = self.last_nodes, self.trail, self._budget
+        looked, found = 0, []
+        self.look_evals = []
+        try:
+            self._budget = 0            # no trail of a look
+            self._send('setoption name MultiPV value 1')
+            for move in moves or self.legal_moves(fen):
+                if move in skip:
+                    continue
+                white = fen.split()[1] == 'w'
+                line, whole = None, False
+                for budget, least in ((nodes, None), *SECOND_LOOKS):
+                    if least is not None and (
+                            whole or white or line is None
+                            or line['eval_cp'] < least):
+                        break
+                    self._send(f'position fen {fen} moves {move}')
+                    lines = self._go(
+                        f'go nodes {budget} mate {MATE_STOP_MOVES}', not white)
+                    if self._stop_requested:
+                        break
+                    line = lines[0] if lines else None
+                    if line is not None and least is None:
+                        self.look_evals.append(
+                            [move, 'mate', line['mate']] if line['mate']
+                            else [move, 'cp', line['eval_cp']])
+                    # Moves to the mate of the side that wins, counted from
+                    # ``fen``; the last ply is the winner's.
+                    whole = bool(line and line['mate']) and (
+                        1 + len(line['pv']) == 2 * abs(line['mate'])
+                        + ((line['mate'] > 0) == white))
+                if self._stop_requested:
+                    break
+                looked += 1
+                if not whole:
+                    continue
+                pv = [move] + line['pv']
+                mate = (len(pv) + 1) // 2
+                sign = 1 if line['mate'] > 0 else -1
+                found.append({'move': move, 'pv': pv, 'mate': sign * mate,
+                              'eval_cp': sign * (10_000 - mate),
+                              'raw': '', 'look': True})
+        finally:
+            self.last_nodes, self.trail, self._budget = kept
+        return looked, found
+
+    def look_block(self, fens, nodes, seconds=LOOK_BLOCK_SECONDS):
+        """A quick look at each of ``fens``, positions that nobody searched:
+        ``nodes`` each.  Returns one entry a position, in the same order: the
+        eval in centipawns from White's side, the moves of a mate that run to
+        the end of the game (a string), or None for one it did not reach.
+        What ``analyse`` left stays as it is."""
+        kept = self.last_nodes, self.trail, self._budget
+        seen, late = [], threading.Event()
+
+        def out_of_time(end):
+            late.set()
+            with self._io_lock:
+                if self._searching:
+                    try:
+                        end()
+                    except (OSError, ValueError):
+                        pass            # it is gone already
+
+        timers = [threading.Timer(after, out_of_time, (end,))
+                  for after, end in (
+                      (seconds, lambda: self._send('stop')),
+                      (seconds + LOOK_BLOCK_GRACE, lambda: self.p.kill()))]
+        for timer in timers:
+            timer.daemon = True
+            timer.start()
+        try:
+            self._budget = 0            # no trail of a look
+            self._send('setoption name MultiPV value 1')
+            for fen in fens:
+                if self._stop_requested or late.is_set():
+                    break
+                white = fen.split()[1] == 'w'
+                self._send(f'position fen {fen}')
+                lines = self._go(f'go nodes {nodes} mate {MATE_STOP_MOVES}',
+                                 white)
+                if self._stop_requested or late.is_set():
+                    break
+                line = lines[0] if lines else None
+                if line is None:
+                    seen.append(None)
+                elif line['mate'] and (
+                        len(line['pv']) == 2 * abs(line['mate'])
+                        - ((line['mate'] > 0) == white)):
+                    seen.append(' '.join(line['pv']))
+                else:
+                    seen.append(line['eval_cp'])
+        finally:
+            for timer in timers:
+                timer.cancel()
+            self.last_nodes, self.trail, self._budget = kept
+        return seen + [None] * (len(fens) - len(seen))
+
+    def _raw(self, line):
+        """The engine's line as the site keeps it: behind how full the hash
+        table is stands its size (Eclipsia, 30-Dec-2026)."""
+        if not self.hash_mb:
+            return line
+        return _INFO_HASHFULL.sub(rf'\g<0> hash {self.hash_mb}MB', line, count=1)
+
+    def _read_search(self, stm_white, progress):
         """Read one ``go`` up to its ``bestmove`` (see ``analyse``)."""
         snapshots = []
         started = time.monotonic()
-        stm_white = fen.split()[1] == 'w'
+        best, point = None, TRAIL_FIRST_NODES
         while True:
             line = self.p.stdout.readline()
             if not line:
@@ -1793,6 +2080,11 @@ class Engine:
             if found_nodes:
                 searched = int(found_nodes.group(1))
                 self.last_nodes = max(self.last_nodes, searched)
+                # ``best`` is the last exact line 1 printed before this point.
+                while searched >= point and point < self._budget:
+                    if best is not None:
+                        self.trail.append([point // 1_000_000, *best])
+                    point *= 2
                 if progress:
                     progress(searched, max(time.monotonic() - started, 1e-6))
             m = _INFO_PV.match(line)
@@ -1802,7 +2094,7 @@ class Engine:
                 pv = m.group(6).split()
                 entry = {'move': pv[0], 'pv': pv,
                          'eval_cp': None, 'mate': None,
-                         'raw': line.strip(),
+                         'raw': self._raw(line.strip()),
                          '_depth': depth, '_multipv': idx,
                          '_bound': bool(_INFO_BOUND.search(m.group(5)))}
                 if kind == 'cp':
@@ -1814,6 +2106,10 @@ class Engine:
                     entry['mate'] = val if stm_white else -val
                     entry['eval_cp'] = (10_000 - abs(val)) * (
                         1 if entry['mate'] > 0 else -1)
+                if idx == 1 and not entry['_bound']:
+                    best = (('cp', entry['eval_cp'])
+                            if entry['mate'] is None
+                            else ('mate', entry['mate'])) + (pv[0],)
                 # A group starts again at multipv 1 (or at any index that
                 # does not follow the line before it).
                 if not snapshots or idx <= snapshots[-1][-1]['_multipv']:
@@ -2312,7 +2608,7 @@ def _provision_engine(server):
     the binary embeds its net), so the provenance can name it exactly."""
     key = _engine_platform_key()
     man = _http_session().get(
-        server + '/atomicdb/engines/manifest.json',
+        server + ENGINE_MANIFEST_PATH,
         timeout=(HTTP_CONNECT_TIMEOUT_SECONDS, 60)).json()
     if key not in man['binaries']:
         sys.exit(f'no prebuilt engine for {key}: pass --engine with your own '
@@ -2554,7 +2850,7 @@ class EngineUpdater:
         generation, path, provenance = self.current()
         try:
             response = _http_session().get(
-                self.server + '/atomicdb/engines/manifest.json',
+                self.server + ENGINE_MANIFEST_PATH,
                 timeout=(HTTP_CONNECT_TIMEOUT_SECONDS, 60))
             response.raise_for_status()
             manifest = response.json()
@@ -3311,6 +3607,9 @@ def format_task_start(task, username, slot=0, jobs=1):
 ENGINE_TB_CP = 20_000
 TB_DISTANCE_MAX = 250
 ENGINE_TB_MIN_CP = ENGINE_TB_CP - TB_DISTANCE_MAX
+# From this eval on provari proves the win often enough in ten seconds: 33 of
+# 100 at +25 to +40, more above, 6 of 100 at +15 to +25 (31-Dec-2026, Max).
+PROVE_FROM_CP = 2_500
 _RAW_SCORE_CP = re.compile(r'\bscore cp (-?\d+)\b')
 
 
@@ -3450,12 +3749,497 @@ class SessionStats:
 SESSION = SessionStats()
 
 
+def _next_tasks(body):
+    """The next lease, when the answer to a submit brings it (``next=1``):
+    a list, empty when the server has no work; None when it says nothing."""
+    tasks = body.get('tasks') if isinstance(body, dict) else None
+    if not isinstance(tasks, list) or not all(
+            isinstance(task, dict) and 'id' in task for task in tasks):
+        return None
+    return tasks
+
+
+class _Sender:
+    """Sends the results of a batch while the engine searches the next one.
+
+    Small searches come several at a time (Max, 29-Dec-2026).  One thread per
+    slot, one result after the other; ``wait`` returns when the server has
+    answered them all, and only then does the slot ask for more work."""
+
+    def __init__(self, name):
+        self._name = name
+        self._jobs = queue.Queue()
+        self._thread = None
+        self._starting = threading.Lock()
+
+    def put(self, job):
+        # provari's senders are shared: two slots may bring the first job.
+        with self._starting:
+            if self._thread is None:
+                self._thread = threading.Thread(target=self._run, daemon=True,
+                                                name=self._name)
+                self._thread.start()
+        self._jobs.put(job)
+
+    def _run(self):
+        while True:
+            job = self._jobs.get()
+            try:
+                job()
+            except Exception as exc:                 # noqa: BLE001
+                print(f'result not sent: {ascii_text(exc)}', flush=True)
+            finally:
+                self._jobs.task_done()
+
+    def waiting(self):
+        return self._jobs.unfinished_tasks
+
+    def wait(self, stop):
+        """Until everything is sent, or the worker stops: a stop hands back
+        what the server has not answered."""
+        while self.waiting() and not stop.wait(0.005):
+            pass
+
+
+def leaves_a_win(fen, lines):
+    """Whether White should win by the best line and the site cannot close the
+    position with it: a high eval, a win in the tables, or a mate seen by the
+    side that is mated."""
+    best = lines[0]
+    if best.get('mate') is not None:
+        return best['mate'] > 0 and fen.split()[1] == 'b'
+    cp = engine_cp(best)
+    return cp is not None and cp >= PROVE_FROM_CP
+
+
+class Prover:
+    """provari on this machine, after a search that ends with a win and for
+    the wins that come with a task (Max, 30-Dec-2026).
+
+    It gets a few seconds, and what comes out is a complete proof, which the
+    server checks like an upload.  One runs at a time, in a thread of its
+    own: the jobs hand over their positions and go on searching.  The program
+    is downloaded for the first of them, with the same checks as the engine.
+    """
+
+    def __init__(self, server, auth, stop, drain, tables='',
+                 directory='Engines'):
+        self._server = server.rstrip('/')
+        self._account = {k: auth.get(k, '') for k in ('username', 'password')}
+        self._stop = stop
+        self._drain = drain
+        self._tables = tables
+        self._directory = Path(directory)
+        self._files = None
+        self._failures = 0
+        # One thread for the searches, the other for what they found.
+        self._searches = _Sender('atomicdb-provari')
+        self._proofs = _Sender('atomicdb-proofs')
+
+    def ask(self, fen, asked, prefix=''):
+        """Look for a proof as soon as the ones before it are over."""
+        if (self._failures < PROVER_FAILURES
+                and self._searches.waiting() < PROVER_KEEP):
+            self._searches.put(functools.partial(
+                self._search, fen, asked.get('attacker', 'white'),
+                int(asked['seconds']), int(asked['memory_mb']), prefix))
+
+    def spare(self):
+        """The words of a lease that say provari has nothing to do: the
+        server may send a win that nobody proved yet along with a task."""
+        idle = (self._failures < PROVER_FAILURES
+                and not self._searches.waiting())
+        return {'wins': '1'} if idle else {}
+
+    def finish(self):
+        """Wait for the proof on its way, before the last job leaves; when
+        others go on, not for long."""
+        limit = time.monotonic() + PROVER_LEAVE_SECONDS
+        while ((self._searches.waiting() or self._proofs.waiting())
+               and time.monotonic() < limit and not self._stop.wait(0.05)):
+            pass
+
+    def _leaving(self):
+        return self._stop.is_set() or self._drain.is_set()
+
+    def _search(self, fen, attacker, seconds, memory, prefix):
+        if self._leaving() or self._failures >= PROVER_FAILURES:
+            return
+        try:
+            if self._files is None:
+                self._fetch()
+            free = memory_mb()[1]
+            if free is not None and free < memory + PROVER_FREE_MB:
+                return
+            proof = self._prove(fen, attacker, seconds, memory)
+            self._failures = 0
+        except Exception as exc:                     # noqa: BLE001
+            self._failures += 1
+            print(f'{prefix}provari failed: {ascii_text(exc)}'
+                  + ('; it will not run again until the worker restarts'
+                     if self._failures >= PROVER_FAILURES else ''), flush=True)
+            return
+        if proof is not None and self._proofs.waiting() < PROVER_KEEP:
+            self._proofs.put(functools.partial(self._send, fen, proof,
+                                               prefix))
+
+    def _fetch(self):
+        man = _http_session().get(
+            self._server + PROVER_MANIFEST_PATH,
+            timeout=(HTTP_CONNECT_TIMEOUT_SECONDS, 60)).json()
+        key = _engine_platform_key()
+        if key not in man['binaries']:
+            self._failures = PROVER_FAILURES
+            raise EngineUpdateError(f'there is none for {key}')
+        program = _engine_entry(man['binaries'][key], key)
+        self._directory.mkdir(exist_ok=True)
+        files = [self._directory / _engine_local_name(program)]
+        _download_verified(self._server, program, files[0])
+        for name in ('network', 'model'):
+            entry = _engine_entry(man[name], name)
+            files.append(self._directory / entry['file'])
+            _download_verified(self._server, entry, files[-1])
+        files = [str(path.resolve()) for path in files]
+        subprocess.run([files[0], 'version'], check=True, timeout=60,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL)
+        self._files = files
+
+    def _prove(self, fen, attacker, seconds, memory):
+        """The bytes of a proof that this side wins, or None."""
+        program, network, model = self._files
+        with tempfile.TemporaryDirectory(prefix='atomicdb-') as folder:
+            proof = Path(folder) / 'proof.pvr'
+            command = [program, 'prove', fen, '--attacker', attacker,
+                       '--seconds', str(seconds), '--threads', '1',
+                       '--memory', str(memory), '--network', network,
+                       '--model', model, '--json', '--proofs', str(proof)]
+            if self._tables:
+                command += ['--tablebases', self._tables, '--tablebase-wins']
+            process = subprocess.Popen(
+                command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, **_engine_process_options())
+            limit = time.monotonic() + seconds + 30
+            try:
+                while process.poll() is None:
+                    if self._stop.wait(0.05):
+                        return None
+                    if time.monotonic() > limit:
+                        raise RuntimeError('it did not end in time')
+                if process.returncode:
+                    raise RuntimeError(f'exit code {process.returncode}')
+                found = json.loads(process.stdout.read())['found']
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(10)
+                process.stdout.close()
+            return proof.read_bytes() if found else None
+
+    def _send(self, fen, proof, prefix):
+        reply = self.deliver(fen, proof)
+        if reply is None:
+            print(f'{prefix}proof not sent: the server is busy', flush=True)
+        else:
+            self._say(reply, fen, prefix)
+
+    def deliver(self, fen, proof, **more):
+        """The server's answer to a proof; None when it stays busy."""
+        for attempt in range(PROVER_TRIES):
+            # Not all the workers at the same second.
+            if attempt and not self._pause(delay * random.uniform(0.5, 1.5)):
+                break
+            delay = 30
+            try:
+                reply = _http_session().post(
+                    self._server + '/atomicdb/api/proof',
+                    data={**self._account, 'fen': fen, 'worker': '1',
+                          **more},
+                    files={'proof': ('proof.pvr', proof)},
+                    timeout=(SUBMIT_CONNECT_TIMEOUT_SECONDS,
+                             SUBMIT_READ_TIMEOUT_SECONDS))
+            except requests.RequestException:
+                continue
+            if reply.status_code not in (429, 502, 503, 504):
+                return reply
+            try:
+                delay = int(reply.headers.get('Retry-After', 30))
+            except ValueError:
+                pass
+        return None
+
+    def _pause(self, seconds):
+        """False when the worker is about to end."""
+        until = time.monotonic() + seconds
+        while not self._leaving() and time.monotonic() < until:
+            self._stop.wait(0.25)
+        return not self._leaving()
+
+    def _say(self, reply, fen, prefix):
+        body = _reply_body(reply)
+        body = body if isinstance(body, dict) else {}
+        if body.get('outcome') == 'closed':
+            said = 'provari proved the win, position solved'
+        elif body.get('status') == 'accepted':
+            said = 'provari proved the win'
+        else:
+            said = 'proof not accepted: ' + ascii_text(
+                body.get('reason') or body.get('error')
+                or f'HTTP {reply.status_code}')
+        print(f'{prefix}{said} ({short_fen(fen)})', flush=True)
+
+
 def _reply_body(response):
     """The JSON body of a server reply, or None when it has none."""
     try:
         return response.json()
     except Exception:
         return None
+
+
+class WinList:
+    """--provari-only: a machine that proves and searches nothing
+    (jean_heibig, 31-Dec-2026).
+
+    The site keeps a list of open positions that show a win.  One thread
+    takes them from it, several at a time; every job gives provari its seconds
+    on one after the other; WIN_LIST_SENDERS threads send the proofs.  When
+    the server is slow to check them the jobs wait: no proof is thrown away.
+    The first Ctrl+C lets the running ones finish, as with searches.
+    """
+
+    def __init__(self, server, auth, jobs, stop, drain, tables='',
+                 auto_update=True, verbose=False):
+        self._server = server.rstrip('/')
+        self._account = {k: auth[k] for k in ('username', 'password')}
+        self._jobs = jobs
+        self._stop = stop
+        self._drain = drain
+        self._auto_update = auto_update
+        self._verbose = verbose
+        # The jobs end: a new worker is installed, or the server said no.
+        self._pause = threading.Event()
+        self.problem = None
+        self.prover = Prover(server, auth, stop, self, tables)
+        self._wins = queue.Queue()
+        self._proofs = queue.Queue(maxsize=jobs)
+        self._lock = threading.Lock()
+        self._working = 0
+        self._failures = 0
+        self._quiet = None
+        self._began = time.monotonic()
+        self.tried = self.proved = self.solved = 0
+
+    def is_set(self):
+        """No new position: what provari's sender asks of a drain."""
+        return self._drain.is_set() or self._pause.is_set()
+
+    def _leaving(self):
+        return self._stop.is_set() or self.is_set()
+
+    def status_line(self):
+        with self._lock:
+            return (f'status: up {human_duration(time.monotonic() - self._began)}'
+                    f' | {self.tried} positions tried | {self.proved} proved'
+                    f' | {self.solved} solved')
+
+    def run(self, graceful):
+        """Until the worker is stopped (True) or the server says no."""
+        graceful.status = self.status_line
+        while True:
+            self._working = self._jobs
+            threads = [threading.Thread(target=self._job, args=(slot,),
+                                        name=f'atomicdb-provari-{slot}')
+                       for slot in range(self._jobs)]
+            graceful.threads = threads
+            for name, target in (('list', self._feed),
+                                 *((f'proofs-{n}', self._deliver)
+                                   for n in range(WIN_LIST_SENDERS))):
+                threading.Thread(target=target, name=f'atomicdb-{name}',
+                                 daemon=True).start()
+            if _supervise(threads, graceful, drain=self._drain):
+                return True
+            if self.problem is not None:
+                return False
+            # Only a new worker ends the jobs: when it does not start, this
+            # one goes on.
+            _restart_updated_worker()
+            self._pause.clear()
+
+    def _tell(self, text):
+        """Once, until something else happens."""
+        if text != self._quiet:
+            self._quiet = text
+            if text:
+                print(text, flush=True)
+
+    def _refuse(self, why):
+        self.problem = why
+        self._pause.set()
+
+    def _feed(self):
+        update = time.monotonic() + WORKER_UPDATE_INTERVAL_SECONDS
+        while not self._leaving():
+            if SESSION.due():
+                print(self.status_line(), flush=True)
+            if self._auto_update and time.monotonic() >= update:
+                update = time.monotonic() + WORKER_UPDATE_INTERVAL_SECONDS
+                if _install_worker_update(self._server):
+                    self._pause.set()
+                    return
+            if 2 * self._wins.qsize() > self._jobs:
+                self._stop.wait(0.1)
+                continue
+            wins, why = self._ask()
+            for win in wins:
+                self._wins.put(win)
+            self._tell(why)
+            if not wins:
+                _idle_wait(self._stop, self, WIN_LIST_PAUSE_SECONDS)
+
+    def _ask(self):
+        """The next positions of the list, or none and why."""
+        try:
+            reply = _http_session().post(
+                self._server + WIN_LIST_PATH,
+                data={**self._account,
+                      'n': str(min(self._jobs, WIN_LIST_MOST))},
+                timeout=(LEASE_CONNECT_TIMEOUT_SECONDS,
+                         LEASE_READ_TIMEOUT_SECONDS))
+        except requests.RequestException as exc:
+            return [], f'no answer from the server: {ascii_text(exc)}'
+        body = _reply_body(reply)
+        body = body if isinstance(body, dict) else {}
+        if reply.status_code == 403:
+            self._refuse(ascii_text(body.get('error') or 'HTTP 403'))
+            return [], None
+        if reply.status_code != 200:
+            return [], ('no list from the server: '
+                        + ascii_text(body.get('error')
+                                     or f'HTTP {reply.status_code}'))
+        wins = body.get('wins') or []
+        return wins, None if wins else ('nothing to prove now, asking again '
+                                        'every minute')
+
+    def _job(self, slot):
+        try:
+            while not self._leaving():
+                try:
+                    win = self._wins.get(timeout=DRAIN_POLL_SECONDS)
+                except queue.Empty:
+                    continue
+                self._try(win)
+        finally:
+            with self._lock:
+                self._working -= 1
+                last = not self._working
+            if last:
+                self._send_the_rest()
+            if self._drain.is_set():
+                self._drain.finished(slot)
+
+    def _try(self, win):
+        memory = int(win['memory_mb'])
+        while True:
+            free = memory_mb()[1]
+            if free is None or free >= memory + PROVER_FREE_MB:
+                break
+            if _idle_wait(self._stop, self, 5):
+                return
+        try:
+            proof = self.prover._prove(win['fen'], win['attacker'],
+                                       int(win['seconds']), memory)
+        except Exception as exc:                     # noqa: BLE001
+            print(f'provari failed: {ascii_text(exc)}', flush=True)
+            with self._lock:
+                self._failures += 1
+                broken = self._failures >= PROVER_FAILURES * self._jobs
+            if broken:
+                self._refuse('provari does not run on this machine')
+            return
+        if self._stop.is_set():
+            return
+        with self._lock:
+            self._failures = 0
+            self.tried += 1
+        while proof is not None and not self._stop.is_set():
+            try:
+                self._proofs.put((win['fen'], proof),
+                                 timeout=DRAIN_POLL_SECONDS)
+                return
+            except queue.Full:
+                pass
+
+    def _deliver(self):
+        """Send the proofs until the last job has ended and none waits."""
+        while not self._stop.is_set():
+            try:
+                fen, proof = self._proofs.get(timeout=DRAIN_POLL_SECONDS)
+            except queue.Empty:
+                if not self._working:
+                    return
+                continue
+            try:
+                self._count(self.prover.deliver(fen, proof, list='1'), fen)
+            except Exception as exc:                 # noqa: BLE001
+                print(f'proof not sent: {ascii_text(exc)}', flush=True)
+            finally:
+                self._proofs.task_done()
+
+    def _count(self, reply, fen):
+        body = _reply_body(reply) if reply is not None else None
+        body = body if isinstance(body, dict) else {}
+        accepted = body.get('status') == 'accepted'
+        with self._lock:
+            self.proved += accepted
+            self.solved += accepted and body.get('outcome') == 'closed'
+        if reply is None:
+            print('proof not sent: the server is busy', flush=True)
+        elif self._verbose or not accepted:
+            self.prover._say(reply, fen, '')
+
+    def _send_the_rest(self):
+        limit = time.monotonic() + PROVER_LEAVE_SECONDS
+        while (self._proofs.unfinished_tasks and time.monotonic() < limit
+               and not self._stop.wait(0.05)):
+            pass
+
+
+def _prove_only(a):
+    """The whole worker with --provari-only."""
+    jobs = a.jobs or a.T
+    usable = usable_memory_mb()
+    if usable is not None and usable < jobs * WIN_LIST_JOB_MB:
+        jobs = max(1, usable // WIN_LIST_JOB_MB)
+        print(f'note: {_count(jobs, "job")}, not {a.jobs or a.T}: the free '
+              f'memory has room for {WIN_LIST_JOB_MB} MB each', flush=True)
+    auth = {'username': a.U, 'password': a.P}
+    stop, held = threading.Event(), HeldLeases()
+    drain = Drain(PROVER_LEAVE_SECONDS * 2 if a.drain_timeout is None
+                  else a.drain_timeout)
+    graceful = GracefulStop(a.S, auth, held, stop)
+    work = WinList(a.S, auth, jobs, stop, drain,
+                   os.pathsep.join(split_syzygy_dirs(a.syzygy)),
+                   not a.no_auto_update, a.verbose)
+    while True:
+        try:
+            work.prover._fetch()
+            break
+        except requests.RequestException as exc:
+            print(f'provari not downloaded: {ascii_text(exc)}; trying again '
+                  'in a minute', flush=True)
+            time.sleep(WIN_LIST_PAUSE_SECONDS)
+        except Exception as exc:                     # noqa: BLE001
+            print(f'error: provari cannot run here: {ascii_text(exc)}',
+                  flush=True)
+            sys.exit(2)
+    print(f'working for {a.S}: {_count(jobs, "job")}, provari only',
+          flush=True)
+    with _stop_signals(graceful):
+        if work.run(graceful):
+            _exit_now(0)
+    print(f'error: {work.problem}', flush=True)
+    sys.exit(2)
 
 
 def _hand_over_for_restart(server, auth, held, slot=0, release=None):
@@ -3525,7 +4309,8 @@ def _hand_back(server, auth, machine, task, held=None, slot=0,
 
 
 def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
-                   owns_updates, engines=None, held=None, jobs=1, drain=None):
+                   owns_updates, engines=None, held=None, jobs=1, drain=None,
+                   prover=None):
     """One independent leaseholder: its own engine, lease and heartbeat.
 
     A slot is a worker in every sense the server cares about.  It has its own
@@ -3576,6 +4361,7 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
     current_task = CurrentTaskState()
     if drain is not None:
         drain.watch(current_task)   # its time left sizes the hard stop
+        drain = SlotLeave(drain, slot)
 
     def stop_lost_search():
         # Runs on this slot's heartbeat thread, under current_task's lock
@@ -3587,7 +4373,7 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
 
     threading.Thread(
         target=_heartbeat_loop,
-        args=(a.S, auth, current_task, stop, stop_lost_search),
+        args=(a.S, auth, current_task, stop, stop_lost_search, drain),
         name=f'atomicdb-heartbeat-{slot}', daemon=True).start()
 
     next_update_check = time.monotonic() + WORKER_UPDATE_INTERVAL_SECONDS
@@ -3596,10 +4382,42 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
     # rotate only after a valid 2xx payload or a definitive 4xx rejection.
     lease_session = secrets.token_urlsafe(24)
     lease_failures = 0
+    # The lease that came with the answer to the last submit (celierra,
+    # 29-Dec-2026): one trip to the server between two searches, not two.
+    upcoming = []
+    sender = _Sender(f'atomicdb-sender-{slot}')
+
+    def deliver(t, payload, lines, searched, seconds, began):
+        """Send one result and say what came of it; the next lease when the
+        payload asked for one, else None."""
+        came = None
+        try:
+            rr = _submit_until_definitive(a.S, payload, t['id'])
+            if held is not None:
+                held.drop('analysis', machine, t['id'])
+            body = _reply_body(rr)
+            came = _next_tasks(body) if payload.get('next') else None
+            s = (body.get('summary', body) if isinstance(body, dict)
+                 else f'HTTP {rr.status_code}: {rr.text[:200]}')
+            outcome = describe_submit_reply(rr.status_code, body)
+        except Exception as e:
+            s = f'submit error: {e}'
+            outcome = f'not sent: {ascii_text(e)}'
+        SESSION.record(searched, seconds)
+        print(format_task_done(seconds, searched, lines, outcome,
+                               slot, jobs), flush=True)
+        if verbose:
+            print(f"[{slot}] task {t['id']} ({t['budget_nodes']}n, "
+                  f"{time.time()-began:.1f}s) -> {s}", flush=True)
+        return came
 
     while not stop.is_set():
-        if drain is not None and drain.is_set():
+        if drain is not None and drain.leaves():
+            for unstarted in upcoming:
+                _hand_back(a.S, auth, machine, unstarted, held, slot)
             drain.finished(slot)
+            if prover is not None:
+                prover.finish()
             break
         # Only one slot drives the self-update, and it does so between batches
         # exactly as before.  A successful update re-execs the process, which
@@ -3611,6 +4429,7 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
             if _install_worker_update(a.S):
                 eng.close()
                 _hand_over_for_restart(a.S, auth, held, slot)
+                upcoming = []
                 if not _restart_updated_worker():
                     if held is not None:
                         held.handing_over.clear()
@@ -3640,11 +4459,16 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
                 continue            # stopped or draining: the loop says which
         if held is not None and held.handing_over.is_set():
             # An update is restarting the worker: a lease taken now would be
-            # left behind (Â§ _hand_over_for_restart).
+            # left behind (Â§ _hand_over_for_restart), and what came with the
+            # last submit went back with the rest.
+            upcoming = []
             _idle_wait(stop, drain, 1)
             continue
         try:
-            tasks = _request_tasks(a.S, auth, lease_session)
+            tasks, upcoming = (upcoming or _request_tasks(
+                a.S, {**auth, **provenance,
+                      **(prover.spare() if prover is not None else {})},
+                lease_session)), []
         except LeaseRequestError as e:
             if not e.ambiguous:
                 lease_session = secrets.token_urlsafe(24)
@@ -3686,6 +4510,8 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
                                alive=lambda: _engine_alive(eng))
             t0 = time.time()
             print(format_task_start(t, username, slot, jobs), flush=True)
+            if prover is not None and t.get('win'):
+                prover.ask(t['win']['fen'], t['win'], prefix)
             if verbose:
                 print(f"[{slot}] task {t['id']}: fen {t['fen']} | multipv "
                       f"{t['multipv']} | searchmoves "
@@ -3820,35 +4646,87 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
                 _hand_back(a.S, auth, machine, t, held, slot)
                 continue
             engine_failures = 0
-            try:
-                rr = _submit_until_definitive(a.S, {
-                    **auth, **provenance,
-                    'task_id': t['id'], 'lines': json.dumps(lines),
-                    'elapsed': f'{time.time() - t0:.2f}',
-                    'nodes': searched,
-                    'lease_token': t.get('lease_token', ''),
-                    # Aditivo: se devuelve la restriccion CON LA QUE SE BUSCO,
-                    # para que el servidor sepa que estas lineas no hablan de
-                    # la posicion entera sino de lo que quedaba sin resolver.
-                    # Un servidor que no la conozca la ignora.
-                    'searchmoves': ' '.join(t.get('searchmoves') or ()),
-                }, t['id'])
-                if held is not None:
-                    held.drop('analysis', machine, t['id'])
-                body = _reply_body(rr)
-                s = (body.get('summary', body) if isinstance(body, dict)
-                     else f'HTTP {rr.status_code}: {rr.text[:200]}')
-                outcome = describe_submit_reply(rr.status_code, body)
-            except Exception as e:
-                s = f'submit error: {e}'
-                outcome = f'not sent: {ascii_text(e)}'
-            SESSION.record(searched, search_seconds)
-            print(format_task_done(search_seconds, searched, lines, outcome,
-                                   slot, jobs), flush=True)
-            if verbose:
-                print(f"[{slot}] task {t['id']} ({t['budget_nodes']}n, "
-                      f"{time.time()-t0:.1f}s) -> {s}", flush=True)
+            looked = None
+            if t.get('look') and lines[0].get('mate') is None:
+                # Asked for by the server: the replies this search did not
+                # list, a few nodes each.  Whatever goes wrong here, the
+                # search itself is sent.
+                try:
+                    count, mates = eng.look(
+                        t['fen'], int(t['look']),
+                        {ln['move'] for ln in lines}, t.get('searchmoves'))
+                    looked = [int(t['look']), count, len(mates)]
+                    lines = lines + mates
+                except Exception as e:
+                    print(f'{prefix}quick look not finished: '
+                          f'{ascii_text(e)}', flush=True)
+            block, seen = t.get('looks'), None
+            if isinstance(block, dict):
+                # Replies that nobody searched, which came with this search to
+                # save a request.  Again, the search is sent whatever happens.
+                try:
+                    seen = eng.look_block(block['fens'], int(block['nodes']))
+                    seen = ({'block': block['block'], 'seen': seen}
+                            if any(s is not None for s in seen) else None)
+                except Exception as e:
+                    print(f'{prefix}quick looks not finished: '
+                          f'{ascii_text(e)}', flush=True)
+            # The next task may come with the answer to the last one, unless
+            # something else is due between two searches.
+            last = index == len(tasks) - 1
+            ask_next = (last and not a.once
+                        and not stop.is_set()
+                        and (drain is None or not drain.is_set())
+                        and (held is None or not held.handing_over.is_set())
+                        and pending_offer() is None
+                        and not (owns_updates and not a.no_auto_update
+                                 and time.monotonic() >= next_update_check))
+            payload = {
+                **auth, **provenance,
+                'task_id': t['id'], 'lines': json.dumps(lines),
+                'elapsed': f'{time.time() - t0:.2f}',
+                'nodes': searched,
+                'lease_token': t.get('lease_token', ''),
+                # Aditivo: se devuelve la restriccion CON LA QUE SE BUSCO,
+                # para que el servidor sepa que estas lineas no hablan de
+                # la posicion entera sino de lo que quedaba sin resolver.
+                # Un servidor que no la conozca la ignora.
+                'searchmoves': ' '.join(t.get('searchmoves') or ()),
+                # Additive too: a server that does not know it ignores it.
+                **({'trail': json.dumps(eng.trail)}
+                   if getattr(eng, 'trail', None) else {}),
+                **({'looked': json.dumps(looked),
+                    'look_evals': json.dumps(eng.look_evals,
+                                             separators=(',', ':'))}
+                   if looked else {}),
+                **({'looks': json.dumps(seen, separators=(',', ':'))}
+                   if seen else {}),
+            }
+            if last:
+                # What is still on its way first: the server gives the next
+                # lease when this one is over.
+                sender.wait(stop)
+                if ask_next:
+                    payload.update(next='1', lease_session=lease_session,
+                                   age=_age_seconds(),
+                                   **(prover.spare() if prover is not None
+                                      else {}))
+                came = deliver(t, payload, lines, searched, search_seconds, t0)
+                if came is not None:
+                    # That lease request was answered; without an answer the
+                    # next one goes with the same nonce.
+                    upcoming = came
+                    lease_session = secrets.token_urlsafe(24)
+                    if held is not None and came:
+                        held.hold('analysis', machine, came)
+            else:
+                sender.put(functools.partial(
+                    deliver, t, payload, lines, searched, search_seconds, t0))
             current_task.clear()
+            if (prover is not None and t.get('prove') and not t.get('improve')
+                    and leaves_a_win(t['fen'], lines)):
+                prover.ask(t['fen'], t['prove'], prefix)
+        sender.wait(stop)
         if a.once:
             break
     try:
@@ -4101,11 +4979,19 @@ def plan_threads(total, jobs, solve):
 # file.  --dotenv PATH points at one specific file instead, and then -U / -P
 # are refused (the account comes from that file only).  The file gives the
 # user name and the password only; the server is -S, which defaults to the
-# public server.  Process environment variables are never read.  No
-# python-dotenv: the format is plain KEY=VALUE lines.
+# public server.  The process environment is not read, except for
+# RESTART_PASSWORD_ENV below.  No python-dotenv: the format is plain
+# KEY=VALUE lines.
+#
+# With a user name and no password anywhere, a worker started in a terminal
+# asks for it (Max, 28-Dec-2026).  When that worker installs an update, it
+# hands the password to the new process in RESTART_PASSWORD_ENV, which the new
+# process removes before anything else runs.
 DEFAULT_SERVER = 'https://belzedar.duckdns.org'
 DOTENV_KEYS = (('U', 'ATOMICDB_USER'), ('P', 'ATOMICDB_PASSWORD'))
 ENV_FILE_NAME = '.env'
+RESTART_PASSWORD_ENV = 'ATOMICDB_WORKER_RESTART_PASSWORD'
+_asked_password = None
 _ENV_KEY = re.compile(r'[A-Za-z_][A-Za-z0-9_]*\Z')
 
 
@@ -4206,8 +5092,26 @@ def read_dotenv_values(path):
     return {name: values[name] for _, name in DOTENV_KEYS if values.get(name)}
 
 
-def resolve_account(a, candidates=None):
+def ask_password(user):
+    """The password typed in the terminal, or the one the worker before this
+    restart was given.  None when there is no terminal to ask in."""
+    global _asked_password
+    password = os.environ.pop(RESTART_PASSWORD_ENV, None)
+    if not password:
+        try:
+            if not sys.stdin.isatty():
+                return None
+            password = getpass.getpass(f'AtomicDB password for {user}: ')
+        except (AttributeError, EOFError, OSError, ValueError):
+            return None
+    _asked_password = password or None
+    return _asked_password
+
+
+def resolve_account(a, candidates=None, ask=None):
     """Fill a.U / a.P; return (error, note), each None or one line.
+
+    ``ask(user)`` is called for a password that is given nowhere.
 
     ``note`` names the file used (never a value).  With ``--dotenv`` (a.dotenv
     not None) the account comes from that file only and -U / -P are refused;
@@ -4237,6 +5141,8 @@ def resolve_account(a, candidates=None):
         elif name in values:
             setattr(a, flag, values[name])
             used.append(name)
+    if a.U and not a.P and ask is not None:
+        a.P = ask(a.U)
     missing = [flag for flag, _ in DOTENV_KEYS if not getattr(a, flag, None)]
     if missing:
         flags = ', '.join(f'-{flag}' for flag in missing)
@@ -4281,7 +5187,7 @@ def main():
     ap.add_argument('-P', default=None, metavar='PASSWORD',
                     help='your password on the server.  Optional when that '
                          '.env file has ATOMICDB_PASSWORD; given here, it '
-                         'wins')
+                         'wins.  Given nowhere, the worker asks for it')
     ap.add_argument('--dotenv', nargs='?', const='', default=None,
                     metavar='PATH',
                     help='read ATOMICDB_USER and ATOMICDB_PASSWORD from this '
@@ -4327,6 +5233,15 @@ def main():
                     help='minutes between checks for a newly published '
                          'engine (default %(default)g, minimum '
                          f'{ENGINE_UPDATE_MIN_SECONDS // 60})')
+    ap.add_argument('--no-provari', action='store_true',
+                    help='do not run provari.  Without this, a search that '
+                         'ends with a win is followed by a few seconds of '
+                         'provari when the site needs a proof of it')
+    ap.add_argument('--provari-only', action='store_true',
+                    help='no searches: every thread of -T takes the next '
+                         'open position that shows a win from the site\'s '
+                         'list and looks for a proof of it with provari.  '
+                         'For trusted accounts')
     ap.add_argument('--max-budget', type=parse_node_count, default=None,
                     metavar='N',
                     help='take only tasks of at most N nodes, e.g. 128M, '
@@ -4360,7 +5275,14 @@ def main():
                     help='start even if the engine does not identify itself '
                          'as an Atomic-Stockfish build')
     a = ap.parse_args()
-    problem, note = resolve_account(a)
+    if a.provari_only and (a.no_provari or a.solve or a.once or a.engine):
+        ap.error('--provari-only does no searches: leave out --engine, '
+                 '--no-provari, --solve and --once')
+    try:
+        problem, note = resolve_account(a, ask=ask_password)
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None
+    os.environ.pop(RESTART_PASSWORD_ENV, None)
     if problem:
         ap.error(problem)
     if note:
@@ -4374,6 +5296,9 @@ def main():
     # on cold ones.  Verification of an intact set is a stat and a hash, so
     # this costs seconds and downloads nothing.
     a.syzygy = resolve_syzygy(a, a.S)
+    if a.provari_only:
+        _prove_only(a)
+        return
 
     # The probing tablebase and the ADVERTISED capability are two different
     # things.  python-chess gives the worker a fast pre-probe that skips the
@@ -4476,6 +5401,13 @@ def main():
                  'tb': '1' if a.syzygy else '0',
                  'os': f'{platform.system()} {platform.release()}',
                  'worker_build': ATOMICDB_WORKER_BUILD}
+    if not a.once:
+        auth_base['batch'] = str(LEASE_BATCH)
+    # Blocks of quick looks may come with a big search (``look_block``).
+    auth_base['look_blocks'] = '1'
+    provari = not a.once and not a.no_provari
+    if provari:
+        auth_base['prover'] = '1'
     # Only with --max-budget: without it every request is the same as before.
     # The server reads it on api/lease and api/solve/acquire; the other
     # calls carry it and ignore it.
@@ -4578,6 +5510,8 @@ def main():
             stop.set()
             return
 
+        prover = (Prover(a.S, auth_base, stop, drain, a.syzygy)
+                  if provari else None)
         threads = [
             threading.Thread(
                 target=_analysis_slot,
@@ -4586,7 +5520,8 @@ def main():
                            threads=slot_threads[slot]),
                       provenance, slot_threads[slot], stop, slot == 0,
                       engines),
-                kwargs={'held': held, 'jobs': jobs, 'drain': drain},
+                kwargs={'held': held, 'jobs': jobs, 'drain': drain,
+                        'prover': prover},
                 name=f'atomicdb-analysis-{slot}')
             for slot in range(jobs)]
         graceful.threads = threads + helpers

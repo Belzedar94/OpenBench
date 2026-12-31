@@ -13,6 +13,12 @@
 # service (/status); write one JSON verdict to
 # /var/lib/atomicdb-v2/drills/drills.jsonl; delete the scratch directory.
 # Exit 0 only when every check passed.
+#
+# From restic the pieces come one after the other: the graph copy and the
+# archive are deleted before meta.sqlite is restored (190, 28 and 126 GB on
+# 29-Dec-2026), and each one only starts with room for it.  The download is
+# held at AV2_RESTIC_LIMIT_DOWNLOAD KiB/s (40000), so the disk has time for
+# the live service.  A piece that restic does not have fails the drill.
 set -euo pipefail
 . "$(dirname "$0")/common.sh"
 
@@ -35,18 +41,40 @@ mkdir -p "$work"
 cleanup() { [ "$keep" = 1 ] || rm -rf --one-file-system "$work"; }
 trap cleanup EXIT
 t0=$(date +%s)
+problems=()
+# back SNAPSHOT TAG-FILTER... -- DIR: one snapshot into $work/DIR, if there is room.
+back() {
+  local what=() need free
+  while [ "$1" != -- ]; do what+=("$1"); shift; done
+  need=$(R stats "${what[@]}" --mode restore-size --json | json_get total_size)
+  free=$(df --output=avail -B1 "$work" | tail -n 1)
+  [ "${need:-0}" -gt 0 ] || { log "restic has no ${what[*]}"; return 1; }
+  [ "$free" -gt $(( need * 11 / 10 )) ] || die "need $need bytes (+10%) under $work, $free free"
+  log "restic restore: ${what[*]} ($need bytes)"
+  R restore "${what[@]}" --target "$work/$2" --quiet --limit-download "${AV2_RESTIC_LIMIT_DOWNLOAD:-40000}"
+}
 
 if [ "$from" = restic ]; then
   # shellcheck disable=SC1090
   . "${AV2_RESTIC_ENV:-/root/restic_env.sh}"
-  need=$(R stats latest --tag av2-graph --mode restore-size --json | json_get total_size)
-  free=$(df --output=avail -B1 "$work" | tail -n 1)
-  [ "$free" -gt $(( need * 12 / 10 )) ] || die "need $need bytes (+20%) under $work, $free free"
-  log "restic restore: newest av2-graph ($need bytes)"
-  R restore latest --tag av2-graph --target "$work/g" --quiet
-  log "restic restore: newest av2-archive"
-  R restore latest --tag av2-archive --target "$work/a" --quiet || true
+  # One snapshot from here on: a newer one may arrive while this restores.
+  read -r snap name < <(R snapshots --json --latest 1 --tag av2-graph --group-by host | python3 -c '
+import json, sys
+s = max((s for g in json.load(sys.stdin) for s in g["snapshots"]), key=lambda s: s["time"])
+print(s["id"], next((t for t in s["tags"] if t.startswith("graph-")), "-"))')
+  [ -n "$snap" ] || die "no av2-graph snapshot"
+  back "$snap" -- g
+  back latest --tag av2-archive -- a || problems+=("no archive from restic")
   copy=$(dirname "$(find "$work/g" -name backup.json -print -quit)")
+  if [ "$copy" = . ]; then
+    # AV2_BACKUP_LIVE=1: the files of graph/ alone.  Their checkpoint and log
+    # are in the av2-graph-log snapshot with the same graph-<stamp> tag.
+    [ "$name" != - ] || die "snapshot $snap has no backup.json and no graph-<stamp> tag"
+    back latest --tag "av2-graph-log,$name" -- l
+    copy=$(dirname "$(find "$work/l" -name backup.json -print -quit)")
+    files=$(dirname "$(find "$work/g" -name core.col -print -quit)")
+    mv "$files"/* "$copy/graph/"
+  fi
   archive=$(find "$work/a" -type d -name archive -print -quit 2>/dev/null || true)
 else
   [ -f "$from/backup.json" ] || [ -d "$from/graph" ] || die "$from is not a graph copy"
@@ -65,7 +93,6 @@ set -e
 copy_last=$(json_get last_seq < "$work/verify.json")
 
 # The archive and the copy's log meet.
-problems=()
 [ "$vrc" = 0 ] || problems+=("restore-verify: $(json_get problems < "$work/verify.json")")
 copylog_first=$("$AV2_BIN/av2-replay" stats --log "$copy/log" | json_get first_seq)
 arch_first=""; arch_last=""
@@ -87,7 +114,9 @@ meta=""
 if [ -f "$copy/meta.sqlite" ]; then
   meta="$copy/meta.sqlite"
 elif [ "$from" = restic ]; then
-  R restore latest --tag av2-meta --target "$work/m" --quiet 2>/dev/null || true
+  [ "$keep" = 1 ] || rm -rf --one-file-system "$work/g" "$work/l" "$work/a"
+  back latest --tag av2-meta -- m || problems+=("no meta.sqlite from restic")
+  # With its WAL beside it when it was read live: SQLite replays it on open.
   meta=$(find "$work/m" -name meta.sqlite -print -quit 2>/dev/null || true)
 fi
 meta_check="absent"

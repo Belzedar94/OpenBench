@@ -40,10 +40,6 @@ pub struct Meta {
     pub extra_scripts: String,
     /// The page has islands: load the WASM bundle.
     pub islands: bool,
-    /// The nav carries the approvers' "Suggestions (N)" link (v1: the views
-    /// that merge `_suggestions_badge`): home, explorer, contributors,
-    /// clubs, milestones.
-    pub suggestions_link: bool,
 }
 
 /// Where the approvers' moderation link goes in the shared head: replaced
@@ -165,7 +161,25 @@ const PREPAINT: &str = r##"<script>
   root.dataset.theme = theme;
   root.style.colorScheme = theme;
   document.getElementById("atomicdb-theme-color").content =
-    theme === "light" ? "#f5f2ea" : "#161512";
+    theme === "light" ? "#f4f3f1" : "#0e0f11";
+  try {
+    // Opened from a phone's home screen, or with /atomicdb/app/ (phone.js).
+    if ((((window.navigator.standalone === true ||
+           window.matchMedia("(display-mode: standalone)").matches) &&
+          document.querySelector("link[rel=manifest]")) ||
+         window.localStorage.getItem("atomicdb-app") === "1") &&
+        window.matchMedia("(max-width: 820px)").matches) {
+      root.classList.add("phone-app");
+    }
+  } catch (_error) {}
+  try {
+    if (window.localStorage.getItem("atomicdb-look") === "classic") {
+      root.dataset.look = "classic";
+    }
+    if (window.localStorage.getItem("atomicdb-fenbox") === "1") {
+      root.dataset.fenbox = "1";
+    }
+  } catch (_error) {}
   try {
     if (window.localStorage.getItem("atomicdb-notation") === "uci") {
       root.dataset.notation = "uci";
@@ -177,18 +191,28 @@ const PREPAINT: &str = r##"<script>
     }
   } catch (_error) {}
   try {
+    var tint = window.localStorage.getItem("atomicdb-tint");
+    if (tint && /^#[0-9a-f]{6}$/i.test(tint)) {
+      root.style.setProperty("--tint", tint);
+      root.dataset.tint = "custom";
+    }
+  } catch (_error) {}
+  try {
     if (window.localStorage.getItem("atomicdb-checkmarks") === "off") {
       root.dataset.checkmarks = "off";
     }
     if (window.localStorage.getItem("atomicdb-under") === "buttons") {
       root.dataset.under = "buttons";
     }
+    if (window.localStorage.getItem("atomicdb-bars") !== "wdl") {
+      root.dataset.bars = "best";
+    }
     if (window.localStorage.getItem("atomicdb-ticks") === "always") {
       root.dataset.ticks = "always";
     }
   } catch (_error) {}
   try {
-    if (window.localStorage.getItem("atomicdb-proofcol") === "est") {
+    if (window.localStorage.getItem("atomicdb-proofcol") !== "pn") {
       root.dataset.proofcol = "est";
     }
     if (window.localStorage.getItem("atomicdb-movesort") === "est") {
@@ -208,6 +232,11 @@ const PREPAINT: &str = r##"<script>
     var hide = (window.localStorage.getItem("atomicdb-hidecols") || "")
       .split(" ").filter(function (c) { return /^(state|pn|depth|wdl)$/.test(c); });
     if (hide.length) root.dataset.hidecols = hide.join(" ");
+  } catch (_error) {}
+  try {
+    var gone = (window.localStorage.getItem("atomicdb-hidebtns") || "")
+      .split(" ").filter(function (c) { return /^(pv|sweep|all|add)$/.test(c); });
+    if (gone.length) root.dataset.hidebtns = gone.join(" ");
   } catch (_error) {}
   try {
     var board = JSON.parse(window.localStorage.getItem("atomicdb-board") || "null");
@@ -232,19 +261,30 @@ const HEADER_START: &str = r##"<header>
   <nav id="site-nav">
     <span class="navgroup">
     <a href="/atomicdb/explore/b1791d7fc9ae3d38966568c257ffb3a02cbf8394cdb4805bc70f64fc3c0b6879/">Analyze</a>
-    <a href="/atomicdb/roots/">Openings</a>
     <a href="/atomicdb/queue/">Queue</a>
+    <details class="nav-menu" name="nav-menu"><summary>Browse</summary><div class="nav-menu-list">
+    <a href="/atomicdb/roots/">Openings</a>
+    <a href="/atomicdb/map/">Map</a>
+    <a href="/atomicdb/milestones/">Milestones</a>
+    <a href="/atomicdb/endgames/">Endgames</a>
+    <a href="/atomicdb/campaigns/">Campaigns</a>
     <a href="/atomicdb/contributors/">Contributors</a>
     <form class="nav-user-search" action="/atomicdb/user/" method="get" role="search"><input type="search" name="q" maxlength="64" placeholder="Find user" aria-label="Find a user by name" autocomplete="off" spellcheck="false"></form>
-    <a href="/atomicdb/docs/" title="How AtomicDB works: the queue, the method, the API and running a worker">Site Guide</a>
-    <a href="/atomicdb/fun/" title="Fun side quests: atomic chess games to play in the browser">Fun</a>
+    </div></details>
+    <a href="/atomicdb/docs/" title="How AtomicDB works: the queue, the method, the API">Docs</a>
+    <details class="nav-menu" id="nav-more" name="nav-menu" data-newest="{{newest}}"><summary>More</summary><div class="nav-menu-list">
+    <a class="nav-new" href="/atomicdb/new/">What's new</a>
+    <a href="/atomicdb/fun/" title="Atomic chess games to play in the browser">Fun</a>
+    <a href="/index/">OpenBench</a>
+    </div></details>
 "##;
 
 /// The rest of the header after the approvers' moderation link's line.
-const HEADER_NAV_REST: &str = r##"    <a class="nav-contribute identity-cta" href="/atomicdb/docs/contributing/" title="Run a worker and help solve atomic chess: what you need and how to start">Contribute</a>
-    </span><span class="navsep navsep-ext" aria-hidden="true"></span><span class="navgroup navgroup-ext">
+const HEADER_NAV_REST: &str = r##"    </span>
+    <form class="nav-search" id="nav-search" action="/atomicdb/fen/" method="post" role="search"><input type="hidden" name="csrfmiddlewaretoken" value=""><input type="text" name="fen" id="nav-search-box" placeholder="Find an opening" aria-label="Find an opening by name, or open a FEN or a PGN" title="An opening name, a FEN or a PGN. Press / to come here" role="combobox" aria-expanded="false" aria-controls="nav-search-list" aria-autocomplete="list" autocomplete="off" spellcheck="false"><kbd aria-hidden="true">/</kbd><div class="nav-search-list" id="nav-search-list" role="listbox" aria-label="Openings" hidden></div></form>
+    <span class="navsep navsep-ext" aria-hidden="true"></span><span class="navgroup navgroup-ext">
+    <a class="nav-ext nav-worker" href="/atomicdb/docs/contributing/" title="Help solve atomic chess: what you need and how to start"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M13.5 2 4.5 13.5h6L9.5 22l9.5-12h-6.2z"/></svg>Run a worker</a>
     <a class="nav-ext nav-support" href="https://www.gofundme.com/f/keep-atomicdb-online-solving-atomic-chess" rel="noopener" title="AtomicDB runs on one rented server; the fundraiser keeps it online"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M12 21s-7.5-4.6-9.6-9.3C.9 8.3 3 4.5 6.7 4.5c2.1 0 3.6 1.1 4.6 2.6.3.4.9.4 1.2 0 1-1.5 2.5-2.6 4.6-2.6 3.7 0 5.8 3.8 4.3 7.2C19.5 16.4 12 21 12 21z"/></svg>Donate</a>
-    <a class="nav-ext nav-openbench" href="/index/"><img src="/static/logo.svg" alt="" width="14" height="14">OpenBench</a>
     <a class="nav-ext nav-discord" href="https://discord.gg/YK4wZ3Xtpv" rel="noopener"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z"/></svg>Discord</a>
     </span>
   </nav>
@@ -268,6 +308,20 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
           <div class="settings-choice">
             <label><input type="radio" name="settings-theme" value="dark"><span>Dark</span></label>
             <label><input type="radio" name="settings-theme" value="light"><span>Light</span></label>
+          </div>
+        </fieldset>
+        <fieldset class="settings-row" title="The colours of the site: black and orange, or the brown and green it had until 2026">
+          <legend>Colours</legend>
+          <div class="settings-choice">
+            <label><input type="radio" name="settings-look" value="new" checked><span>Black and orange</span></label>
+            <label><input type="radio" name="settings-look" value="classic"><span>Classic</span></label>
+          </div>
+        </fieldset>
+        <fieldset class="settings-row" id="settings-tint-row" title="The colour of links, buttons and light backgrounds. Won and lost keep their own" hidden>
+          <legend>Site colour</legend>
+          <div class="settings-colours">
+            <label><input type="color" id="settings-tint" value="#ff9d2e"><span>Links and buttons</span></label>
+            <button type="button" class="settings-reset" id="settings-tint-reset">Reset</button>
           </div>
         </fieldset>
         <fieldset class="settings-row" title="The colours of won and lost: green and red, or blue and orange (easier to tell apart if you are colour-blind)">
@@ -294,15 +348,15 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
         <fieldset class="settings-row" title="Centipawns from the side to move, or pawns from White's side">
           <legend>Eval</legend>
           <div class="settings-choice">
-            <label><input type="radio" name="settings-eval" value="stm" checked><span>Centipawns</span></label>
-            <label><input type="radio" name="settings-eval" value="white"><span>Pawns</span></label>
+            <label><input type="radio" name="settings-eval" value="stm"><span>Centipawns</span></label>
+            <label><input type="radio" name="settings-eval" value="white" checked><span>Pawns</span></label>
           </div>
         </fieldset>
-        <fieldset class="settings-row" title="What the explorer's proof column shows: the proof / disproof numbers, or the entropy: log10 of the estimated solver nodes to prove (not Stockfish nodes; display only)">
+        <fieldset class="settings-row" title="What the explorer's proof column shows: the proof / disproof numbers, or the entropy: log10 of the estimated number of positions in the finished proof (display only)">
           <legend>Proof column</legend>
           <div class="settings-choice">
-            <label><input type="radio" name="settings-proofcol" value="pn" checked><span>pn / dn</span></label>
-            <label><input type="radio" name="settings-proofcol" value="est"><span>entropy</span></label>
+            <label><input type="radio" name="settings-proofcol" value="est" checked><span>entropy</span></label>
+            <label><input type="radio" name="settings-proofcol" value="pn"><span>pn / dn</span></label>
           </div>
         </fieldset>
         <fieldset class="settings-row" title="Order of the explorer's move table: by value (the default), or by entropy from the side to move: cheapest first for the campaign's side, hardest first (no estimate first) for the defender">
@@ -327,13 +381,35 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
           </div>
           <label class="settings-cp"><input type="number" id="settings-pvwithin-cp" min="0" max="1000" step="5" value="50" aria-label="Centipawns behind the best line"> cp</label>
         </fieldset>
+        <fieldset class="settings-row" title="When a search that you ask for lands, also request analysis along the line it finds, so the whole line gets checked">
+          <legend>After my searches</legend>
+          <div class="settings-choice">
+            <label><input type="radio" name="settings-then-verify" value="0" checked><span>Nothing more</span></label>
+            <label><input type="radio" name="settings-then-verify" value="1"><span>Verify the line</span></label>
+          </div>
+        </fieldset>
         <fieldset class="settings-row" title="Columns shown in the explorer's move table">
           <legend>Explorer columns</legend>
           <div class="settings-cols">
-            <label><input type="checkbox" class="settings-col" value="state" checked><span>State</span></label>
-            <label><input type="checkbox" class="settings-col" value="pn" checked><span>pn / dn</span></label>
+            <label><input type="checkbox" class="settings-col" value="pn" checked><span>Entropy or pn / dn</span></label>
             <label><input type="checkbox" class="settings-col" value="depth" checked><span>Depth</span></label>
-            <label title="The win/draw/loss bar under each move's eval"><input type="checkbox" class="settings-col" value="wdl" checked><span>W/D/L bars</span></label>
+            <label title="The bar under each move's eval"><input type="checkbox" class="settings-col" value="wdl" checked><span>Bars under evals</span></label>
+          </div>
+        </fieldset>
+        <fieldset class="settings-row" title="The bar under each move's eval. Against the best move: the best move has a full bar, and a move 3 pawns behind it has half a bar">
+          <legend>Bars show</legend>
+          <div class="settings-choice">
+            <label><input type="radio" name="settings-bars" value="best" checked><span>Against best move</span></label>
+            <label><input type="radio" name="settings-bars" value="wdl"><span>W/D/L</span></label>
+          </div>
+        </fieldset>
+        <fieldset class="settings-row" title="Buttons under the board of an open position. The keys keep working">
+          <legend>Explorer buttons</legend>
+          <div class="settings-cols">
+            <label><input type="checkbox" class="settings-btn" value="pv" checked><span>Verify PV</span></label>
+            <label><input type="checkbox" class="settings-btn" value="sweep" checked><span>Sweep line</span></label>
+            <label><input type="checkbox" class="settings-btn" value="all" checked><span>Request unanalysed</span></label>
+            <label><input type="checkbox" class="settings-btn" value="add" checked><span>Add all replies</span></label>
           </div>
         </fieldset>
         <fieldset class="settings-row" title="What the explorer shows under the board: also the texts (keys, visits, engine output), or only the buttons">
@@ -350,9 +426,9 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
         <fieldset class="settings-row settings-board">
           <legend>Board</legend>
           <div class="settings-colours">
-            <label><input type="color" id="settings-board-l" value="#f0d9b5"><span>Light</span></label>
-            <label><input type="color" id="settings-board-d" value="#b58863"><span>Dark</span></label>
-            <label title="Colour of the engine's best-move arrow"><input type="color" id="settings-board-arrow" value="#15781b"><span>Arrow</span></label>
+            <label><input type="color" id="settings-board-l" value="#d6b98f"><span>Light</span></label>
+            <label><input type="color" id="settings-board-d" value="#7d5839"><span>Dark</span></label>
+            <label title="Colour of the engine's best-move arrow"><input type="color" id="settings-board-arrow" value="#ff9d2e"><span>Arrow</span></label>
             <button type="button" class="settings-reset" id="settings-board-reset">Reset</button>
           </div>
         </fieldset>
@@ -433,6 +509,41 @@ const FOOTER: &str = r##"<footer>AtomicDB, a practical solving effort for Atomic
       var open = document.body.classList.toggle("nav-open");
       navToggle.setAttribute("aria-expanded", open ? "true" : "false");
     });
+    // On a phone the name and "Sign out" stand in the menu (vote of
+    // 30-Dec-2026), so that the bar is one row.
+    var phone = window.matchMedia("(max-width: 560px)");
+    var menu = document.getElementById("site-nav");
+    var settings = document.getElementById("settings-wrap");
+    var own = document.querySelectorAll(".identity-user, .identity-out");
+    var place = function () {
+      Array.prototype.forEach.call(own, function (el) {
+        if (phone.matches) menu.appendChild(el);
+        else settings.parentNode.insertBefore(el, settings);
+      });
+    };
+    place();
+    if (phone.addEventListener) phone.addEventListener("change", place);
+  }
+  // A menu of the top bar closes on a click or Escape anywhere else.
+  function closeMenus(except) {
+    Array.prototype.forEach.call(document.querySelectorAll(".nav-menu[open]"), function (menu) {
+      if (menu !== except) menu.open = false;
+    });
+  }
+  document.addEventListener("click", function (event) {
+    closeMenus(event.target.closest ? event.target.closest(".nav-menu") : null);
+  });
+  document.addEventListener("keydown", function (event) {
+    if (event.key === "Escape") closeMenus(null);
+  });
+  // A dot next to "More" until this browser has opened "What's new" (Max,
+  // 29-Dec-2026).
+  var more = document.getElementById("nav-more");
+  if (more) {
+    try {
+      if (location.pathname === "/atomicdb/new/") window.localStorage.setItem("atomicdb-new-seen", more.dataset.newest);
+      more.classList.toggle("has-new", window.localStorage.getItem("atomicdb-new-seen") !== more.dataset.newest);
+    } catch (e) { /* no storage: no dot */ }
   }
   window.atomicdbEval = function (mode) {
     var white = mode === "white";
@@ -462,11 +573,12 @@ const FOOTER: &str = r##"<footer>AtomicDB, a practical solving effort for Atomic
       delete root.dataset.eval;
     }
   };
+  // Pawns, unless this browser chose centipawns (seaside_cliff, 27-Dec-2026).
+  var evalMode = "white";
   try {
-    if (window.localStorage.getItem("atomicdb-eval") === "white") {
-      window.atomicdbEval("white");
-    }
+    if (window.localStorage.getItem("atomicdb-eval") === "stm") evalMode = "stm";
   } catch (_error) {}
+  window.atomicdbEval(evalMode);
   // v2: forms carry no per-visitor token in the cached HTML.  Django (4.1+)
   // accepts the raw secret of the csrftoken cookie as the form token, so it
   // is filled in here; a visitor without the cookie gets one minted the way
@@ -509,6 +621,21 @@ const COLUMNS_SCRIPT: &str = r##"<script>
     });
   }
   apply(hidden());
+  // seaside_cliff, 28-Dec-2026: which buttons stand under the board.
+  var btns = document.querySelectorAll(".settings-btn");
+  Array.prototype.forEach.call(btns, function (box) {
+    box.checked = (root.dataset.hidebtns || "").split(" ").indexOf(box.value) < 0;
+    box.addEventListener("change", function () {
+      var list = [];
+      Array.prototype.forEach.call(btns, function (b) { if (!b.checked) list.push(b.value); });
+      if (list.length) root.dataset.hidebtns = list.join(" ");
+      else delete root.dataset.hidebtns;
+      try {
+        if (list.length) window.localStorage.setItem("atomicdb-hidebtns", list.join(" "));
+        else window.localStorage.removeItem("atomicdb-hidebtns");
+      } catch (_error) {}
+    });
+  });
   var marks = document.querySelectorAll('input[name="settings-checkmarks"]');
   Array.prototype.forEach.call(marks, function (input) {
     input.checked = input.value === (root.dataset.checkmarks === "off" ? "off" : "on");
@@ -528,6 +655,18 @@ const COLUMNS_SCRIPT: &str = r##"<script>
     });
   });
   // The tick boxes of a solved position.
+  Array.prototype.forEach.call(document.querySelectorAll('input[name="settings-bars"]'), function (input) {
+    input.checked = input.value === (root.dataset.bars === "best" ? "best" : "wdl");
+    input.addEventListener("change", function () {
+      if (!input.checked) return;
+      try {
+        if (input.value === "wdl") window.localStorage.setItem("atomicdb-bars", "wdl");
+        else window.localStorage.removeItem("atomicdb-bars");
+      } catch (_error) {}
+      if (input.value === "best") root.dataset.bars = "best";
+      else delete root.dataset.bars;
+    });
+  });
   var ticks = document.querySelectorAll('input[name="settings-ticks"]');
   Array.prototype.forEach.call(ticks, function (input) {
     input.checked = input.value === (root.dataset.ticks === "always" ? "always" : "open");
@@ -544,6 +683,45 @@ const COLUMNS_SCRIPT: &str = r##"<script>
         window.location.reload();
       }
     });
+  });
+  // The site's colour: the stylesheet takes its hue (seaside_cliff,
+  // 27-Dec-2026).  Hidden where the browser cannot derive colours.
+  (function () {
+    var row = document.getElementById("settings-tint-row");
+    var pick = document.getElementById("settings-tint");
+    if (!row || !pick || !window.CSS || !CSS.supports("color", "oklch(from red l c h)")) return;
+    var green = pick.value;
+    row.hidden = false;
+    pick.value = root.style.getPropertyValue("--tint") || green;
+    function use(tint) {
+      if (tint) root.style.setProperty("--tint", tint);
+      else root.style.removeProperty("--tint");
+      if (tint) root.dataset.tint = "custom";
+      else delete root.dataset.tint;
+      try {
+        if (tint) window.localStorage.setItem("atomicdb-tint", tint);
+        else window.localStorage.removeItem("atomicdb-tint");
+      } catch (_error) {}
+    }
+    pick.addEventListener("input", function () { use(pick.value); });
+    document.getElementById("settings-tint-reset").addEventListener("click", function () {
+      pick.value = green;
+      use("");
+    });
+  })();
+  // The "?" of pages::help closes on a click elsewhere and on Escape.
+  function closeHelp(but) {
+    Array.prototype.forEach.call(document.querySelectorAll(".help[open]"), function (help) {
+      if (but && help.contains(but)) return;
+      help.open = false;
+    });
+  }
+  document.addEventListener("click", function (event) { closeHelp(event.target); });
+  document.addEventListener("keydown", function (event) {
+    var help = event.key === "Escape" && document.querySelector(".help[open]");
+    if (!help) return;
+    closeHelp(null);
+    help.querySelector("summary").focus();
   });
   // Under the board: everything, or the buttons without the texts
   // (seaside_cliff, 26-Dec-2026).
@@ -586,16 +764,35 @@ const COLUMNS_SCRIPT: &str = r##"<script>
       if (document.getElementById("pvbtn")) window.location.reload();
     }
   })();
-  // The explorer's proof column: pn / dn (default) or the display-only
-  // estimate of the proof work left ("entropy").
+  // The site's colours, and "verify the line" of the explorer's requests.
+  function choice(name, value, change) {
+    Array.prototype.forEach.call(document.querySelectorAll('input[name="' + name + '"]'), function (input) {
+      input.checked = input.value === value;
+      input.addEventListener("change", function () { if (input.checked) change(input.value); });
+    });
+  }
+  function keep(key, value) {
+    try {
+      if (value) window.localStorage.setItem(key, value);
+      else window.localStorage.removeItem(key);
+    } catch (_error) {}
+  }
+  choice("settings-look", root.dataset.look === "classic" ? "classic" : "new", function (look) {
+    keep("atomicdb-look", look === "classic" ? look : "");
+    window.location.reload();
+  });
+  var verify = "0";
+  try { if (window.localStorage.getItem("atomicdb-then-verify") === "1") verify = "1"; } catch (_error) {}
+  choice("settings-then-verify", verify, function (on) { keep("atomicdb-then-verify", on === "1" ? on : ""); });
+  // The explorer's proof column: the display-only estimate of the proof work
+  // left ("entropy", since the vote of 30-Dec-2026) or pn / dn.
   var proofcol = document.querySelectorAll('input[name="settings-proofcol"]');
   Array.prototype.forEach.call(proofcol, function (input) {
     input.checked = input.value === (root.dataset.proofcol === "est" ? "est" : "pn");
     input.addEventListener("change", function () {
       if (!input.checked) return;
       try {
-        if (input.value === "est") window.localStorage.setItem("atomicdb-proofcol", "est");
-        else window.localStorage.removeItem("atomicdb-proofcol");
+        window.localStorage.setItem("atomicdb-proofcol", input.value);
       } catch (_error) {}
       if (input.value === "est") root.dataset.proofcol = "est";
       else delete root.dataset.proofcol;
@@ -636,6 +833,10 @@ const COLUMNS_SCRIPT: &str = r##"<script>
         group[r.dataset.ord] = g;
       });
       rows.sort(function (a, b) {
+        // The groups at the end of the table (explore.js) stay there.
+        var ta = Number(a.dataset.tail || 0), tz = Number(b.dataset.tail || 0);
+        if (ta !== tz) return ta - tz;
+        if (ta) return Number(a.dataset.ord) - Number(b.dataset.ord);
         if (mode === "eval") {
           var ga = group[a.dataset.ord], gb = group[b.dataset.ord];
           if (ga !== gb) return ga - gb;
@@ -727,27 +928,24 @@ pub fn identity_zone(id: &Identity) -> String {
             let notices = id.notices.clone().unwrap_or_default();
             let unseen = notices.unseen;
             let count = if unseen >= crate::read::UNSEEN_CAP { format!("{}+", crate::read::UNSEEN_CAP) } else { unseen.to_string() };
-            let quiet = if unseen > 0 { format!("Analyses you asked for, {count} new") } else { "Analyses you asked for".into() };
+            let quiet = if unseen > 0 { format!("Notifications, {count} new") } else { "Notifications".into() };
             let badge = if unseen > 99 { "99+".to_string() } else { unseen.to_string() };
             s.push_str(&format!(
                 r#"    <div class="bell-wrap" id="bell-wrap">
       <a class="bell" id="bell" href="/atomicdb/notifications/"
         aria-haspopup="true" aria-expanded="false" aria-controls="bell-panel"
-        title="Analyses you asked for">
+        title="Notifications">
         <svg class="bell-icon" viewBox="0 0 24 24" aria-hidden="true">
           <path d="M18 15.4V10a6 6 0 1 0-12 0v5.4l-1.5 2.1h15z"></path>
           <path d="M9.8 20.4a2.4 2.4 0 0 0 4.4 0"></path>
         </svg>
-        <span class="visually-hidden" data-quiet="Analyses you asked for">{quiet}</span>
+        <span class="visually-hidden" data-quiet="Notifications">{quiet}</span>
 "#
             ));
             if unseen > 0 {
-                s.push_str(&format!(
-                    "        <span class=\"bell-badge\" aria-hidden=\"true\" title=\"{count} unread result{}\">{badge}</span>\n",
-                    if unseen == 1 { "" } else { "s" }
-                ));
+                s.push_str(&format!("        <span class=\"bell-badge\" aria-hidden=\"true\" title=\"{count} unread\">{badge}</span>\n"));
             }
-            s.push_str("      </a>\n      <div class=\"bell-panel\" id=\"bell-panel\" hidden>\n        <div class=\"bell-panel-head\"><span title=\"The latest results, read or not. The badge on the bell counts only the unread ones, so the two numbers can differ\">Analyses you asked for</span>\n");
+            s.push_str("      </a>\n      <div class=\"bell-panel\" id=\"bell-panel\" hidden>\n        <div class=\"bell-panel-head\"><span>Notifications</span>\n");
             if unseen > 0 {
                 s.push_str(&format!(
                     "          <form class=\"bell-markall\" method=\"post\" action=\"/atomicdb/notifications/\"><input type=\"hidden\" name=\"csrfmiddlewaretoken\" value=\"\">\n            <input type=\"hidden\" name=\"back\" value=\"{}\">\n            <button type=\"submit\">Mark all read</button>\n          </form>\n",
@@ -756,24 +954,25 @@ pub fn identity_zone(id: &Identity) -> String {
             }
             s.push_str("        </div>\n        <ul class=\"bell-list\">\n");
             if notices.rows.is_empty() {
-                s.push_str("          <li class=\"bell-empty\">Nothing yet. Ask for an analysis from any\n            position and it lands here when a worker serves it.</li>\n");
+                s.push_str("          <li class=\"bell-empty\">Nothing yet. Request an analysis: the results\n            worth a look show up here.</li>\n");
             }
             for n in &notices.rows {
-                let play = if n.play.is_empty() { String::new() } else { format!("?play={}", query_value(&n.play)) };
+                let place = n.place();
+                let line = if place.is_empty() { String::new() } else { format!(" \u{b7} {}", esc(&place)) };
                 s.push_str(&format!(
-                    "          <li class=\"bell-item{}\">\n            <a href=\"/atomicdb/explore/{}/{play}\" title=\"{}\">\n              <span class=\"bell-line\">Your analysis of <b>{}</b> is ready</span>\n              <span class=\"bell-when\">{}</span>\n            </a>\n          </li>\n",
+                    "          <li class=\"bell-item{}\">\n            <a href=\"{}\" title=\"{}\">\n              <span class=\"bell-line\"><b>{}</b>{line}</span>\n              <span class=\"bell-when\">{}</span>\n            </a>\n          </li>\n",
                     if n.seen { "" } else { " unseen" },
-                    esc(&n.key),
+                    esc(&n.href()),
                     esc(&n.full),
-                    esc(&n.san),
+                    esc(&n.what),
                     esc(&n.ago)
                 ));
             }
             s.push_str(
-                "        </ul>\n        <a class=\"bell-all\" href=\"/atomicdb/notifications/\">See all</a>\n      </div>\n    </div>\n",
+                "        </ul>\n        <div class=\"bell-foot\"><a href=\"/atomicdb/notifications/\">See all</a><a href=\"/atomicdb/following/\">Lines I follow</a></div>\n      </div>\n    </div>\n",
             );
             s.push_str(&format!(
-                "    <a class=\"identity-user\" href=\"/atomicdb/me/\"\n      title=\"Your AtomicDB contributions\">{}</a>\n    <a class=\"identity-link\" href=\"/logout/?next={}\">Sign out</a>\n",
+                "    <a class=\"identity-user\" href=\"/atomicdb/me/\"\n      title=\"Your AtomicDB contributions\">{}</a>\n    <form class=\"identity-out\" method=\"post\" action=\"/logout/\"><input type=\"hidden\" name=\"csrfmiddlewaretoken\" value=\"\"><input type=\"hidden\" name=\"next\" value=\"{}\"><button type=\"submit\" class=\"identity-link\">Sign out</button></form>\n",
                 esc(&u.username),
                 esc(&id.next)
             ));
@@ -792,11 +991,48 @@ pub fn identity_zone(id: &Identity) -> String {
     s
 }
 
+/// Who gets the site as an app on a phone (Max and jean_heibig, 30-Dec-2026).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PhoneApp {
+    Off,
+    /// `AV2_PHONE_APP=try`: who opens its link, `/atomicdb/app/`, until it has
+    /// its icon.
+    Link,
+    /// `AV2_PHONE_APP=1`: every page offers it to a phone.
+    Everybody,
+}
+
+pub fn phone_app() -> PhoneApp {
+    static WHO: std::sync::OnceLock<PhoneApp> = std::sync::OnceLock::new();
+    *WHO.get_or_init(|| phone_app_of(&std::env::var("AV2_PHONE_APP").unwrap_or_default()))
+}
+
+fn phone_app_of(v: &str) -> PhoneApp {
+    match v.trim() {
+        "1" => PhoneApp::Everybody,
+        "try" => PhoneApp::Link,
+        _ => PhoneApp::Off,
+    }
+}
+
+/// What a phone reads before it adds the site to the home screen.  Safari has
+/// its own words for it.
+pub(super) fn app_links(v: &str) -> String {
+    [
+        format!("<link rel=\"manifest\" href=\"/static/atomicdb/app.webmanifest{v}\">\n"),
+        format!("<link rel=\"apple-touch-icon\" href=\"/static/atomicdb/app-180.png{v}\">\n"),
+        "<meta name=\"apple-mobile-web-app-capable\" content=\"yes\">\n".into(),
+        "<meta name=\"apple-mobile-web-app-title\" content=\"AtomicDB\">\n".into(),
+        "<meta name=\"apple-mobile-web-app-status-bar-style\" content=\"black\">\n".into(),
+    ]
+    .concat()
+}
+
 /// Render the document around `main_html` (the content of `<main>`).
 pub fn document(meta: &Meta, assets: &Assets, main_class: &str, main_html: &str) -> Rendered {
     let v = assets.v();
     let mut head = String::with_capacity(16 * 1024 + main_html.len());
-    head.push_str("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"color-scheme\" content=\"dark light\">\n<meta name=\"theme-color\" id=\"atomicdb-theme-color\" content=\"#161512\">\n");
+    head.push_str("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"color-scheme\" content=\"dark light\">\n<meta name=\"theme-color\" id=\"atomicdb-theme-color\" content=\"#0e0f11\">\n");
     head.push_str(&format!("<title>{}</title>\n", esc(&meta.title)));
     let description = meta.description.as_deref().unwrap_or(
         "AtomicDB, a community effort to practically solve Atomic Chess: explore the opening tree, engine evaluations, proven lines and named openings.",
@@ -806,24 +1042,24 @@ pub fn document(meta: &Meta, assets: &Assets, main_class: &str, main_html: &str)
         head.push_str(&format!("<link rel=\"canonical\" href=\"{}{}\">\n", esc(&assets.origin), esc(c)));
     }
     head.push_str(&format!("<link rel=\"icon\" type=\"image/svg+xml\" href=\"/static/atomicdb/favicon.svg{v}\">\n"));
+    if phone_app() == PhoneApp::Everybody {
+        head.push_str(&app_links(&v));
+    }
     head.push_str(PREPAINT);
     head.push('\n');
     head.push_str(&format!(
-        "<link rel=\"stylesheet\" href=\"/static/atomicdb/vendor/chessground/chessground.base.css{v}\">\n<link rel=\"stylesheet\" href=\"/static/atomicdb/vendor/chessground/chessground.brown.css{v}\">\n<link rel=\"stylesheet\" href=\"/static/atomicdb/vendor/chessground/chessground.cburnett.css{v}\">\n<link rel=\"stylesheet\" href=\"/static/atomicdb/atomicdb.css{v}\">\n<script src=\"/static/atomicdb/theme.js{v}\" defer></script>\n<script src=\"/static/atomicdb/notifications.js{v}\" defer></script>\n<script src=\"/static/atomicdb/settings.js{v}\" defer></script>\n"
+        "<link rel=\"stylesheet\" href=\"/static/atomicdb/vendor/chessground/chessground.base.css{v}\">\n<link rel=\"stylesheet\" href=\"/static/atomicdb/vendor/chessground/chessground.brown.css{v}\">\n<link rel=\"stylesheet\" href=\"/static/atomicdb/vendor/chessground/chessground.cburnett.css{v}\">\n<link rel=\"stylesheet\" href=\"/static/atomicdb/atomicdb.css{v}\">\n<script src=\"/static/atomicdb/theme.js{v}\" defer></script>\n<script src=\"/static/atomicdb/notifications.js{v}\" defer></script>\n<script src=\"/static/atomicdb/settings.js{v}\" defer></script>\n<script src=\"/static/atomicdb/search.js{v}\" defer></script>\n"
     ));
     head.push_str(&meta.extra_head);
     if meta.islands {
         head.push_str(&assets.hydration);
     }
     head.push_str("</head>\n<body>\n");
-    head.push_str(HEADER_START);
-    // v1 base.html: the moderation link's line, filled per visitor
-    // (`Rendered::with_identity`) on the pages whose view passes
-    // `_suggestions_badge`.
+    head.push_str(&HEADER_START.replace("{{newest}}", &super::whats_new::newest()));
+    // The moderation link's line, filled per visitor
+    // (`Rendered::with_identity`), on every page (math_god, 30-Dec-2026).
     head.push_str("    ");
-    if meta.suggestions_link {
-        head.push_str(SUGGESTIONS_MARK);
-    }
+    head.push_str(SUGGESTIONS_MARK);
     head.push('\n');
     head.push_str(HEADER_NAV_REST);
     let mut tail = String::with_capacity(main_html.len() + 8 * 1024);
@@ -859,6 +1095,24 @@ mod tests {
         assert_eq!(esc(r#"a<b>&"c'"#), "a&lt;b&gt;&amp;&quot;c&#x27;");
     }
 
+    /// The app's files are there, and the manifest names them.
+    #[test]
+    fn the_phone_app_has_its_files() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../atomicdb/static/atomicdb/");
+        let m: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(format!("{dir}app.webmanifest")).unwrap()).unwrap();
+        assert_eq!(m["display"], "standalone");
+        assert_eq!(m["start_url"], "/atomicdb/app/");
+        assert_eq!([phone_app_of("1"), phone_app_of("try"), phone_app_of("")], [PhoneApp::Everybody, PhoneApp::Link, PhoneApp::Off]);
+        for i in m["icons"].as_array().unwrap() {
+            let name = i["src"].as_str().unwrap().strip_prefix("/static/atomicdb/").unwrap();
+            assert!(std::path::Path::new(&format!("{dir}{name}")).exists(), "{name}");
+        }
+        let links = app_links("?v=1");
+        assert!(links.contains("/static/atomicdb/app.webmanifest?v=1") && links.contains("/static/atomicdb/app-180.png?v=1"));
+        assert!(std::path::Path::new(&format!("{dir}app-180.png")).exists());
+        assert!(PREPAINT.contains("display-mode: standalone") && PREPAINT.contains("phone-app"));
+    }
+
     #[test]
     fn identity_zone_switches() {
         let anon = identity_zone(&Identity::anonymous("/atomicdb/roots/?sort=name"));
@@ -876,21 +1130,21 @@ mod tests {
 
     #[test]
     fn suggestions_link_per_visitor() {
-        let meta = Meta { title: "T".into(), suggestions_link: true, ..Default::default() };
+        let meta = Meta { title: "T".into(), ..Default::default() };
         let r = document(&meta, &Assets::default(), "", "");
         let anon = r.with_identity(&Identity::anonymous("/atomicdb/"));
         assert!(!anon.contains("Suggestions") && !anon.contains(SUGGESTIONS_MARK));
-        assert!(anon.contains(">Fun</a>\n    \n    <a class=\"nav-contribute"), "v1's empty line");
+        assert!(anon.contains(">OpenBench</a>\n    </div></details>\n    \n    </span>"), "nothing after the menu");
         let approver = Identity { suggestions_pending: Some(3), ..Identity::anonymous("/atomicdb/") };
         let page = r.with_identity(&approver);
         assert!(
-            page.contains(">Fun</a>\n    <a href=\"/atomicdb/suggestions/\"\n      >Suggestions (3)</a>\n    <a class=\"nav-contribute")
+            page.contains(
+                ">OpenBench</a>\n    </div></details>\n    <a href=\"/atomicdb/suggestions/\"\n      >Suggestions (3)</a>\n    </span>"
+            ),
+            "in sight, not in a menu"
         );
         let none_waiting = Identity { suggestions_pending: Some(0), ..Identity::anonymous("/atomicdb/") };
         assert!(r.with_identity(&none_waiting).contains(">Suggestions</a>"));
-        // A page without the link never shows it.
-        let plain = document(&Meta { title: "T".into(), ..Default::default() }, &Assets::default(), "", "");
-        assert!(!plain.with_identity(&approver).contains("Suggestions"));
     }
 
     #[test]
@@ -902,43 +1156,49 @@ mod tests {
         assert!(page.ends_with("</html>\n"));
     }
 
-    /// torom, 1-Dec-2026: "Analyze" pointed at the home page.  The top bar's
-    /// links, in order, as v1's `base.html` (spell-runner) has them for an
-    /// anonymous visitor: Analyze is `start_url` (the explorer on the start
-    /// position).
+    /// The top bar (math_god, 29-Dec-2026): the docs and "Run a worker" in
+    /// sight, two menus.  Analyze is the explorer on the start position
+    /// (torom, 1-Dec-2026).
     #[test]
-    fn top_bar_links_match_v1() {
+    fn the_top_bar_shows_the_worker_link_and_two_menus() {
         let r = document(&Meta { title: "T".into(), ..Default::default() }, &Assets::default(), "", "");
         let page = r.with_identity(&Identity::anonymous("/atomicdb/"));
         let nav = &page[page.find("<nav id=\"site-nav\">").unwrap()..page.find("</nav>").unwrap()];
-        let hrefs: Vec<&str> = nav.split("href=\"").skip(1).map(|s| &s[..s.find('"').unwrap()]).collect();
-        let v1 = [
-            START_EXPLORE_URL,
-            "/atomicdb/roots/",
-            "/atomicdb/queue/",
-            "/atomicdb/contributors/",
-            "/atomicdb/docs/",
-            "/atomicdb/fun/",
-            "/atomicdb/docs/contributing/",
-            "https://www.gofundme.com/f/keep-atomicdb-online-solving-atomic-chess",
-            "/index/",
-            "https://discord.gg/YK4wZ3Xtpv",
-        ];
-        assert_eq!(&hrefs[..v1.len()], &v1[..], "{nav}");
-        assert!(nav.contains(&format!("<a href=\"{START_EXPLORE_URL}\">Analyze</a>")));
-    }
-
-    /// arcg3, 7-Dec-2026: how to help was hard to find.  "Contribute" sits in
-    /// the first group, shaped as a button (the sign-up link's outline); since
-    /// 12-Dec-2026 (rhaxier) it closes the one row of the site's links.
-    #[test]
-    fn contribute_is_a_button_in_the_first_group() {
-        let r = document(&Meta { title: "T".into(), ..Default::default() }, &Assets::default(), "", "");
-        let page = r.with_identity(&Identity::anonymous("/atomicdb/"));
-        let nav = &page[page.find("<nav id=\"site-nav\">").unwrap()..page.find("</nav>").unwrap()];
-        let first = &nav[..nav.find("navsep").unwrap()];
-        assert!(first.contains(r#"class="nav-contribute identity-cta" href="/atomicdb/docs/contributing/""#), "{first}");
-        assert!(first.contains(">Contribute</a>"));
+        let hrefs = |s: &str| -> Vec<String> { s.split("href=\"").skip(1).map(|s| s[..s.find('"').unwrap()].to_string()).collect() };
+        let mut menus = Vec::new();
+        let mut rest = nav.to_string();
+        while let Some(i) = rest.find("<details") {
+            let j = rest.find("</details>").unwrap();
+            menus.push(hrefs(&rest[i..j]));
+            rest.replace_range(i..j + "</details>".len(), "");
+        }
+        assert_eq!(
+            hrefs(&rest),
+            [
+                START_EXPLORE_URL,
+                "/atomicdb/queue/",
+                "/atomicdb/docs/",
+                "/atomicdb/docs/contributing/",
+                "https://www.gofundme.com/f/keep-atomicdb-online-solving-atomic-chess",
+                "https://discord.gg/YK4wZ3Xtpv",
+            ]
+        );
+        assert_eq!(
+            menus,
+            [
+                vec![
+                    "/atomicdb/roots/",
+                    "/atomicdb/map/",
+                    "/atomicdb/milestones/",
+                    "/atomicdb/endgames/",
+                    "/atomicdb/campaigns/",
+                    "/atomicdb/contributors/"
+                ],
+                vec!["/atomicdb/new/", "/atomicdb/fun/", "/index/"],
+            ]
+        );
+        assert!(nav.contains(">Docs</a>") && nav.contains("name=\"q\""), "{nav}");
+        assert!(nav.contains(&format!("data-newest=\"{}\"", super::super::whats_new::newest())), "{nav}");
     }
 
     #[test]
@@ -980,8 +1240,11 @@ mod est_proof_settings_tests {
         assert!(SETTINGS_START.contains("name=\"settings-palette\" value=\"std\" checked"));
         assert!(SETTINGS_START.contains("name=\"settings-palette\" value=\"cb\""));
         assert!(COLUMNS_SCRIPT.contains("atomicdb-palette") && COLUMNS_SCRIPT.contains("dataset.palette"));
+        // The site's colour, before the first paint and from Settings.
+        assert!(PREPAINT.contains("atomicdb-tint") && COLUMNS_SCRIPT.contains("atomicdb-tint"));
         let css = include_str!("../../../../../atomicdb/static/atomicdb/atomicdb.css");
         assert!(css.contains(":root[data-palette=\"cb\"][data-theme=\"light\"]"));
+        assert!(css.contains(":root[data-tint][data-theme=\"light\"]"));
     }
 
     /// The proof column switch and the "sort by est. proof" toggle, both

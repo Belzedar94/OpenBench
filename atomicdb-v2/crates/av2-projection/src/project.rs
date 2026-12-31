@@ -17,6 +17,7 @@
 //!   facts the writer logged, not computed here.  What only pages read
 //!   (notifications, claim resolutions, the per-account totals) is derived.
 
+use crate::closing::{self, By, Closing, NODE_CLOSED};
 use crate::schema;
 use av2_facts::meta::{Meta, MetaOp, Row};
 use av2_facts::{Fact, RawJson};
@@ -124,11 +125,20 @@ pub struct Projector {
     applied: u64,
     clock: i64,
     in_tx: bool,
+    /// The minute of the log's clock [`Projector::stopped_workers`] ran last.
+    minute: i64,
     /// id -> key answers already read or resolved (bounded: cleared when full).
     keys: std::collections::HashMap<u64, String>,
     pub stats: Stats,
 }
 
+/// Requests made within this time of the last one are one batch.
+const BATCH_GAP: i64 = 10 * 60 * 1_000;
+/// A worker that sent nothing for this long has stopped.
+const STOPPED_AFTER: i64 = 30 * 60 * 1_000;
+/// The log stood still for longer than this: the site was down, and the
+/// silence of the workers says nothing.
+const DOWN_AFTER: i64 = 5 * 60 * 1_000;
 /// Unseen notices a visit to a position looks back through, newest first.
 const SEEN_LOOK_BACK: i64 = 1_000;
 /// Entries of the id -> key cache before it is cleared.
@@ -170,6 +180,11 @@ fn day_of(ms: i64) -> i64 {
     ms.div_euclid(DAY_MS)
 }
 
+/// The minute [`Projector::stopped_workers`] ran last, as the file has it.
+fn last_minute(c: &Connection) -> rusqlite::Result<i64> {
+    Ok(schema::get_u64(c, "workers_ran")?.map_or(0, |ms| (ms as i64).div_euclid(60_000)))
+}
+
 fn b(x: bool) -> i64 {
     x as i64
 }
@@ -182,7 +197,8 @@ impl Projector {
         schema::migrate(&conn)?;
         let applied = schema::get_u64(&conn, "applied_seq")?.unwrap_or(0);
         let clock = schema::get_u64(&conn, "clock_ms")?.unwrap_or(0) as i64;
-        Ok(Projector { conn, resolver, applied, clock, in_tx: false, keys: Default::default(), stats: Stats::default() })
+        let minute = last_minute(&conn)?;
+        Ok(Projector { conn, resolver, applied, clock, in_tx: false, minute, keys: Default::default(), stats: Stats::default() })
     }
 
     /// An in-memory projection (tests).
@@ -190,7 +206,7 @@ impl Projector {
         let conn = Connection::open_in_memory()?;
         conn.set_prepared_statement_cache_capacity(256);
         schema::migrate(&conn)?;
-        Ok(Projector { conn, resolver, applied: 0, clock: 0, in_tx: false, keys: Default::default(), stats: Stats::default() })
+        Ok(Projector { conn, resolver, applied: 0, clock: 0, in_tx: false, minute: 0, keys: Default::default(), stats: Stats::default() })
     }
 
     pub fn conn(&self) -> &Connection {
@@ -228,6 +244,7 @@ impl Projector {
         if self.in_tx {
             self.conn.execute_batch("ROLLBACK")?;
             self.in_tx = false;
+            self.minute = last_minute(&self.conn)?;
             self.applied = schema::get_u64(&self.conn, "applied_seq")?.unwrap_or(0);
             self.clock = schema::get_u64(&self.conn, "clock_ms")?.unwrap_or(0) as i64;
         }
@@ -256,6 +273,7 @@ impl Projector {
             self.apply_fact(seq, f)?;
             self.stats.facts += 1;
         }
+        self.stopped_workers()?;
         self.applied = seq;
         self.stats.frames += 1;
         Ok(true)
@@ -284,9 +302,8 @@ impl Projector {
                 }
             }
             Fact::EdgesAdded(_) => {}
-            Fact::SearchLanded(s) => {
-                self.notify(s.task)?;
-            }
+            // The bell reads `MetaOp::AnalysisNews`, logged with the landing.
+            Fact::SearchLanded(_) => {}
             // Inputs whose effects arrive as other facts: the closure as a
             // `Closure`, the revocation as a `CLOSURE_REVOKED` event, the
             // queue changes as kind 11.
@@ -302,9 +319,6 @@ impl Projector {
                 } else if o.kind == opaque::SEARCH_LANDED {
                     // The pipeline's landing record (av2-server `search`): a
                     // landing, not a v1 event.
-                    if let Some(t) = json().get("task").and_then(|v| v.as_u64()) {
-                        self.notify(t)?;
-                    }
                 } else if o.kind == opaque::PENDING_CLAIM || o.kind == opaque::PENDING_CLAIM_REFUTED {
                     // The landing's claim intents (CLM-4.1, CLM-4.3), as the
                     // pipeline logs them: the same rows as the meta ops.
@@ -471,6 +485,7 @@ impl Projector {
                 // Any other dropped task is only forgotten by the queue (a
                 // COMPLETED row out of its served window): its history stays.
                 Delta::DropTask { id } => {
+                    self.leave_batch(*id, false)?;
                     self.conn.prepare_cached("DELETE FROM task WHERE id = ?1 AND state = 'PENDING'")?.execute([*id as i64])?;
                 }
                 // The cut-over import (av2-queue-import): the queue starts
@@ -479,6 +494,7 @@ impl Projector {
                 // not v1's queue: they go; history (finished rows) stays.
                 Delta::Reset => {
                     self.conn.prepare_cached("DELETE FROM task WHERE state IN ('PENDING', 'LEASED')")?.execute([])?;
+                    self.conn.execute_batch("DELETE FROM batch; DELETE FROM batch_task")?;
                     self.conn.prepare_cached("DELETE FROM solve_task WHERE state IN ('PENDING', 'LEASED')")?.execute([])?;
                 }
                 // `RequestLog(ip, position)` (Q-6.25, receipt `req:<ip>:<pos>`):
@@ -524,13 +540,6 @@ impl Projector {
             }
             self.event(seq, &e.kind, payload)?;
         }
-        // A landing: notify whoever asked for the task (v1 notifies when the
-        // ingest job is applied, `ingest_queue._notify_requester`).
-        if rec.input.get("op").and_then(|v| v.as_str()) == Some("landed")
-            && let Some(t) = rec.input.get("task").and_then(|v| v.as_u64())
-        {
-            self.notify(t)?;
-        }
         Ok(())
     }
 
@@ -541,17 +550,23 @@ impl Projector {
     /// Upsert one task row and keep the per-account totals equal to the
     /// GROUP BY of the completed rows (old contribution out, new one in).
     pub(crate) fn upsert_task(&mut self, seq: u64, t: &Task) -> Result<()> {
-        type Old = (String, String, String, i64, f64, Option<i64>, Option<String>);
+        type Old = (String, String, String, i64, f64, Option<i64>, Option<String>, bool);
         let old: Option<Old> = self
             .conn
-            .prepare_cached("SELECT state, machine, delivered_by, nodes_searched, elapsed_seconds, completed, key FROM task WHERE id = ?1")?
-            .query_row([t.id as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))
+            .prepare_cached(
+                "SELECT state, machine, delivered_by, nodes_searched, elapsed_seconds, completed, key,
+                     state IN ('PENDING', 'LEASED') AND source = 'USER' AND requested_by != '' AND background = 0
+                 FROM task WHERE id = ?1",
+            )?
+            .query_row([t.id as i64], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get::<_, i64>(7)? != 0))
+            })
             .optional()?;
         let key = match self.key_of(t.pos)? {
             Some(k) => Some(k),
             None => old.as_ref().and_then(|o| o.6.clone()),
         };
-        if let Some((state, machine, delivered, nodes, secs, completed, _)) = &old
+        if let Some((state, machine, delivered, nodes, secs, completed, ..)) = &old
             && state == "COMPLETED"
         {
             self.contribute(machine, delivered, -nodes, -1, -secs, *completed)?;
@@ -604,6 +619,14 @@ impl Projector {
             ])?;
         if t.state == TState::Completed {
             self.contribute(&t.machine, &t.delivered_by, t.nodes_searched as i64, 1, t.elapsed, t.completed)?;
+        }
+        let was_open = old.is_some_and(|o| o.7);
+        let is_open =
+            matches!(t.state, TState::Pending | TState::Leased) && t.source == Source::User && !t.requested_by.is_empty() && !t.background;
+        if is_open && !was_open {
+            self.join_batch(t.id, &t.requested_by, t.requested_at.unwrap_or(t.created), key.as_deref().unwrap_or(""), &t.route)?;
+        } else if was_open && !is_open {
+            self.leave_batch(t.id, t.state == TState::Completed)?;
         }
         self.stats.task_rows += 1;
         Ok(())
@@ -742,52 +765,280 @@ impl Projector {
         Ok(())
     }
 
-    /// `ingest_queue._notify_requester`: one notice per account that asked
-    /// for task `t` (author first, then the backers, de-duplicated), when
-    /// the notice is deserved (`notification_deserved`) and the account did
-    /// not mute it (`ContributorPref.notify_ready`).  The unique (task,
-    /// username) pair makes it idempotent.
-    fn notify(&mut self, t: u64) -> Result<()> {
-        type Row = (String, String, String, i64, String, Option<String>);
-        let row: Option<Row> = self
-            .conn
-            .prepare_cached("SELECT requested_by, also_requested_by, source, budget_nodes, route, key FROM task WHERE id = ?1")?
-            .query_row([t as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))
+    /// Once a minute of the log's clock: tells each account that computers of
+    /// its own fell silent [`STOPPED_AFTER`] ago (Max, 28-Dec-2026).  It has
+    /// one unread notice for all of them.  A computer is told once each time
+    /// it stops: `workers_told` is the last heartbeat already looked at.  Its
+    /// jobs are `name#0`, `name#1`...: while one of them runs, the others
+    /// were taken away and not lost (celierra, 29-Dec-2026).  A page of the
+    /// site that searched here (`browser-…`) is closed and not lost either.
+    fn stopped_workers(&mut self) -> Result<()> {
+        let minute = self.clock.div_euclid(60_000);
+        if minute == self.minute {
+            return Ok(());
+        }
+        self.minute = minute;
+        let c = &self.conn;
+        let get = |name: &str| Ok::<_, ProjError>(schema::get_u64(c, name)?.map(|v| v as i64));
+        let set = |name: &str, v: i64| schema::set(c, name, &v.max(0).to_string());
+        let ran = get("workers_ran")?;
+        set("workers_ran", self.clock)?;
+        let upto = self.clock - STOPPED_AFTER;
+        let Some(told) = get("workers_told")? else {
+            set("workers_up", self.clock)?;
+            return Ok(set("workers_told", upto)?);
+        };
+        if ran.is_none_or(|t| self.clock - t > DOWN_AFTER) {
+            set("workers_up", self.clock)?;
+        }
+        if get("workers_up")?.is_some_and(|up| upto < up) || upto <= told {
+            return Ok(());
+        }
+        set("workers_told", upto)?;
+        let stopped: Vec<(String, i64, String)> = c
+            .prepare_cached(
+                "WITH ping AS (SELECT user, last_seen, substr(machine, 1, instr(machine || '#', '#') - 1) AS computer
+                               FROM worker_ping WHERE last_seen > ?1 AND user <> '' AND machine NOT LIKE 'browser-%')
+                 SELECT user, COUNT(DISTINCT computer), MIN(computer) FROM ping AS p WHERE last_seen <= ?2 AND NOT EXISTS
+                     (SELECT 1 FROM ping AS o WHERE o.user = p.user AND o.computer = p.computer AND o.last_seen > ?2)
+                 GROUP BY user ORDER BY user",
+            )?
+            .query_map([told, upto], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<std::result::Result<_, _>>()?;
+        for (account, count, name) in stopped {
+            if !crate::query::notice_prefs_of(c, &account)?.workers {
+                continue;
+            }
+            let more = c
+                .prepare_cached(
+                    "UPDATE news SET count = count + ?2, status = '', created = ?3 WHERE username = ?1 AND kind = 'workers' AND seen = 0",
+                )?
+                .execute(params![account, count, self.clock])?;
+            if more == 0 {
+                c.prepare_cached("INSERT INTO news(username, kind, status, count, created) VALUES (?1, 'workers', ?2, ?3, ?4)")?
+                    .execute(params![account, if count == 1 { name.as_str() } else { "" }, count, self.clock])?;
+            }
+            self.stats.notifications += 1;
+        }
+        Ok(())
+    }
+
+    /// A request made on the site joins the account's batch: the requests
+    /// made at most [`BATCH_GAP`] after one another.
+    fn join_batch(&mut self, task: u64, account: &str, at: i64, key: &str, route: &str) -> Result<()> {
+        let c = &self.conn;
+        let batch: Option<(i64, String)> = c
+            .prepare_cached("SELECT id, route FROM batch WHERE account = ?1 AND last >= ?2 ORDER BY last DESC LIMIT 1")?
+            .query_row(params![account, at - BATCH_GAP], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?;
-        let Some((author, also, source, budget, route, key)) = row else { return Ok(()) };
+        let batch =
+            match batch {
+                Some((b, shared)) => {
+                    c.prepare_cached("UPDATE batch SET open = open + 1, last = MAX(last, ?2), route = ?3 WHERE id = ?1")?
+                        .execute(params![b, at, shared_moves(&shared, route)])?;
+                    b
+                }
+                None => {
+                    c.prepare_cached("INSERT INTO batch(account, last, open, first, route) VALUES (?1, ?2, 1, ?3, ?4)")?
+                        .execute(params![account, at, key, route])?;
+                    c.last_insert_rowid()
+                }
+            };
+        c.prepare_cached("INSERT OR REPLACE INTO batch_task(task, batch) VALUES (?1, ?2)")?.execute(params![task as i64, batch])?;
+        Ok(())
+    }
+
+    /// The request stopped waiting and running (`done`: with a result).  The
+    /// last one out ends the batch.  A finished batch adds to the account's
+    /// unread batch notice, if it has one: the bell never holds two.
+    fn leave_batch(&mut self, task: u64, done: bool) -> Result<()> {
+        let c = &self.conn;
+        let batch: Option<i64> = c
+            .prepare_cached("DELETE FROM batch_task WHERE task = ?1 RETURNING batch")?
+            .query_row([task as i64], |r| r.get(0))
+            .optional()?;
+        let Some(batch) = batch else { return Ok(()) };
+        type Left = (String, i64, i64, String, String);
+        let left: Option<Left> = c
+            .prepare_cached("UPDATE batch SET open = open - 1, done = done + ?2 WHERE id = ?1 RETURNING account, open, done, first, route")?
+            .query_row(params![batch, b(done)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+            .optional()?;
+        let Some((account, open, count, first, route)) = left else { return Ok(()) };
+        if open > 0 {
+            return Ok(());
+        }
+        c.prepare_cached("DELETE FROM batch WHERE id = ?1")?.execute([batch])?;
+        if count < 2 || !crate::query::notice_prefs_of(c, &account)?.batch {
+            return Ok(());
+        }
+        let unread: Option<(i64, String)> = c
+            .prepare_cached("SELECT id, route FROM news WHERE username = ?1 AND kind = 'batch' AND seen = 0")?
+            .query_row([&account], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        match unread {
+            Some((id, shared)) => c
+                .prepare_cached("UPDATE news SET count = count + ?2, created = ?3, route = ?4 WHERE id = ?1")?
+                .execute(params![id, count, self.clock, shared_moves(&shared, &route)])?,
+            None => c
+                .prepare_cached("INSERT INTO news(username, kind, count, created, first, route) VALUES (?1, 'batch', ?2, ?3, ?4, ?5)")?
+                .execute(params![account, count, self.clock, first, route])?,
+        };
+        self.stats.notifications += 1;
+        Ok(())
+    }
+
+    /// `MetaOp::AnalysisNews`: tells each account that asked for the
+    /// search (author and backers), of the first kind it wants: solved, the
+    /// eval moved, or the plain "ready" one.  A low-priority request of the
+    /// API tells its author nothing: a program can make thousands.
+    fn analysis_news(&mut self, task: u64, before: Option<i32>, after: Option<i32>, status: &str, mate: Option<u16>) -> Result<()> {
+        type Row = (String, String, String, Option<String>, bool);
+        let c = &self.conn;
+        let row: Option<Row> = c
+            .prepare_cached("SELECT requested_by, also_requested_by, route, key, background FROM task WHERE id = ?1")?
+            .query_row([task as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get::<_, i64>(4)? != 0)))
+            .optional()?;
+        let Some((author, also, route, Some(key), background)) = row else { return Ok(()) };
         let mut wanted: Vec<String> = Vec::new();
         let backers: Vec<String> = serde_json::from_str(&also).unwrap_or_default();
-        for name in std::iter::once(author).chain(backers) {
+        for name in Some(author).filter(|_| !background).into_iter().chain(backers) {
             if !name.is_empty() && !wanted.contains(&name) {
                 wanted.push(name);
             }
         }
-        if wanted.is_empty() {
-            return Ok(());
-        }
-        let source = Source::from_v1(&source).unwrap_or(Source::Auto);
-        if !av2_queue::request::notification_deserved(source, budget.max(0) as u64) {
-            return Ok(());
-        }
-        let Some(key) = key else {
-            return self.skip(self.applied, "notification-without-key");
-        };
+        let moved = before.zip(after).map(|(x, y)| x.abs_diff(y));
         for name in wanted {
-            let muted: Option<i64> = self
-                .conn
-                .prepare_cached("SELECT notify_ready FROM contributor_pref WHERE account = ?1")?
-                .query_row([&name], |r| r.get(0))
-                .optional()?;
-            if muted == Some(0) {
+            let p = crate::query::notice_prefs_of(c, &name)?;
+            let kind = if status != "UNKNOWN" && p.wants_mate(mate) {
+                "mate"
+            } else if p.eval && status == "UNKNOWN" && moved.is_some_and(|m| m >= p.eval_cp) {
+                "eval"
+            } else if p.single {
+                "single"
+            } else {
+                continue;
+            };
+            // One unread notice per kind: a list of positions that are all
+            // mates would fill the bell.  The second one makes it a count.
+            // The notice of a followed line stays its own.
+            let mut unread: Vec<(i64, String, String, i64, String)> = c
+                .prepare_cached(
+                    "SELECT id, key, route, count, first FROM news WHERE username = ?1 AND kind = ?2 AND seen = 0
+                         AND id NOT IN (SELECT notice FROM follow WHERE account = ?1 AND notice IS NOT NULL) ORDER BY id",
+                )?
+                .query_map(params![name, kind], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+                .collect::<std::result::Result<_, _>>()?;
+            let again = matches!(unread.as_slice(), [(_, k, ..)] if *k == key);
+            if again {
+                // The same position once more: only its latest news.
+                c.prepare_cached("UPDATE news SET status = ?2, after = ?3, created = ?4 WHERE id = ?1")?.execute(params![
+                    unread[0].0,
+                    status,
+                    after,
+                    self.clock
+                ])?;
+            } else if let Some((id, k, shared, count, first)) = unread.pop() {
+                let (mut shared, mut count, mut first) = (shared, count + 1, if first.is_empty() { k } else { first });
+                shared = shared_moves(&shared, &route);
+                for (old, k, r, n, f) in unread.into_iter().rev() {
+                    (shared, count) = (shared_moves(&shared, &r), count + n);
+                    first = if f.is_empty() { k } else { f };
+                    c.prepare_cached("DELETE FROM news WHERE id = ?1")?.execute([old])?;
+                }
+                c.prepare_cached(
+                    "UPDATE news SET key = '', first = ?2, route = ?3, count = ?4, status = '', before = NULL, after = NULL, created = ?5
+                     WHERE id = ?1",
+                )?
+                .execute(params![id, first, shared, count, self.clock])?;
+            } else {
+                c.prepare_cached(
+                    "INSERT INTO news(username, kind, key, route, status, before, after, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                )?
+                .execute(params![name, kind, key, route, status, before, after, self.clock])?;
+            }
+            self.stats.notifications += 1;
+        }
+        Ok(())
+    }
+
+    /// `MetaOp::SweepEnded`: a sweep is a batch of requests, so it follows
+    /// that setting.  A sweep that goes on and ends again keeps one unread
+    /// notice.  `count` holds the searches and `after` the solved ones.
+    fn sweep_ended(&mut self, account: &str, (key, route, state): (&str, &str, &str), searches: u32, solved: u32) -> Result<()> {
+        let c = &self.conn;
+        if !crate::query::notice_prefs_of(c, account)?.batch {
+            return Ok(());
+        }
+        let row = params![account, key, route, state, searches, solved, self.clock];
+        let again = c
+            .prepare_cached(
+                "UPDATE news SET route = ?3, status = ?4, count = ?5, after = ?6, created = ?7
+                 WHERE username = ?1 AND kind = 'sweep' AND key = ?2 AND seen = 0",
+            )?
+            .execute(row)?;
+        if again == 0 {
+            c.prepare_cached(
+                "INSERT INTO news(username, kind, key, route, status, count, after, created) VALUES (?1, 'sweep', ?2, ?3, ?4, ?5, ?6, ?7)",
+            )?
+            .execute(row)?;
+            self.stats.notifications += 1;
+        }
+        Ok(())
+    }
+
+    /// `MetaOp::FollowNews`: tells each account that follows the position, if
+    /// it changed enough for it.  A line has one unread notice, which follows
+    /// the value (and goes away if the value comes back); an account whose
+    /// own request already told it the same gets nothing more.
+    fn follow_news(&mut self, key: &str, value: Option<i32>, status: &str) -> Result<()> {
+        type Row = (String, String, Option<i32>, String, Option<i64>);
+        let c = &self.conn;
+        let rows: Vec<Row> = c
+            .prepare_cached("SELECT account, route, told_value, told_status, notice FROM follow WHERE key = ?1 ORDER BY account")?
+            .query_map([key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+            .collect::<std::result::Result<_, _>>()?;
+        for (account, route, told, told_status, notice) in rows {
+            let least = crate::query::notice_prefs_of(c, &account)?.eval_cp;
+            if !crate::query::worth_telling((told, &told_status), (value, status), least) {
                 continue;
             }
-            let n = self
-                .conn
+            let solved = status != "UNKNOWN";
+            let kind = if solved { "mate" } else { "eval" };
+            // Reopened, or a first value: noted, not told.
+            let tell = solved || (told_status == "UNKNOWN" && told.is_some());
+            let unread: Option<(i64, Option<i32>)> = c
+                .prepare_cached("SELECT id, before FROM news WHERE id = ?1 AND seen = 0")?
+                .query_row([notice], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?;
+            let known: bool = c
                 .prepare_cached(
-                    "INSERT OR IGNORE INTO notification(username, key, task_id, route, created, seen) VALUES (?1, ?2, ?3, ?4, ?5, 0)",
+                    "SELECT EXISTS(SELECT 1 FROM news WHERE username = ?1 AND key = ?2 AND kind = ?3 AND status = ?4
+                         AND after IS ?5 AND id IS NOT ?6)",
                 )?
-                .execute(params![name, key, t as i64, route, self.clock])?;
-            self.stats.notifications += n as u64;
+                .query_row(params![account, key, kind, status, value, notice], |r| r.get(0))?;
+            let back = unread.and_then(|(_, before)| before).zip(value).is_some_and(|(x, y)| x.abs_diff(y) < least);
+            let notice = match unread {
+                Some((id, _)) if known || !tell || (back && !solved) => {
+                    c.prepare_cached("DELETE FROM news WHERE id = ?1")?.execute([id])?;
+                    None
+                }
+                Some((id, _)) => {
+                    c.prepare_cached("UPDATE news SET kind = ?2, status = ?3, after = ?4, created = ?5 WHERE id = ?1")?
+                        .execute(params![id, kind, status, value, self.clock])?;
+                    Some(id)
+                }
+                None if known || !tell => None,
+                None => {
+                    c.prepare_cached(
+                        "INSERT INTO news(username, kind, key, route, status, before, after, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    )?
+                    .execute(params![account, kind, key, route, status, told, value, self.clock])?;
+                    self.stats.notifications += 1;
+                    Some(c.last_insert_rowid())
+                }
+            };
+            c.prepare_cached("UPDATE follow SET told_value = ?3, told_status = ?4, notice = ?5 WHERE account = ?1 AND key = ?2")?
+                .execute(params![account, key, value, status, notice])?;
         }
         Ok(())
     }
@@ -798,8 +1049,8 @@ impl Projector {
         let key = payload.get("key").and_then(|v| v.as_str()).map(str::to_string);
         let source = payload.get("source").and_then(|v| v.as_str()).map(str::to_string);
         self.conn
-            .prepare_cached("INSERT INTO db_event(ts, kind, key, source, payload, seq) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?
-            .execute(params![self.clock, kind, key, source, payload.to_string(), seq as i64])?;
+            .prepare_cached("INSERT INTO db_event(id, ts, kind, key, source, payload, seq) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")?
+            .execute(params![closing::next_event(&self.conn)?, self.clock, kind, key, source, payload.to_string(), seq as i64])?;
         self.stats.events += 1;
         Ok(())
     }
@@ -812,7 +1063,7 @@ impl Projector {
         };
         let ts = match v.get("ts") {
             Some(serde_json::Value::Number(n)) => n.as_i64(),
-            Some(serde_json::Value::String(s)) => crate::import::parse_ts(s),
+            Some(serde_json::Value::String(s)) => crate::ts::parse_ts(s),
             _ => None,
         }
         .unwrap_or(self.clock);
@@ -832,34 +1083,25 @@ impl Projector {
         Ok(())
     }
 
-    /// CAS-7.1 on the projection side: the `NODE_CLOSED` event, the
-    /// provenance row (latest closure wins) and the resolution of the open
-    /// claims on the position (`CONFIRMED` for the claimed winner,
-    /// `CONTRADICTED` otherwise).
+    /// CAS-7.1 on the projection side: the `NODE_CLOSED` event with its
+    /// provenance, in one row, and the resolution of the open claims on the
+    /// position (`CONFIRMED` for the claimed winner, `CONTRADICTED`
+    /// otherwise).
     fn closure(&mut self, seq: u64, c: &av2_facts::Closure) -> Result<()> {
         let mut payload = serde_json::json!({"key": c.key, "status": c.status, "closure": c.closure, "source": c.source});
         for (k, v) in &c.extra {
             payload[k.as_str()] = v.clone();
         }
-        self.event(seq, "NODE_CLOSED", payload)?;
-        self.conn
-            .prepare_cached(
-                "INSERT INTO closure_provenance(key, closed_at, status, closure, proof, source, task_id, account, engine_sha)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-                 ON CONFLICT(key) DO UPDATE SET closed_at = ?2, status = ?3, closure = ?4, proof = ?5, source = ?6, task_id = ?7,
-                     account = ?8, engine_sha = ?9",
-            )?
-            .execute(params![
-                c.key,
-                self.clock,
-                c.status,
-                c.closure,
-                c.proof,
-                c.source,
-                c.task.map(|t| t as i64),
-                c.account,
-                c.engine_sha
-            ])?;
+        let Some(row) = Closing::of(payload) else { return self.skip(seq, NODE_CLOSED) };
+        let by = By { proof: &c.proof, account: &c.account, engine_sha: &c.engine_sha };
+        let kind = closing::kind_of(&self.conn, &row, &by)?;
+        row.insert(&self.conn, closing::next_event(&self.conn)?, self.clock, kind, c.task.map(|t| t as i64))?;
+        if !c.account.is_empty() {
+            let mut one = closing::Solved::default();
+            one.add(row.key, row.mate_in);
+            one.save(&self.conn, &c.account, self.clock.div_euclid(crate::query::HOUR_MS))?;
+        }
+        self.stats.events += 1;
         let winner = match c.status.as_str() {
             "WHITE_WIN" => "WHITE",
             "BLACK_WIN" => "BLACK",
@@ -951,6 +1193,24 @@ impl Projector {
                 )?
                 .execute(params![id as i64, status, resolved_by, at, kind])?;
             }
+            MetaOp::DescriptionSuggest { id, key, text, link, suggested_by, ip } => {
+                c.prepare_cached(
+                    "INSERT OR REPLACE INTO opening_description(id, key, text, link, suggested_by, ip, created, status, resolved_by, resolved_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'PENDING', '', NULL)",
+                )?
+                .execute(params![id as i64, key, text, link, suggested_by, ip, at])?;
+            }
+            MetaOp::DescriptionResolve { id, status, resolved_by } => {
+                if status == "APPROVED" {
+                    c.prepare_cached(
+                        "UPDATE opening_description SET status = 'REPLACED'
+                         WHERE key = (SELECT key FROM opening_description WHERE id = ?1) AND status = 'APPROVED' AND id <> ?1",
+                    )?
+                    .execute([id as i64])?;
+                }
+                c.prepare_cached("UPDATE opening_description SET status = ?2, resolved_by = ?3, resolved_at = ?4 WHERE id = ?1")?
+                    .execute(params![id as i64, status, resolved_by, at])?;
+            }
             MetaOp::RouteSet { key, line, line_san, set_by } => {
                 c.prepare_cached("INSERT OR REPLACE INTO opening_route(key, line, line_san, set_by, set_at) VALUES (?1, ?2, ?3, ?4, ?5)")?
                     .execute(params![key, line, line_san, set_by, at])?;
@@ -1025,15 +1285,15 @@ impl Projector {
             // unseen notices held the projection back (millions of rows).
             MetaOp::NoticesSeen { username, key: Some(key), up_to } => {
                 c.prepare_cached(
-                    "UPDATE notification SET seen = 1 WHERE id IN (
-                         SELECT id FROM (SELECT id, key FROM notification WHERE username = ?1 AND seen = 0
+                    "UPDATE news SET seen = 1 WHERE id IN (
+                         SELECT id FROM (SELECT id, key FROM news WHERE username = ?1 AND seen = 0
                              AND (?3 IS NULL OR id <= ?3) ORDER BY created DESC, id DESC LIMIT ?4)
                          WHERE key = ?2)",
                 )?
                 .execute(params![username, key, up_to.map(|x| x as i64), SEEN_LOOK_BACK])?;
             }
             MetaOp::NoticesSeen { username, key: None, up_to } => {
-                c.prepare_cached("UPDATE notification SET seen = 1 WHERE username = ?1 AND seen = 0 AND (?2 IS NULL OR id <= ?2)")?
+                c.prepare_cached("UPDATE news SET seen = 1 WHERE username = ?1 AND seen = 0 AND (?2 IS NULL OR id <= ?2)")?
                     .execute(params![username, up_to.map(|x| x as i64)])?;
             }
             MetaOp::NotifyPref { account, notify_ready } => {
@@ -1043,6 +1303,13 @@ impl Projector {
                 )?
                 .execute(params![account, b(notify_ready)])?;
             }
+            MetaOp::NoticePref { account, mate, eval, eval_cp, batch, single, workers, mate_min } => {
+                c.prepare_cached(
+                    "INSERT OR REPLACE INTO notice_pref(account, mate, eval, eval_cp, batch, single, workers, mate_min) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                )?
+                .execute(params![account, b(mate), b(eval), eval_cp, b(batch), b(single), b(workers), mate_min])?;
+            }
+            MetaOp::AnalysisNews { task, before, after, status, mate } => self.analysis_news(task, before, after, &status, mate)?,
             MetaOp::RequestDefault { account, unanalysed } => {
                 c.prepare_cached(
                     "INSERT INTO request_pref(account, unanalysed) VALUES (?1, ?2)
@@ -1057,6 +1324,31 @@ impl Projector {
                 } else {
                     c.prepare_cached("DELETE FROM discreet_account WHERE account = ?1")?.execute([account])?;
                 }
+            }
+            MetaOp::Follow { account, key, route, value, status, on: true } => {
+                let status = if status.is_empty() { "UNKNOWN".to_string() } else { status };
+                c.prepare_cached(
+                    "INSERT OR IGNORE INTO follow(account, key, route, since, value, status, told_value, told_status)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?5, ?6)",
+                )?
+                .execute(params![account, key, route, at, value, status])?;
+            }
+            MetaOp::Follow { account, key, on: false, .. } => {
+                c.prepare_cached("DELETE FROM follow WHERE account = ?1 AND key = ?2")?.execute([account, key])?;
+            }
+            MetaOp::Note { account, key, result, sure, tags, why } => {
+                c.prepare_cached(
+                    "INSERT INTO note(key, account, result, sure, tags, why, created, updated) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+                     ON CONFLICT(key, account) DO UPDATE SET result = ?3, sure = ?4, tags = ?5, why = ?6, updated = ?7",
+                )?
+                .execute(params![key, account, result, sure, tags.join(","), why, at])?;
+            }
+            MetaOp::NoteGone { account, key } => {
+                c.prepare_cached("DELETE FROM note WHERE key = ?1 AND account = ?2")?.execute([key, account])?;
+            }
+            MetaOp::FollowNews { key, value, status } => self.follow_news(&key, value, &status)?,
+            MetaOp::SweepEnded { account, key, route, state, searches, solved } => {
+                self.sweep_ended(&account, (&key, &route, &state), searches, solved)?
             }
             MetaOp::TrustAdd { username, note } => {
                 c.prepare_cached(
@@ -1136,6 +1428,19 @@ impl Projector {
             }
             MetaOp::RootExtreme { row } => {
                 let Some(key) = row_str(&row, "key") else { return self.skip(seq, "root-extreme-without-key") };
+                // The value until now, when no day of this key is kept yet.
+                c.prepare_cached(
+                    "INSERT INTO root_day(key, day, value, status)
+                     SELECT key, changed_at / 86400000, last_value, last_status FROM root_extreme
+                     WHERE key = ?1 AND NOT EXISTS (SELECT 1 FROM root_day WHERE key = ?1)",
+                )?
+                .execute([key])?;
+                c.prepare_cached("INSERT OR REPLACE INTO root_day(key, day, value, status) VALUES (?1, ?2, ?3, ?4)")?.execute(params![
+                    key,
+                    at / 86_400_000,
+                    row_i64(&row, "last_value").unwrap_or(0),
+                    row_str(&row, "last_status").unwrap_or("UNKNOWN"),
+                ])?;
                 c.prepare_cached(
                     "INSERT OR REPLACE INTO root_extreme(key, best_value, best_status, best_at, worst_value, worst_status, worst_at,
                          last_value, last_status, changed_at, changes, since)
@@ -1312,4 +1617,10 @@ mod tests {
         assert_eq!(day_of(DAY_MS), 1);
         assert_eq!(day_of(-1), -1);
     }
+}
+
+/// The moves two routes (comma-separated UCI) both start with; empty when
+/// one of them has none.
+fn shared_moves(a: &str, b: &str) -> String {
+    a.split(',').zip(b.split(',')).take_while(|(x, y)| x == y).map(|(x, _)| x).collect::<Vec<_>>().join(",")
 }

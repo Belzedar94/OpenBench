@@ -71,7 +71,8 @@ position:</p>
 <li>Run provari on your computer, on the position that you want to
   prove.</li>
 <li>Sign in, and open that position here.</li>
-<li>Below the board, open <strong>Upload a proof</strong>, select the file and
+<li>Below the board, open <strong>Upload a
+  proof</strong>, select the file and
   click <strong>Upload and check</strong>.</li>
 </ol>
 <p>The server checks the whole proof, which can take up to 5 minutes. If the
@@ -84,7 +85,7 @@ ones, accepted and rejected. Every accepted proof can be downloaded, there and
 on the page of its position. Your profile links to your own. If "Discreet
 requests" is on in your settings, the list does not show your name.</p>
 <ul>
-<li>The file can have at most 4 MB and 20 million positions.</li>
+<li>The file can have at most 4 MB and 50 million positions.</li>
 <li>The server spends at most 10 minutes an hour on your proofs, one at a
   time. For a trusted account it is 40 minutes. The check of a small proof
   takes about a second.</li>
@@ -128,8 +129,9 @@ computer to do the analysis.</p>
   analysis</strong> button. Requests jump to the front of the worker queue, so
   pointing the search at a line you care about is one click.</li>
 <li>Limits apply per visitor to keep the queue healthy.</li>
-<li>Asking again buys a genuinely deeper search: 128M, 512M and then 2B nodes.</li>
-<li>After that, a request queues up to __SUBTREE_CAP__ searches of 128M on the lines below the position, the best lines first.</li>
+__SMALL_FIRST__
+<li>Asking again buys a genuinely deeper search: 64M, 128M, 512M and then 2B nodes.</li>
+<li>After that, a request queues up to __SUBTREE_CAP__ searches of 64M on the lines below the position, the best lines first.</li>
 <li>Asking for a position somebody else already asked for joins their request
   instead of queueing a duplicate.</li>
 </ul>
@@ -195,7 +197,7 @@ so <code>-S</code> can be left out.</p>
   <code>N</code> nodes, for example <code>128M</code>, <code>512M</code>,
   <code>2B</code> or a plain number. Larger tasks are left for other workers.
   For a slow machine that would spend a long time on a big search; run your
-  other machines without it so they take anything. Most tasks are 128M or
+  other machines without it so they take anything. Most tasks are 64M or
   more, so a lower cap can leave the worker waiting. With
   <code>--solve</code> it limits proofs as well. Needs worker build
   <code>2026111704</code> or newer.</td></tr>

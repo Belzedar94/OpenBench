@@ -667,12 +667,14 @@ struct HIo<'a> {
     h: &'a mut H,
     graph: Option<&'a MemGraph>,
     hold: Option<String>,
+    quick: Vec<u64>,
+    last: Vec<u64>,
     checkpoints: usize,
 }
 
 impl<'a> HIo<'a> {
     fn new(h: &'a mut H) -> HIo<'a> {
-        HIo { h, graph: None, hold: None, checkpoints: 0 }
+        HIo { h, graph: None, hold: None, quick: Vec::new(), last: Vec::new(), checkpoints: 0 }
     }
 }
 
@@ -690,6 +692,13 @@ impl RefillIo for HIo<'_> {
         if let Some(g) = self.graph {
             f(g);
         }
+    }
+    fn quick(&mut self) -> std::collections::HashSet<u64> {
+        self.quick.iter().copied().collect()
+    }
+
+    fn last(&mut self) -> Vec<u64> {
+        self.last.clone()
     }
     fn history(&mut self, _floor: u64, _cursor: u64) -> Result<Vec<HistoryRow>, String> {
         Ok(Vec::new())
@@ -854,7 +863,7 @@ fn the_refill_loads_the_deep_wins_when_the_lap_ends() {
     let cfg = RefillConfig { batch: 1, scan_steps: 3, ..Default::default() };
     let mut state = RefillState::default();
     let run = |d: &mut Deep, state: &mut RefillState| {
-        let mut io = HIo { h: &mut d.h, graph: Some(&d.g.g), hold: None, checkpoints: 0 };
+        let mut io = HIo { graph: Some(&d.g.g), ..HIo::new(&mut d.h) };
         refill::run(&cfg, state, &mut io).unwrap()
     };
     let rep = run(&mut d, &mut state);
@@ -935,6 +944,21 @@ fn held_tree() -> HeldTree {
 }
 
 fn held_run(h: &mut H, g: &MemGraph, cfg: &RefillConfig, state: &mut RefillState) -> refill::RefillReport {
+    held_run_quick(h, g, cfg, state, &[])
+}
+
+fn held_run_quick(h: &mut H, g: &MemGraph, cfg: &RefillConfig, state: &mut RefillState, quick: &[u64]) -> refill::RefillReport {
+    held_run_with(h, g, cfg, state, quick, &[])
+}
+
+fn held_run_with(
+    h: &mut H,
+    g: &MemGraph,
+    cfg: &RefillConfig,
+    state: &mut RefillState,
+    quick: &[u64],
+    last: &[u64],
+) -> refill::RefillReport {
     // The queue's own reads (adoption) see the same positions.
     for id in 0..g.len() {
         let (c, x) = (g.core(PosId(id)), g.ext(PosId(id)).unwrap_or_default());
@@ -942,12 +966,12 @@ fn held_run(h: &mut H, g: &MemGraph, cfg: &RefillConfig, state: &mut RefillState
         let i = h.env.info(id);
         (i.status, i.visits) = (c.status(), x.visits);
     }
-    let mut io = HIo { graph: Some(g), ..HIo::new(h) };
+    let mut io = HIo { graph: Some(g), quick: quick.to_vec(), last: last.to_vec(), ..HIo::new(h) };
     refill::run(cfg, state, &mut io).unwrap()
 }
 
 /// The list: where Black lost least first, then the positions nobody
-/// searched; a batch takes it in that order, as plain first searches at 128M.
+/// searched; a batch takes it in that order, as plain first searches at 64M.
 #[test]
 fn the_held_list_offers_the_replies_that_free_an_eval() {
     let t = held_tree();
@@ -967,10 +991,95 @@ fn the_held_list_offers_the_replies_that_free_an_eval() {
     let tasks: Vec<_> = o.task_ids.iter().map(|id| h.t(*id).clone()).collect();
     let order = [&t.near[..], &t.far[..], &[t.new]].concat();
     assert_eq!(tasks.iter().map(|t| t.pos).collect::<Vec<_>>(), order);
-    assert!(tasks.iter().all(|t| t.budget == B128 && t.arm == HELD_REPLIES_ARM && t.source == Source::User));
+    assert!(tasks.iter().all(|t| t.budget == B64 && t.arm == HELD_REPLIES_ARM && t.source == Source::User));
     h.q.check_invariants().unwrap();
     // The next walk waits for its hour.
     assert_eq!(held_run(&mut h, &t.g.g, &cfg, &mut state).held_walked, 0);
+}
+
+/// A position a short search solved goes to the front, also when the list
+/// has it already; without the file every row goes back to its place.
+#[test]
+fn the_held_list_offers_the_quick_mates_first() {
+    let t = held_tree();
+    let mut h = H::new();
+    let cfg = RefillConfig { held_root: Some(t.root), held_every: 1, ..Default::default() };
+    let mut state = RefillState::default();
+    held_run(&mut h, &t.g.g, &cfg, &mut state);
+    let quick = [t.new, t.far[1], 999_999];
+    let mut moved = |h: &mut H, quick: &[u64]| {
+        h.now += 1;
+        let rep = held_run_quick(h, &t.g.g, &cfg, &mut state, quick);
+        assert_eq!((rep.held_listed, rep.held_gone), (5, 0));
+        rep.held_written
+    };
+    assert_eq!(moved(&mut h, &quick), 2, "two rows move");
+    assert_eq!(moved(&mut h, &quick), 0, "they are there already");
+    assert_eq!(moved(&mut h, &[]), 2, "and back");
+    assert_eq!(moved(&mut h, &quick), 2);
+    let adopt = Input::BacklogAdopt { now: h.now, account: "max".into(), backlog: HELD_REPLIES.into(), size: 25 };
+    let Output::Adoption(o) = h.apply(adopt).output else { panic!() };
+    let got: Vec<u64> = o.task_ids.iter().map(|id| h.t(*id).pos).collect();
+    // The two of `near` lost nothing, so they share the first place.
+    assert_eq!(got.len(), 5);
+    assert!(got[..4].contains(&t.new) && got[..4].contains(&t.far[1]), "{got:?}");
+    assert_eq!(got[4], t.far[0], "the last is the plain one where Black lost most");
+}
+
+/// The last open replies of positions elsewhere come after the list's own, in
+/// their order, each once; a quick mate among them goes to the front too, and
+/// without them their rows leave.
+#[test]
+fn the_held_list_ends_with_the_last_open_replies() {
+    let mut t = held_tree();
+    let more: Vec<u64> = (0..3).map(|_| t.g.pos(P { eval: Some(900), ..Default::default() })).collect();
+    let mut h = H::new();
+    let cfg = RefillConfig { held_root: Some(t.root), held_every: 1, ..Default::default() };
+    let mut state = RefillState::default();
+    let last = [more[2], t.near[0], more[0], more[1]];
+    let rep = held_run_with(&mut h, &t.g.g, &cfg, &mut state, &[more[1]], &last);
+    assert_eq!((rep.held_listed, rep.held_last, rep.held_written), (8, 3, 8));
+    h.now += 1;
+    assert_eq!(held_run_with(&mut h, &t.g.g, &cfg, &mut state, &[more[1]], &last).held_written, 0);
+    let adopt = Input::BacklogAdopt { now: h.now, account: "max".into(), backlog: HELD_REPLIES.into(), size: 25 };
+    let Output::Adoption(o) = h.apply(adopt).output else { panic!() };
+    let got: Vec<u64> = o.task_ids.iter().map(|id| h.t(*id).pos).collect();
+    assert_eq!(got.len(), 8);
+    assert!(got[..3].contains(&more[1]), "the quick mate is with the first: {got:?}");
+    assert_eq!(got[5..], [t.new, more[2], more[0]]);
+    // Without the file they leave the list.
+    let mut h = H::new();
+    let mut state = RefillState::default();
+    held_run_with(&mut h, &t.g.g, &cfg, &mut state, &[], &last);
+    h.now += 1;
+    assert_eq!(held_run(&mut h, &t.g.g, &cfg, &mut state).held_gone, 3);
+}
+
+/// Max, 30-Dec-2026: a last open reply that White wins by what the site shows
+/// gets one more search, at 64M; any other searched one is done.
+#[test]
+fn a_shown_win_gets_a_second_search() {
+    let mut t = held_tree();
+    let mut at = |black, value, visits| t.g.pos(P { black, eval: Some(value), visits, nodes: ONCE, ..Default::default() });
+    let win = at(false, 9_491, 1);
+    let others = [at(false, 8_999, 1), at(false, 9_997, 2), at(true, 9_997, 1)];
+    let mut h = H::new();
+    let cfg = RefillConfig { held_root: Some(t.root), held_every: 1, ..Default::default() };
+    let mut state = RefillState::default();
+    let last = [others[0], win, others[1], others[2]];
+    held_run_with(&mut h, &t.g.g, &cfg, &mut state, &[], &last);
+    for p in [win, others[0], others[1], others[2]] {
+        let (c, i) = (t.g.g.core(PosId(p)), h.env.info(p));
+        (i.eval_cp, i.backed_eval, i.white_to_move) = (Some(c.eval_cp.into()), None, !c.black_to_move());
+    }
+    let adopt = Input::BacklogAdopt { now: h.now, account: "max".into(), backlog: HELD_REPLIES.into(), size: 25 };
+    let Output::Adoption(o) = h.apply(adopt).output else { panic!() };
+    let got: Vec<_> = o.task_ids.iter().map(|id| h.t(*id).clone()).collect();
+    assert_eq!(got.len(), 6, "the five of the list and the win");
+    let task = got.iter().find(|t| t.pos == win).expect("the win is searched again");
+    assert_eq!((task.budget, task.generation), (B64, 1));
+    assert!(others.iter().all(|&p| state_of(&h, HELD_REPLIES, p) == ItemState::Dropped));
+    h.q.check_invariants().unwrap();
 }
 
 /// Made again: a searched reply leaves the list, one whose request was

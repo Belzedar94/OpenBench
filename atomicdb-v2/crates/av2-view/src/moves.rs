@@ -94,8 +94,9 @@ pub fn won_line_text(g: &dyn GraphRead, p: &Pos) -> Option<String> {
 }
 
 /// `_own_line_values`: `{uci: values}` the position's own engine lines give
-/// each move, White's side, current and earlier wider pass alike.
-pub fn own_line_values(analysis: Option<&Json>) -> BTreeMap<String, Vec<f64>> {
+/// each move, White's side, current and earlier wider pass alike; each number
+/// also as it counts when the old net gave it.
+pub fn own_line_values(g: &dyn GraphRead, analysis: Option<&Json>) -> BTreeMap<String, Vec<f64>> {
     let mut values: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     let Some(lines) = analysis.and_then(Json::as_array) else { return values };
     for line in lines.iter().filter(|l| l.is_object()) {
@@ -115,7 +116,12 @@ pub fn own_line_values(analysis: Option<&Json>) -> BTreeMap<String, Vec<f64>> {
             Some(Json::Bool(b)) => *b as i64 as f64,
             _ => continue,
         };
-        values.entry(uci).or_default().push(value);
+        let v = values.entry(uci).or_default();
+        v.push(value);
+        let old = f64::from(g.as_old(value as i16));
+        if old != value && value.abs() < 10_001.0 {
+            v.push(old);
+        }
     }
     values
 }
@@ -196,7 +202,7 @@ pub fn child_moves(src: &dyn ViewSource, p: &Pos, budget: &mut LineBudget) -> Ve
     let mut edges: Vec<Edge> = Vec::new();
     g.children(p.id, &mut edges);
     let analysis = last_analysis(g, p);
-    let own_values = own_line_values(analysis.as_ref());
+    let own_values = own_line_values(g, analysis.as_ref());
     let show = showcase_from_graph(g, p.id);
     let mut rows = Vec::with_capacity(edges.len());
     for e in &edges {

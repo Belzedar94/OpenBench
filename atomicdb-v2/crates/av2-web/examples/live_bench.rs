@@ -18,16 +18,8 @@ use av2_queue::{Ping, QueueState, Source, TState, Task};
 use av2_web::read::SiteRead;
 use av2_web::store_site::*;
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use std::time::Instant;
-
-struct VecPrio(Vec<f64>);
-
-impl av2_queue::StoredPriority for VecPrio {
-    fn get(&self, pos: u64) -> f64 {
-        self.0.get(pos as usize).copied().unwrap_or(0.0)
-    }
-}
 
 fn arg(name: &str) -> Option<String> {
     let mut it = std::env::args();
@@ -207,14 +199,7 @@ fn main() {
         q.import_task(t);
         id += 1;
     }
-    let queue: SharedQueue = Arc::new(RwLock::new(QueueCopy { state: q, generation: 1 }));
-    let mut prio = vec![0.0; positions as usize];
-    for (i, p) in prio.iter_mut().enumerate() {
-        *p = (rng.next() % 1_000_000) as f64 / 10.0 - if i % 3 == 0 { 1e9 } else { 0.0 };
-    }
-    for (pos, _) in line_ends.iter().take(50) {
-        prio[pos.0 as usize] = 1e6;
-    }
+    let queue: SharedQueue = Arc::new(av2_queue::Published::new(QueueCopy { state: q, generation: 1 }));
 
     // ---------------------------------------------------------- projection
     let t = Instant::now();
@@ -314,14 +299,6 @@ fn main() {
         census.campaigns.get(&7)
     );
     let t = Instant::now();
-    let top = top_priorities(&VecPrio(prio.clone()), positions, 8192);
-    let scan_ms = ms(t);
-    println!(
-        "priority scan: {scan_ms:.0} ms for {positions} positions ({:.2} s per 100M), kept {}",
-        scan_ms / positions as f64 * 1e8 / 1e3,
-        top.ranked.len()
-    );
-    let t = Instant::now();
     let r = measure_reach(&reader, first_child, 300_000);
     println!("reach walk (cap 300k): {:.0} ms, {} positions, capped {}", ms(t), r.total, r.capped);
     let t = Instant::now();
@@ -335,11 +312,7 @@ fn main() {
     let cat = av2_view::openings::Catalog::parse(&text).unwrap_or_default();
     let cat = Arc::new(cat);
     let names: Names = Arc::new(move || cat.clone());
-    let site = StoreSite::new(reader.clone(), None, Some(queue))
-        .with_meta(meta)
-        .with_priority(Arc::new(VecPrio(prio)))
-        .with_catalogue(entries)
-        .with_names(names);
+    let site = StoreSite::new(reader.clone(), None, Some(queue)).with_meta(meta).with_catalogue(entries).with_names(names);
     let site: Arc<dyn SiteRead> = Arc::new(site);
     for (what, f) in [
         ("workers()", Box::new(|| drop(site.workers())) as Box<dyn Fn()>),
@@ -355,9 +328,7 @@ fn main() {
     }
     let h = site.home();
     println!(
-        "home: {} analyzing, {} up next, progress {:?}, {} campaign cards",
-        h.analyzing.len(),
-        h.upnext.len(),
+        "home: progress {:?}, {} campaign cards",
         h.progress.as_ref().map(|p| (p.solved_first, p.n_first, p.solved_pct)),
         h.campaign_cards.len()
     );

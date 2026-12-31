@@ -4,9 +4,10 @@
 //! [`apply_provari`](crate::provari::apply_provari) closes the position a
 //! proof is for.  [`write_rows`] writes the rows of the proof below it that it
 //! is given, some at a time and children before parents: a position the tree
-//! lacks is created closed; an open one closes.  A win of the same side that nothing
-//! proved (an engine's line) is replaced whole, its distance, margin and line
-//! included, whichever is longer: the proof's numbers are the ones that hold.
+//! lacks is created closed; an open one closes.  A proof never makes a mate
+//! longer: a win of the same side that nothing proved (an engine's line) keeps
+//! everything when its mate is the shorter one, and is replaced whole, its
+//! distance, margin and line included, when it is not.
 //! A win with a proof of its own takes a lower mate bound and a larger 50-move
 //! margin.  TERMINAL and TB closures are never touched, and a position closed
 //! otherwise is left alone and named in the answer, for a human to look at.
@@ -19,9 +20,10 @@
 use crate::{Result, emit_closure};
 use av2_expand::NewPosition;
 use av2_model::record::{F_EXPANDED, NO_MATE};
-use av2_model::{Closure, Edge, GraphWrite, Move, PosId, Proof, Status};
+use av2_model::{Closure, Core, Edge, GraphRead, GraphWrite, Move, PosId, Proof, Status};
 use av2_rules::climb::{ClimbEnv, climb};
 use av2_rules::conv::{closure_is_independent, is_verified};
+use av2_rules::read::{by_provari, proof_length, set_proof_length};
 use serde_json::Value;
 
 /// One position of a proof, ready to write.
@@ -56,6 +58,64 @@ pub struct RowsOut {
     pub against: bool,
 }
 
+/// What a row makes of a position that is open or won by the same side.
+struct Change {
+    core: Core,
+    /// The length to keep as the proof's own.
+    length: Option<Option<u16>>,
+    /// The result is the proof's now, whatever was there.
+    replaced: bool,
+}
+
+/// `root`: see `root_margin` of [`write_rows`].
+fn change(g: &dyn GraphRead, id: PosId, before: &Core, win: Status, row: &ProofRow, root: bool) -> Change {
+    let mut out = Change { core: *before, length: None, replaced: false };
+    if matches!(before.closure(), Closure::Terminal | Closure::Tb) {
+        return out;
+    }
+    let c = &mut out.core;
+    // A margin survives only with a proof that stands on its own: a
+    // MINIMAX one belongs to its children, and follows them.
+    let own = closure_is_independent(before);
+    let slack = if own && !root { before.slack().map_or(row.slack, |s| s.max(row.slack)) } else { row.slack };
+    let shorter = row.mate.is_some_and(|m| c.mate().is_none_or(|old| m < old));
+    let as_short = c.mate().is_none() || row.mate == c.mate();
+    if shorter || (!is_verified(before) && as_short) {
+        c.set_status(win, Closure::Solve, Proof::Provari);
+        (c.mate_in, c.best_move, c.clock_slack) = (row.mate.unwrap_or(NO_MATE), row.best, slack);
+        (out.length, out.replaced) = (Some(row.mate), true);
+    } else if is_verified(before) {
+        if by_provari(before) && row.mate.is_some_and(|m| proof_length(g, id, before).is_none_or(|had| m < had)) {
+            out.length = Some(row.mate);
+        }
+        if own {
+            c.clock_slack = slack;
+        }
+        if c.best_move.is_none() && c.mate() == row.mate {
+            c.best_move = row.best;
+        }
+    }
+    out
+}
+
+/// Whether [`write_rows`] would change nothing at `id`, the position of a row
+/// other than the last.  Off the writer: a proof of 1,000 positions that are
+/// all in the tree and solved is common (31-Dec-2026), and took the writer
+/// half a second.
+pub fn settled(g: &dyn GraphRead, win: Status, row: &ProofRow, id: PosId) -> bool {
+    let before = g.core(id);
+    if before.is_open() || before.status() != win || (row.whole && !before.expanded()) {
+        return false;
+    }
+    let c = change(g, id, &before, win, row, false);
+    if c.core != before || c.length.is_some() {
+        return false;
+    }
+    let mut edges: Vec<Edge> = Vec::new();
+    g.children(id, &mut edges);
+    row.next.iter().all(|(mv, _)| edges.iter().any(|e| e.mv == *mv))
+}
+
 /// Write `rows[from..to]`; `known` gives the positions of the earlier rows
 /// they lead to.  Stops after `most_climbs` positions the tree already had
 /// changed, and climbs from those once; and before a position with another
@@ -84,8 +144,7 @@ pub fn write_rows(
         }
         let (id, created) = av2_expand::get_or_create_position(g, &row.new, None)?;
         let before = g.core(id);
-        let mut c = before;
-        if !c.is_open() && c.status() != win {
+        if !before.is_open() && before.status() != win {
             out.conflicts.push(id);
             if is_verified(&before) {
                 out.against = true;
@@ -94,26 +153,10 @@ pub fn write_rows(
             out.ids.push(id);
             continue;
         }
-        if !matches!(c.closure(), Closure::Terminal | Closure::Tb) {
-            let root = root_margin && i + 1 == rows.len() && (before.closure(), before.proof()) == (Closure::Solve, Proof::Provari);
-            // A margin survives only with a proof that stands on its own: a
-            // MINIMAX one belongs to its children, and follows them.
-            let own = closure_is_independent(&before);
-            let slack = if own && !root { before.slack().map_or(row.slack, |s| s.max(row.slack)) } else { row.slack };
-            if !is_verified(&before) || row.mate.is_some_and(|m| c.mate().is_none_or(|old| m < old)) {
-                c.set_status(win, Closure::Solve, Proof::Provari);
-                (c.mate_in, c.best_move, c.clock_slack) = (row.mate.unwrap_or(NO_MATE), row.best, slack);
-                if !before.is_open() {
-                    crate::set_won_line(g, id, None)?;
-                }
-            } else {
-                if own {
-                    c.clock_slack = slack;
-                }
-                if c.best_move.is_none() && c.mate() == row.mate {
-                    c.best_move = row.best;
-                }
-            }
+        let root = root_margin && i + 1 == rows.len() && (before.closure(), before.proof()) == (Closure::Solve, Proof::Provari);
+        let Change { core: mut c, length, replaced } = change(g, id, &before, win, row, root);
+        if replaced && !before.is_open() {
+            crate::set_won_line(g, id, None)?;
         }
         // The moves first: a climb from here reads them.
         edges.clear();
@@ -137,6 +180,9 @@ pub fn write_rows(
         }
         if c != before {
             g.put_core(id, c)?;
+        }
+        if let Some(plies) = length {
+            set_proof_length(g, id, plies)?;
         }
         if created {
             out.created += 1;

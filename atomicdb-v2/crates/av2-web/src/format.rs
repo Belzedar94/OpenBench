@@ -16,22 +16,63 @@ pub fn thousands(n: u64) -> String {
     out
 }
 
-/// The words of a time estimate: `~12 min`, `~3 h`, `under a minute`,
-/// `unknown`.  The same words as `av2_queue::eta::eta_text` (the pages build
-/// without the queue crate; `store_site` tests that the two agree).
+/// The words of a running search's time left: `~12 min`, `~1h 42m`, `under a
+/// minute`, `unknown` (Max, 27-Dec-2026: hours and minutes).  The public API
+/// keeps its own words (`av2_queue::eta::eta_text`).
 pub fn eta(secs: Option<u64>) -> String {
     match secs {
         None => "unknown".into(),
         Some(s) if s < 60 => "under a minute".into(),
         Some(s) => {
             let minutes = (s + 30) / 60;
-            if minutes < 120 { format!("~{minutes} min") } else { format!("~{} h", (s + 1800) / 3600) }
+            match (minutes / 60, minutes % 60) {
+                (0, m) => format!("~{m} min"),
+                (h, 0) => format!("~{h}h"),
+                (h, m) => format!("~{h}h {m}m"),
+            }
         }
     }
 }
 
-/// The tooltip of a waiting request's estimate.
-pub const ETA_WAIT_TITLE: &str = "An estimate, not a promise: the place in the visitor queue divided by the visitor requests the workers started in the last 10 minutes. It moves when other accounts queue or the fleet changes; unknown when too few requests started to measure a pace.";
+/// The moves of a numbered line, without the numbers.
+pub fn moves(line: &str) -> Vec<&str> {
+    let number = |w: &str| w.ends_with('.') && w.starts_with(|c: char| c.is_ascii_digit());
+    line.split_whitespace().filter(|w| !number(w) && *w != "\u{2026}").collect()
+}
+
+/// The last `n` moves of a numbered line: `1. Nf3 f6 2. e3 d5 3. Bb5+` with
+/// 2 gives `\u{2026} 2... d5 3. Bb5+`.  A line of `n` moves or fewer stays as
+/// it is.
+pub fn last_moves(line: &str, n: usize) -> String {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let number = |w: &str| w.ends_with('.') && w.starts_with(|c: char| c.is_ascii_digit());
+    let moves: Vec<usize> = (0..words.len()).filter(|&i| !number(words[i]) && words[i] != "\u{2026}").collect();
+    if moves.len() <= n {
+        return line.to_string();
+    }
+    let first = moves[moves.len() - n];
+    let tail = words[first..].join(" ");
+    match words[..first].iter().rposition(|w| number(w)) {
+        Some(i) if i + 1 == first => format!("\u{2026} {} {tail}", words[i]),
+        Some(i) => format!("\u{2026} {}... {tail}", words[i].trim_end_matches('.')),
+        None => format!("\u{2026} {tail}"),
+    }
+}
+
+/// A numbered line whose move numbers stay next to their moves when it wraps
+/// (Max, 27-Dec-2026).
+pub fn unbroken(line: &str) -> String {
+    let mut out = String::with_capacity(line.len() + 8);
+    for w in line.split(' ') {
+        if !out.is_empty() {
+            let number = out.rsplit([' ', '\u{a0}']).next().is_some_and(|w| w.ends_with('.') || w == "\u{2026}");
+            out.push(if number { '\u{a0}' } else { ' ' });
+        }
+        out.push_str(w);
+    }
+    out
+}
+
 /// The tooltip of a running search's estimate.
 pub const ETA_LEFT_TITLE: &str = "An estimate: the nodes still to search at the speed the worker last reported.";
 
@@ -83,8 +124,8 @@ pub fn proof_number(n: Option<u64>) -> String {
 }
 
 /// The entropy cell (display only, solver PLAN section 3): log10 of the
-/// estimated solver nodes to prove, from the entropy `bits` (log2 of the
-/// estimated leaves): `H * log10(2)`,
+/// estimated number of positions in the finished proof, from the entropy
+/// `bits` (log2 of that number): `H * log10(2)`,
 /// two decimals, computed at render time (40 bits -> `12.04`); `∞` where no
 /// proof is expected.  `H` is clamped to 1000 bits first.
 pub fn est_proof_log10(bits: f64) -> String {
@@ -171,6 +212,41 @@ pub fn closure_text(closure: Option<&str>, trust: Option<&str>) -> String {
     }
 }
 
+/// A result as the pages say it: `WHITE_WIN` is "White wins".
+pub fn result_words(status: &str) -> &str {
+    match status {
+        "WHITE_WIN" => "White wins",
+        "BLACK_WIN" => "Black wins",
+        "DRAW" => "Draw",
+        other => other,
+    }
+}
+
+/// A solved result in the place of an eval, from White's side as the evals
+/// are: "+M5" when White mates in 5, "−M5" when Black does (cz_eclipsia and
+/// Max, 29-Dec-2026); in words while no length is known.  `plies` to the end.
+#[cfg(feature = "ssr")]
+pub fn solved_text(status: crate::read::Status, plies: Option<u32>) -> String {
+    use crate::read::Status;
+    match (status, plies) {
+        (Status::WhiteWin, Some(p)) => format!("+{}", verdict_mate(p)),
+        (Status::BlackWin, Some(p)) => format!("\u{2212}{}", verdict_mate(p)),
+        _ => result_words(status.v1()).to_string(),
+    }
+}
+
+/// How a position was solved, in a few words (docs/method.html `#gates`).
+pub fn closure_words(closure: &str) -> &str {
+    match closure {
+        "MATE_PV" => "mate found",
+        "MINIMAX" => "from its moves",
+        "TB" => "tablebase",
+        "TERMINAL" => "game over",
+        "SOLVE" => "proof",
+        other => other,
+    }
+}
+
 /// v1 verdict line: `M{(mate_in + 1) // 2}`.
 pub fn verdict_mate(mate_in: u32) -> String {
     format!("M{}", mate_in.div_ceil(2))
@@ -237,7 +313,7 @@ pub fn query_value(s: &str) -> String {
 const WDL_MIDPOINT_CP: f64 = 400.0;
 const WDL_SCALE_CP: f64 = 150.0;
 
-fn win_per_mille(cp: f64) -> f64 {
+pub(crate) fn win_per_mille(cp: f64) -> f64 {
     let e = (WDL_MIDPOINT_CP - cp) / WDL_SCALE_CP;
     if e > 50.0 {
         0.0
@@ -279,6 +355,34 @@ impl Wdl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_time_estimate_in_hours_and_minutes() {
+        let words = [
+            (None, "unknown"),
+            (Some(59), "under a minute"),
+            (Some(60), "~1 min"),
+            (Some(59 * 60), "~59 min"),
+            (Some(3_600), "~1h"),
+            (Some(102 * 60), "~1h 42m"),
+            (Some(119 * 60 + 40), "~2h"),
+        ];
+        for (s, w) in words {
+            assert_eq!(eta(s), w, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn the_last_moves_of_a_line() {
+        let line = "1. Nf3 f6 2. e3 d5 3. Bb5+";
+        assert_eq!(last_moves(line, 5), line);
+        assert_eq!(last_moves(line, 3), "\u{2026} 2. e3 d5 3. Bb5+");
+        assert_eq!(last_moves(line, 2), "\u{2026} 2... d5 3. Bb5+");
+        assert_eq!(last_moves("the start position", 4), "the start position");
+        assert_eq!(last_moves("", 4), "");
+        assert_eq!(unbroken("\u{2026} 2... d5 3. Bb5+ c6"), "\u{2026}\u{a0}2...\u{a0}d5 3.\u{a0}Bb5+ c6");
+        assert_eq!(unbroken("the start position"), "the start position");
+    }
 
     #[test]
     fn human_matches_v1() {
@@ -329,6 +433,11 @@ mod tests {
         assert_eq!(undistanced_str(true, false).0, "-TB win");
         assert_eq!(undistanced_str(false, false).0, "-win");
         assert_eq!(verdict_mate(5), "M3");
+        use crate::read::Status;
+        assert_eq!((solved_text(Status::WhiteWin, Some(9)), solved_text(Status::BlackWin, Some(2))), ("+M5".into(), "\u{2212}M1".into()));
+        assert_eq!((solved_text(Status::BlackWin, None), solved_text(Status::Draw, Some(3))), ("Black wins".into(), "Draw".into()));
+        assert_eq!((result_words("BLACK_WIN"), closure_words("MATE_PV")), ("Black wins", "mate found"));
+        assert_eq!((result_words("?"), closure_words("ANDOR")), ("?", "ANDOR"));
         assert_eq!(cp_signed(1184), "+1184cp");
         assert_eq!(cp_signed(0), "+0cp");
         assert_eq!(cp_signed(-40), "-40cp");
@@ -356,7 +465,7 @@ mod est_proof_tests {
     fn est_proof_log10_of_the_node_count() {
         assert_eq!(est_proof_log10(f64::INFINITY), "\u{221e}");
         assert_eq!(est_proof_log10(40.0), "12.04");
-        assert_eq!(est_proof_log10(19.93), "6.00", "one million nodes");
+        assert_eq!(est_proof_log10(19.93), "6.00", "one million positions");
         assert_eq!(est_proof_log10(30.0), "9.03");
         assert_eq!(est_proof_log10(80.0), "24.08");
         assert_eq!(est_proof_log10(0.0), "0.00");

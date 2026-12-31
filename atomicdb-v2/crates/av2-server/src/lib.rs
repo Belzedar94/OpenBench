@@ -9,22 +9,25 @@
 //! (`av2-web`).  They plug in as producers of inputs and as readers.  The
 //! relational projection runs beside the writer (`projection.rs`).
 
+pub mod admin_file;
 pub mod alice;
 #[cfg(feature = "api")]
 pub mod api;
+pub mod bell;
 pub mod campaign_rotation;
+pub mod connections;
+pub mod descriptions;
 pub mod door;
 pub mod entropy_touch;
 pub mod explain;
-pub mod follow;
 pub mod http;
-pub mod ladder_backfill;
+pub mod new_net;
 pub mod landing;
 pub mod line_trial;
+pub mod listen;
 pub mod maintenance;
 pub mod measure;
 pub mod metrics;
-pub mod mirror;
 pub mod moderation;
 pub mod people;
 pub mod perf;
@@ -32,12 +35,9 @@ pub mod pipeline;
 pub mod projection;
 pub mod proof_rebuild;
 pub mod queue_clear;
-pub mod queue_import;
-pub mod reconcile;
 pub mod recovery;
 pub mod reland;
 pub mod restart;
-pub mod seeds;
 pub mod selector;
 pub mod site_door;
 pub mod stub;
@@ -95,10 +95,23 @@ pub struct Service<I, O> {
     backup: av2_store::store::BackupHandle,
     backup_root: Option<PathBuf>,
     backup_lock: Mutex<()>,
+    /// The held backup whose graph files are being read (`hold=1`).
+    held: Mutex<Option<HeldBackup>>,
     store_dir: PathBuf,
     /// More `POST /admin/<path>` handlers (loopback only), by path.
     admin_hooks: Mutex<Vec<(&'static str, AdminHook)>>,
 }
+
+/// A backup between `POST /admin/backup?hold=1` and `/admin/backup/finish`.
+struct HeldBackup {
+    name: String,
+    checkpoint_seq: u64,
+    graph_bytes: u64,
+    since: Instant,
+}
+
+/// How long a held backup may keep the log before it is given up.
+const HOLD_MAX: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
 
 /// A `POST /admin/...` handler: the query string to a JSON answer.
 pub type AdminHook = Box<dyn Fn(&str) -> Result<serde_json::Value, (u16, String)> + Send + Sync>;
@@ -149,6 +162,7 @@ impl<I: Send + 'static, O: Send + Clone + 'static> Service<I, O> {
             backup,
             backup_root: cfg.backup_root.clone(),
             backup_lock: Mutex::new(()),
+            held: Mutex::new(None),
             store_dir,
             admin_hooks: Mutex::new(Vec::new()),
         });
@@ -386,7 +400,15 @@ impl<I: Send + 'static, O: Send + Clone + 'static> Service<I, O> {
                 Ok(v) => (200, JSON, format!("{v}\n")),
                 Err((code, e)) => (code, JSON, format!("{}\n", serde_json::json!({ "error": e }))),
             },
-            (_, "/metrics" | "/healthz" | "/status" | "/explain" | "/admin/backup") => (405, "text/plain", "wrong method\n".into()),
+            ("POST", "/admin/backup/finish" | "/admin/backup/release") => {
+                match self.admin_backup_end(req.query, req.path.ends_with("finish")) {
+                    Ok(v) => (200, JSON, format!("{v}\n")),
+                    Err((code, e)) => (code, JSON, format!("{}\n", serde_json::json!({ "error": e }))),
+                }
+            }
+            (_, "/metrics" | "/healthz" | "/status" | "/explain" | "/admin/backup" | "/admin/backup/finish" | "/admin/backup/release") => {
+                (405, "text/plain", "wrong method\n".into())
+            }
             ("POST", p) if p.starts_with("/admin/") => {
                 let hooks = self.admin_hooks.lock().unwrap();
                 match hooks.iter().find(|(path, _)| *path == p) {
@@ -458,6 +480,25 @@ impl<I: Send + 'static, O: Send + Clone + 'static> Service<I, O> {
             return Err((409, format!("{} exists", dest.display())));
         }
         let _guard = self.backup_lock.try_lock().map_err(|_| (409, "a backup is already running".to_string()))?;
+        let mut held = self.held.lock().unwrap();
+        if let Some(h) = held.as_ref() {
+            if h.since.elapsed() < HOLD_MAX {
+                return Err((409, format!("the backup {} is still being read (finish or release it)", h.name)));
+            }
+            self.backup.release_held();
+            *held = None;
+        }
+        if query.split('&').any(|kv| kv == "hold=1") {
+            let r = self.backup.begin_held(&dest).map_err(|e| (500, e.to_string()))?;
+            *held = Some(HeldBackup { name, checkpoint_seq: r.checkpoint_seq, graph_bytes: r.graph_bytes, since: Instant::now() });
+            return Ok(serde_json::json!({
+                "dest": dest.display().to_string(),
+                "checkpoint_seq": r.checkpoint_seq,
+                "graph": self.store_dir.join("graph").display().to_string(),
+                "except": av2_store::store::HELD_FILES,
+                "graph_bytes": r.graph_bytes,
+            }));
+        }
         let r = self.backup.backup(&dest).map_err(|e| (500, e.to_string()))?;
         Ok(serde_json::json!({
             "dest": dest.display().to_string(),
@@ -467,6 +508,39 @@ impl<I: Send + 'static, O: Send + Clone + 'static> Service<I, O> {
             "segments": r.segments,
             "seconds": r.micros as f64 / 1e6,
         }))
+    }
+
+    /// `POST /admin/backup/finish?name=NAME`: every graph file of the held
+    /// backup is read; copy the log into its directory and let go of it.
+    /// `/admin/backup/release` only lets go.
+    fn admin_backup_end(&self, query: &str, finish: bool) -> Result<serde_json::Value, (u16, String)> {
+        let name = query.split('&').filter_map(|kv| kv.split_once('=')).find(|(k, _)| *k == "name").map_or("", |(_, v)| v);
+        let _guard = self.backup_lock.try_lock().map_err(|_| (409, "a backup is already running".to_string()))?;
+        let h = self.held.lock().unwrap().take_if(|h| h.name == name).ok_or((409, format!("no backup {name:?} is being read")))?;
+        if !finish {
+            self.backup.release_held();
+            return Ok(serde_json::json!({ "released": h.name }));
+        }
+        let root = self.backup_root.as_ref().ok_or((403, "this service has no backup root (--backup-root)".to_string()))?;
+        let dest = root.join(&h.name);
+        let r = self.backup.finish_held(&dest, h.checkpoint_seq).map_err(|e| (500, e.to_string()))?;
+        Ok(serde_json::json!({
+            "dest": dest.display().to_string(),
+            "checkpoint_seq": h.checkpoint_seq,
+            "graph_bytes": h.graph_bytes,
+            "log_bytes": r.log_bytes,
+            "segments": r.segments,
+            "seconds": h.since.elapsed().as_secs_f64(),
+        }))
+    }
+
+    /// Give up a held backup that nobody ended (its script was killed).
+    fn expire_held(&self) {
+        let mut held = self.held.lock().unwrap();
+        if held.as_ref().is_some_and(|h| h.since.elapsed() >= HOLD_MAX) {
+            *held = None;
+            self.backup.release_held();
+        }
     }
 }
 
@@ -488,6 +562,7 @@ fn perf_samples<I: Send + 'static, O: Send + Clone + 'static>(weak: std::sync::W
             }
         }
         let Some(s) = weak.upgrade() else { return };
+        s.expire_held();
         let Some(p) = s.metrics.perf.get() else { return };
         let g = s.gauges.lock().unwrap().clone();
         let graph: u64 = g.live_bytes.iter().map(|(_, b)| *b).sum();

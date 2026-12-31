@@ -1,7 +1,6 @@
 {
  "settings": {
   "user": "belzedar",
-  "notify_ready": true,
   "lifo": false,
   "serve_order": "own",
   "serve_for": "Torom, anonymous",

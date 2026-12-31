@@ -22,14 +22,18 @@ pub struct ServerTables {
     /// (`AV2_SERVER_DTZ=0`).  Finding 2 of the 20-Dec second opinion,
     /// approved by jean on 21 Dec.
     pub server_dtz_men: Option<usize>,
-    /// TB-3.1 at the tables' entry: a line refused for no clock margin at
-    /// its end is checked again where it first enters the tables, a capture
-    /// away from the position before (only captures lower the men), and
-    /// stands when the tables agree there (`AV2_TB_LINE_ENTRY=1`; off by
-    /// default until jean decides, 21-Dec-2026).  Off, the event still says
-    /// what the check would have found.
-    pub tb_line_entry: bool,
+    /// The mate lengths of the endings of up to 5 men (`av2_tb::varibases`;
+    /// jean, 27-Dec-2026; `AV2_LENGTHS_DIR`), written with a TB closure.
+    /// `None`: it has no length.
+    pub lengths: Option<std::sync::Arc<av2_tb::varibases::Lengths>>,
+    /// Our own tables of endings with 7 to 10 men (`av2_tb::sure`; Max's idea,
+    /// 29-Dec-2026; `AV2_OWN_TABLES_DIR`): which positions White wins for
+    /// sure.  `None`: only Syzygy closes a position.
+    pub own: Option<std::sync::Arc<av2_tb::sure::SureSet>>,
 }
+
+/// The most men of our own tables.
+pub const OWN_MEN: usize = 10;
 
 /// How far the server's DTZ tables reach on production
 /// (`atomic-syzygy-345`: WDL and DTZ up to five men; the six-man set is WDL
@@ -64,7 +68,7 @@ impl<F: Fn(&str, usize) -> Option<i32> + Send + Sync> WdlProbe for F {
 
 impl ServerTables {
     pub fn new(tables: impl WdlProbe + 'static, server_max_men: usize) -> ServerTables {
-        ServerTables { tables: Box::new(tables), server_max_men, server_dtz_men: Some(SERVER_DTZ_MEN), tb_line_entry: false }
+        ServerTables { tables: Box::new(tables), server_max_men, server_dtz_men: Some(SERVER_DTZ_MEN), lengths: None, own: None }
     }
 
     /// v1's rule: the clock margin comes from the worker's DTZ as sent.
@@ -73,10 +77,38 @@ impl ServerTables {
         self
     }
 
-    /// [`ServerTables::tb_line_entry`].
-    pub fn with_tb_line_entry(mut self, on: bool) -> ServerTables {
-        self.tb_line_entry = on;
+    /// [`ServerTables::lengths`].
+    pub fn with_lengths(mut self, lengths: Option<std::sync::Arc<av2_tb::varibases::Lengths>>) -> ServerTables {
+        self.lengths = lengths;
         self
+    }
+
+    /// [`ServerTables::own`].
+    pub fn with_own(mut self, own: Option<std::sync::Arc<av2_tb::sure::SureSet>>) -> ServerTables {
+        self.own = own;
+        self
+    }
+
+    /// White's win of our own tables, as a WDL: beyond Syzygy's men, without
+    /// castling or en passant, the clock at zero as there.
+    fn own_wdl(&self, fen: &str) -> Option<i32> {
+        let own = self.own.as_ref()?;
+        if chess::piece_count(fen) <= self.server_max_men || !chess::tb_applicable(fen, OWN_MEN) || !own.white_wins(fen) {
+            return None;
+        }
+        Some(if fen.split_whitespace().nth(1) == Some("w") { 2 } else { -2 })
+    }
+
+    /// The server's tables can answer for this position.
+    pub fn covers(&self, fen: &str) -> bool {
+        chess::tb_applicable(fen, self.server_max_men) || self.own_wdl(fen).is_some()
+    }
+
+    /// The plies to mate of a position the tables decide (`wdl` ±2), if the
+    /// lengths hold it and agree on who wins.
+    pub fn mate(&self, fen: &str, wdl: i64) -> Option<u16> {
+        let n = self.lengths.as_ref()?.mate(fen)?;
+        (wdl == if n % 2 == 1 { 2 } else { -2 }).then_some(n)
     }
 
     /// The DTZ the server stands behind for a decided `wdl` (±2): its own
@@ -101,6 +133,10 @@ pub struct PreparedTb {
     /// `dtz` comes from the server's own tables (it is `None`, no margin,
     /// when they could not give one); false: the worker's DTZ as sent.
     pub dtz_verified: bool,
+    /// The plies to mate ([`ServerTables::mate`]).
+    pub mate: Option<u16>,
+    /// Our own tables say so ([`ServerTables::own`]), not Syzygy.
+    pub own: bool,
 }
 
 /// Who delivered a worker WDL (`user` in v1): its name and whether it may be
@@ -135,10 +171,10 @@ fn tb_rejected(key: &Key, reason: &str, extra: Value, events: &mut Vec<Event>) {
 impl ServerTables {
     /// `server_tables_wdl` (TB-2.3): the WDL of the server's own tables, or
     /// `None` beyond `server_max_men`, with castling or en passant, or when
-    /// the probe fails.
+    /// the probe fails.  With 7 to 10 men: a win of our own tables.
     pub fn server_tables_wdl(&self, fen: &str) -> Option<i32> {
         if !chess::tb_applicable(fen, self.server_max_men) {
-            return None;
+            return self.own_wdl(fen);
         }
         self.tables.probe_wdl(fen, self.server_max_men)
     }
@@ -157,7 +193,11 @@ impl ServerTables {
         dtz: Option<&Value>,
         events: &mut Vec<Event>,
     ) -> Option<PreparedTb> {
-        if !open || !chess::tb_applicable(fen, 6) {
+        if !open {
+            return None;
+        }
+        let own = self.own_wdl(fen);
+        if own.is_none() && !chess::tb_applicable(fen, 6) {
             return None;
         }
         let key = Key::of_canonical_fen(fen);
@@ -167,8 +207,8 @@ impl ServerTables {
             return None;
         }
         let men = chess::piece_count(fen);
-        if men <= self.server_max_men {
-            let server = self.tables.probe_wdl(fen, self.server_max_men);
+        if men <= self.server_max_men || own.is_some() {
+            let server = own.or_else(|| self.tables.probe_wdl(fen, self.server_max_men));
             match server {
                 None => {
                     tb_rejected(&key, "server-probe-unavailable", json!({"worker_wdl": wdl, "server_wdl": null}), events);
@@ -192,7 +232,7 @@ impl ServerTables {
             Some(men) => (self.server_dtz(fen, wdl, men), true),
             None => (worker_dtz, false),
         };
-        Some(PreparedTb { key, fen: fen.to_string(), wdl: wdl as i32, dtz, dtz_verified })
+        Some(PreparedTb { key, fen: fen.to_string(), wdl: wdl as i32, dtz, dtz_verified, mate: self.mate(fen, wdl), own: own.is_some() })
     }
 
     /// `prepare_server_tb_closure` (TB-2.3).
@@ -252,49 +292,14 @@ impl ServerTables {
         match av2_rules::exact::line_clock_slack(&zeroing, Some(0)) {
             Some(slack) => Some((winner_white, pv[1..].to_vec(), slack)),
             None => {
-                let entry = self.tb_line_entry_check(&fens, &zeroing, claimed);
-                if self.tb_line_entry
-                    && let Some(TbEntry { ply, slack: Some(slack), .. }) = entry
-                {
-                    return Some((winner_white, pv[1..ply].to_vec(), slack));
-                }
                 let mut p = Map::new();
                 p.insert("reason".into(), json!("fifty-move-margin"));
                 p.insert("key".into(), json!(parent_key));
                 p.insert("move".into(), json!(mv));
                 p.insert("plies".into(), json!(pv.len()));
-                if let Some(e) = entry {
-                    p.insert("entry_ply".into(), json!(e.ply));
-                    p.insert("entry_wdl".into(), json!(e.wdl));
-                    p.insert("entry_would_stand".into(), json!(e.slack.is_some()));
-                }
                 events.push(Event { kind: "TB_LINE_REJECTED", payload: p });
                 None
             }
         }
     }
-
-    /// The line's first position within the tables (`fens[ply]`, past the
-    /// child: `ply >= 2`, so the walk has a move), what they say there and,
-    /// when it is `claimed`, the line's clock margin up to it.  `None`: the
-    /// line enters the tables at the child, or the probe failed.
-    fn tb_line_entry_check(&self, fens: &[String], zeroing: &[bool], claimed: Status) -> Option<TbEntry> {
-        let ply = (1..fens.len()).find(|&i| chess::tb_applicable(&fens[i], self.server_max_men))?;
-        if ply < 2 {
-            return None;
-        }
-        let wdl = self.server_tables_wdl(&fens[ply])?;
-        let actual = chess::wdl_to_status(wdl, fens[ply].split_whitespace().nth(1) == Some("w"));
-        // `zeroing[i - 1]` is ply `i`'s; the walk covers plies 1..ply.
-        let slack = if actual == claimed { av2_rules::exact::line_clock_slack(&zeroing[..ply - 1], Some(0)) } else { None };
-        Some(TbEntry { ply, wdl, slack })
-    }
-}
-
-/// [`ServerTables::tb_line_entry_check`]'s answer.
-#[derive(Clone, Copy, Debug)]
-struct TbEntry {
-    ply: usize,
-    wdl: i32,
-    slack: Option<u8>,
 }

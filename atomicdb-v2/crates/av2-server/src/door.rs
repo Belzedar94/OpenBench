@@ -53,9 +53,25 @@ pub enum DoorInput {
     SiteSeed(Box<crate::site_door::SiteSeed>),
     /// `POST /atomicdb/api/proof`: a provari proof, checked off the writer.
     Proof(Box<DoorProof>),
+    /// A line sweep starts: who asks and from where (its requests go straight
+    /// to the queue, with no address).
+    Asker { account: String, ip: String, now: av2_queue::Ms },
 }
 
 impl DoorInput {
+    /// Who asks for searches, from which address and when.
+    fn asker(&self) -> Option<(&str, &str, av2_queue::Ms)> {
+        match self {
+            DoorInput::Request(r) => Some((&r.req.account, &r.req.ip, r.req.now)),
+            DoorInput::Children(c) => Some((&c.account, &c.ip, c.now)),
+            DoorInput::SiteRequest(s) => Some((&s.req.account, &s.req.ip, s.req.now)),
+            DoorInput::SiteUnexplored(s) => Some((&s.account, &s.ip, s.now)),
+            DoorInput::SiteMoves(s) => Some((&s.account, &s.ip, s.now)),
+            DoorInput::Asker { account, ip, now } => Some((account, ip, *now)),
+            _ => None,
+        }
+    }
+
     pub fn now(&self) -> av2_queue::Ms {
         match self {
             DoorInput::Request(r) => r.req.now,
@@ -69,6 +85,7 @@ impl DoorInput {
             DoorInput::SiteProvenLine(s) => s.now,
             DoorInput::SiteSeed(s) => s.now,
             DoorInput::Proof(p) => p.now,
+            DoorInput::Asker { now, .. } => *now,
         }
     }
 }
@@ -114,6 +131,8 @@ pub struct DoorRequestOut {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum DoorOutput {
+    /// `DoorInput::Asker`.
+    Noted,
     Request(DoorRequestOut),
     /// The queue's answer, and the tree half's summary for a COMPLETED one.
     Solve(av2_queue::SolveSubmitOut, Option<av2_closure::solve::SolveSummary>),
@@ -135,6 +154,8 @@ pub enum DoorOutput {
 pub struct DoorProof {
     pub now: av2_queue::Ms,
     pub account: String,
+    /// Made by a worker of the account after a search.
+    pub worker: bool,
     pub ip: String,
     /// The position the proof is for, and its legal moves (to seed it).
     pub new: NewPosition,
@@ -215,6 +236,9 @@ impl PipelineRules {
         facts: &mut Vec<Fact>,
         calls: &mut Vec<Vec<PosId>>,
     ) -> Result<DoorOutput, RulesError> {
+        if let Some((account, ip, now)) = d.asker() {
+            self.note_asker(account, ip, now);
+        }
         match d {
             DoorInput::Request(r) => self.api_request(g, r, facts, calls).map(DoorOutput::Request),
             DoorInput::Solve(s) => self.api_solve(g, s, facts, calls),
@@ -227,6 +251,14 @@ impl PipelineRules {
             DoorInput::SiteProvenLine(s) => Ok(DoorOutput::SiteProvenLine(self.site_proven_line(g, s, facts, calls))),
             DoorInput::SiteSeed(s) => self.site_seed(g, s, facts, calls).map(DoorOutput::SiteSeed),
             DoorInput::Proof(p) => self.api_proof(g, p, facts, calls).map(DoorOutput::Proof),
+            DoorInput::Asker { .. } => Ok(DoorOutput::Noted),
+        }
+    }
+
+    /// `account` asked for searches from `ip` (`connections.rs`).
+    pub(crate) fn note_asker(&mut self, account: &str, ip: &str, now: av2_queue::Ms) {
+        if let Some(shared) = self.connections.as_mut().and_then(|c| c.note(account, ip, now)) {
+            self.queue.set_connections(shared);
         }
     }
 
@@ -249,12 +281,13 @@ impl PipelineRules {
             Verdict::Accepted(r) => r,
             Verdict::Rejected(reason) => {
                 let reason: String = reason.chars().take(500).collect();
-                facts.push(opaque(
-                    "PROVARI_REJECTED",
-                    serde_json::json!({"key": key, "account": p.account, "reason": reason, "stage": "check",
-                                       "provari_version": PROVARI_VERSION, "provari_commit": PROVARI_COMMIT,
-                                       "provari_sha256": p.sha256, "bytes": p.blob.len()}),
-                ));
+                let mut event = serde_json::json!({"key": key, "account": p.account, "reason": reason, "stage": "check",
+                                                   "provari_version": PROVARI_VERSION, "provari_commit": PROVARI_COMMIT,
+                                                   "provari_sha256": p.sha256, "bytes": p.blob.len()});
+                if let Some(source) = av2_closure::provari::source_of(&p.account, p.worker) {
+                    event["source"] = source.into();
+                }
+                facts.push(opaque("PROVARI_REJECTED", event));
                 let summary = av2_closure::provari::ProvariSummary { rejected: Some(reason), ..Default::default() };
                 return Ok(DoorProofOut { pos: None, seeded: false, summary });
             }
@@ -276,7 +309,7 @@ impl PipelineRules {
             }
         };
         let blob = g.put_blob(&p.blob)?;
-        let proof = av2_closure::provari::ProvariProof { pos, report, blob, account: &p.account };
+        let proof = av2_closure::provari::ProvariProof { pos, report, blob, account: &p.account, worker: p.worker };
         let attribution = Attribution { source: ClosureSource::Solve, provenance: None };
         let mut rec = Recorder::default();
         let mut out = av2_closure::Out::default();

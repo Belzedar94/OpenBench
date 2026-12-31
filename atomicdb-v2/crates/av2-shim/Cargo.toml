@@ -1,6 +1,6 @@
 [package]
 name = "av2-shim"
-description = "AtomicDB v2: v1 rows <-> the v2 in-memory graph, and the registry of ported entry points (shared by av2-py and av2-golden)"
+description = "AtomicDB v2: v1 rows <-> the v2 in-memory graph, for tests and fixtures"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,15 +9,8 @@ publish.workspace = true
 
 [dependencies]
 av2-model.workspace = true
-av2-facts.workspace = true
 av2-store.workspace = true
-av2-rules.workspace = true
-av2-landing = { path = "../av2-landing" }
-av2-closure = { path = "../av2-closure" }
-av2-prepare = { path = "../av2-prepare" }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 hex.workspace = true
-av2-proof = { path = "../av2-proof" }
-av2-queue = { path = "../av2-queue" }

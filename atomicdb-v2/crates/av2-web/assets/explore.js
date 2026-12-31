@@ -41,7 +41,17 @@ window.atomicdbExploreInit = function () {
   show(panels.findIndex(function (panel) { return panel.open; }));
 }());
 
-// ---- explore.html 312-331: stale-page reload helper; the cascade line under the FEN box
+// ---- v2: the length of a description while it is written
+(function () {
+  const box = document.querySelector('.pos-tools textarea[name="text"]');
+  const count = box && box.form.querySelector('[data-count]');
+  if (!count) { return; }
+  const paint = function () { count.textContent = box.value.length + ' / ' + box.maxLength; };
+  box.addEventListener('input', paint);
+  paint();
+}());
+
+// ---- explore.html 312-331: stale-page reload helper
     // A click refused because the page is out of date (the position was
     // searched, solved or changed since it loaded) reloads the page by
     // itself (cz_eclipsia, 16-Nov-2026).  At most once a minute per page, so
@@ -57,11 +67,6 @@ window.atomicdbExploreInit = function () {
       setTimeout(function () { location.reload(); }, 900);
       return true;
     };
-    document.addEventListener('DOMContentLoaded', function () {
-      const row = document.querySelector('.fenbox-here');
-      const line = document.getElementById('cascade');
-      if (row && line) { row.after(line); }
-    });
 
 // ---- explore.html 860-998: play a line
     (function () {
@@ -253,46 +258,153 @@ window.atomicdbExploreInit = function () {
       });
     }());
 
-// ---- explore.html 1287-1313: fold the moves with no analysis
+// ---- The end of the table (vote of 30-Dec-2026): the moves no engine has
+// searched, and on an open position the solved ones that lose, each group
+// under one line that opens it.  `data-tail` keeps them there when the table
+// is sorted (shell.rs).
     (function () {
-      const rows = Array.from(document.querySelectorAll('span[data-fold]'), function (s) { return s.closest('tr'); });
-      if (rows.length < 6) return;
-      const KEY = 'atomicdb.showUnexplored';
-      let open = false;
-      try { open = localStorage.getItem(KEY) === '1'; } catch (e) {}
-      const row = document.createElement('tr');
-      const cell = document.createElement('td');
-      const btn = document.createElement('button');
-      cell.colSpan = 6;
-      btn.type = 'button';
-      btn.className = 'reqbtn';
-      cell.appendChild(btn);
-      row.appendChild(cell);
-      rows[0].parentNode.insertBefore(row, rows[0]);
-      function show(v) {
-        open = v;
-        rows.forEach(function (r) { r.style.display = v ? '' : 'none'; });
-        btn.textContent = (v ? 'Hide the ' : 'Show the ') + rows.length + ' moves with no analysis yet';
+      const table = document.querySelector('.movecols table');
+      const body = table && table.tBodies[0];
+      if (!body) { return; }
+      function fold(rows, least, tail, key, words) {
+        if (rows.length < least) { return; }
+        let open = false;
+        try { open = localStorage.getItem(key) === '1'; } catch (e) {}
+        const head = document.createElement('tr');
+        const cell = document.createElement('td');
+        const button = document.createElement('button');
+        head.className = 'fold-row';
+        head.dataset.ord = '-1';
+        head.dataset.tail = tail;
+        cell.colSpan = 6;
+        button.type = 'button';
+        words(button);
+        cell.append(button);
+        head.append(cell);
+        rows.forEach(function (row) { row.dataset.tail = tail; });
+        body.append(head, ...rows);
+        function show(on) {
+          open = on;
+          rows.forEach(function (row) { row.style.display = on ? '' : 'none'; });
+          button.setAttribute('aria-expanded', on ? 'true' : 'false');
+        }
+        button.addEventListener('click', function () {
+          show(!open);
+          try { localStorage.setItem(key, open ? '1' : '0'); } catch (e) {}
+        });
+        show(open);
+      }
+      const all = Array.from(body.rows);
+      fold(all.filter(row => row.querySelector('span[data-fold]')), 6, '1', 'atomicdb.showUnexplored', function (button) {
+        button.textContent = 'Not searched yet (' + all.filter(row => row.querySelector('span[data-fold]')).length + ')';
         // What the last search says of them, in the page's own units.
         const limit = document.querySelector('.eval-limit > .ev');
-        if (limit) { btn.append(' (', limit.cloneNode(true), ')'); }
-        btn.setAttribute('aria-expanded', v ? 'true' : 'false');
-      }
-      btn.addEventListener('click', function () {
-        show(!open);
-        try { localStorage.setItem(KEY, open ? '1' : '0'); } catch (e) {}
+        if (limit) { button.append(' ', limit.cloneNode(true)); }
       });
-      show(open);
+      if (!table.dataset.open) { return; }
+      const lost = all.filter(row => row.dataset.lost);
+      fold(lost, 2, '2', 'atomicdb.showSolved', function (button) {
+        const wins = document.createElement('span');
+        wins.className = 'dim';
+        wins.textContent = lost.length && lost[0].dataset.lost + ' wins';
+        button.append(lost.length + ' solved ', wins);
+      });
     })();
+
+// ---- The line of moves under the board shows its end; what does not fit
+// goes out on the left.
+    (function () {
+      const line = document.querySelector('.line-strip .linebox');
+      if (!line) { return; }
+      line.scrollLeft = line.scrollWidth;
+      const paint = () => line.classList.toggle('more-left', line.scrollLeft > 2);
+      line.addEventListener('scroll', paint, {passive: true});
+      paint();
+    }());
+
+// ---- The FEN box opens under its button and stays as it was left.
+    (function () {
+      const button = document.getElementById('fen-open');
+      if (!button) { return; }
+      const root = document.documentElement;
+      const paint = () => button.setAttribute('aria-expanded', root.dataset.fenbox ? 'true' : 'false');
+      button.addEventListener('click', function () {
+        if (root.dataset.fenbox) { delete root.dataset.fenbox; } else { root.dataset.fenbox = '1'; }
+        try {
+          if (root.dataset.fenbox) { localStorage.setItem('atomicdb-fenbox', '1'); } else { localStorage.removeItem('atomicdb-fenbox'); }
+        } catch (e) {}
+        paint();
+        if (window.atomicdbFitColumn) { window.atomicdbFitColumn(); }
+      });
+      paint();
+    }());
     if (window.atomicdbKeysHint) { window.atomicdbKeysHint(); }
+    if (window.atomicdbFitColumn) { window.atomicdbFitColumn(); }
 };
 
+
+// ---- The column of the board stays on screen while the moves scroll, all of
+// it when it fits (seaside_cliff, 28-Dec-2026); atomicdb.css does the rest.
+    (function () {
+      let col = null;
+      const grown = window.ResizeObserver && new ResizeObserver(function () {
+        if (col.classList.contains('whole')) { col.style.setProperty('--col-h', col.offsetHeight + 'px'); }
+      });
+      window.atomicdbFitColumn = function () {
+        const now = document.querySelector('.cols > .board-col');
+        if (!now || !grown) { return; }
+        if (now !== col) {
+          grown.disconnect();
+          col = now;
+          grown.observe(col);
+        }
+        col.classList.add('whole');
+        if (col.offsetHeight + 20 > window.innerHeight) { col.classList.remove('whole'); }
+      };
+      window.addEventListener('resize', () => window.atomicdbFitColumn());
+    }());
+
+// ---- A click on a line of the table plays its move (vote of 30-Dec-2026);
+// the first cell ticks it.  The menu beside the title closes on a click
+// elsewhere and on Escape.
+    document.addEventListener('click', function (event) {
+      const at = event.target;
+      if (!at.closest) { return; }
+      document.querySelectorAll('.pos-more[open]').forEach(menu => { if (!menu.contains(at)) { menu.open = false; } });
+      if (event.defaultPrevented || event.button !== 0 || at.closest('a, button, input, label, summary')) { return; }
+      const cell = at.closest('.pos-page .movecols td');
+      const move = cell && cell.cellIndex > 0 && cell.parentNode.querySelector('a > strong[data-uci]');
+      if (move && !String(window.getSelection())) { move.parentNode.click(); }
+    });
+    document.addEventListener('keydown', function (event) {
+      const menu = event.key === 'Escape' && document.querySelector('.pos-more[open]');
+      if (menu) { menu.open = false; menu.querySelector('summary').focus(); }
+    });
 
 // ---- J and L: one move back, and the top move (seaside_cliff,
 // 26-Dec-2026).  J counts moves, not the pages visited: however the reader
 // got here, it is one ply less of the line above the board.  Quick presses
 // add up: JJ goes straight two moves back, LL plays two top moves.
     (function () {
+      // A move under the mouse draws a second arrow, beside the one of the
+      // best move (Max, 28-Dec-2026; chessground_glue.js draws it).  L still
+      // plays the best move.
+      let spot = '';
+      function hover(uci) {
+        if ((window.__av2HoverMove || '') === uci) { return; }
+        window.__av2HoverMove = uci;
+        window.dispatchEvent(new CustomEvent('atomicdb-arrow-move'));
+      }
+      document.addEventListener('pointermove', function (e) {
+        // A page that changes under a still mouse also sends this event.
+        const now = e.screenX + ',' + e.screenY;
+        if (e.pointerType !== 'mouse' || now === spot) { return; }
+        spot = now;
+        const row = e.target.closest && e.target.closest('.movecols tr');
+        const cell = row && row.querySelector('strong[data-uci]');
+        hover(cell ? cell.dataset.uci : '');
+      }, {passive: true});
+      window.addEventListener('atomicdb-leave', () => hover(''));
       // The arrow's move, as board.rs draws it: the table's choice when
       // shell.rs set one, else the server's best move.
       window.atomicdbTopMove = function () {
@@ -304,6 +416,14 @@ window.atomicdbExploreInit = function () {
         }
         return '';
       };
+      // The sign after the line under the board plays the same move as L.
+      const forward = function () {
+        const link = document.querySelector('.line-strip > a.line-go:last-child');
+        const href = window.atomicdbTopMove();
+        if (link && href) { link.href = href; }
+      };
+      window.addEventListener('atomicdb-arrow-move', forward);
+      forward();
       // The position `n` moves back on the line above the board.
       function back(n) {
         const start = document.querySelector('[data-line-start]');
@@ -385,6 +505,20 @@ window.atomicdbExploreInit = function () {
         {id: 'back2', name: 'Two moves back', key: 'shift+j', run: step('j', 2)},
         {id: 'best', name: 'Play the selected move (at first, the best)', key: 'l', run: step('l', 1)},
         {id: 'best2', name: 'Play two best moves', key: 'shift+l', run: step('l', 2)},
+        // Not B by default: B plays the best move for those used to it.
+        // Of the move picked with K and I, else of the position; the eval of a
+        // move without a chip is its own (seaside_cliff, 28-Dec-2026).
+        {id: 'source', name: 'Go to the position the eval of the selected move comes from (backed)', key: 'g',
+         run: function () {
+           const row = document.querySelector('tr.keypick');
+           const link = row
+             ? row.querySelector('a.backed-mark') || (row.querySelector('a > strong[data-uci]') || {}).parentNode
+             : document.querySelector('.pos-eval a.backed-mark');
+           if (!link) { return false; }
+           stopLine();
+           link.click();
+           return true;
+         }},
         {id: 'down', name: 'Select the next move of the table', key: 'k', run: select(1)},
         {id: 'up', name: 'Select the move above it', key: 'i', run: select(-1)},
         {id: 'before', name: 'Page you visited before', key: 'arrowleft',
@@ -395,6 +529,8 @@ window.atomicdbExploreInit = function () {
          run: function () { window.dispatchEvent(new CustomEvent('atomicdb-flip')); return true; }},
         {id: 'request', name: 'Request analysis', key: 'q', run: press('reqbtn')},
         {id: 'unanalysed', name: 'Request the unanalysed moves', key: 'u', run: press('allbtn')},
+        {id: 'verify', name: 'Verify PV', key: 'v', run: press('pvbtn')},
+        {id: 'sweep', name: 'Open the line sweep', key: 's', run: press('sweepbtn')},
       ];
       const byId = id => ACTIONS.find(a => a.id === id);
       // A number before a key repeats it, as in vim: 6L, 2K (seaside_cliff,
@@ -437,7 +573,10 @@ window.atomicdbExploreInit = function () {
             || event.altKey) { return; }
         const target = event.target;
         if (target && (target.isContentEditable
-            || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) { return; }
+            || /^(TEXTAREA|SELECT)$/.test(target.tagName)
+            // A ticked move keeps the focus: the keys still walk the moves
+            // (seaside_cliff, 28-Dec-2026), and Space ticks it.
+            || (target.tagName === 'INPUT' && (target.type !== 'checkbox' || event.key === ' ')))) { return; }
         if (document.querySelector('dialog[open]')) { return; }
         if (event.key === 'Escape') {
           if (stopLine()) { event.preventDefault(); }

@@ -12,11 +12,27 @@ let serial = 0;
 function brush(colour) {
   serial += 1;
   const name = `arrow${serial}`;
-  return [name, { [name]: { key: name, color: colour, opacity: 1, lineWidth: 10 } }];
+  return [name, {
+    [name]: { key: name, color: colour, opacity: 1, lineWidth: 10 },
+    [`${name}h`]: { key: `${name}h`, color: hoverColour(colour), opacity: 1, lineWidth: 10 },
+  }];
 }
 
+// The arrow of the move under the mouse: blue, or orange beside an arrow the
+// reader made blue (Max, 28-Dec-2026).
+function hoverColour(colour) {
+  const rgb = parseInt(colour.slice(1), 16);
+  return (rgb & 255) > ((rgb >> 8) & 255) ? '#e07a10' : '#1f6fd0';
+}
+
+// The best move's arrow, and the one of the move under the mouse
+// (`window.__av2HoverMove`, explore.js) when it is another move.
 function shapes(bestMove, name) {
-  return bestMove.length >= 4 ? [{ orig: bestMove.slice(0, 2), dest: bestMove.slice(2, 4), brush: name }] : [];
+  const arrow = (uci, brush) => ({ orig: uci.slice(0, 2), dest: uci.slice(2, 4), brush });
+  const under = window.__av2HoverMove || '';
+  const out = bestMove.length >= 4 ? [arrow(bestMove, name)] : [];
+  if (under.length >= 4 && under !== bestMove) { out.push(arrow(under, `${name}h`)); }
+  return out;
 }
 
 export function mountBoard(el, fen, orientation, turn, destsJson, colour, bestMove, onMove) {

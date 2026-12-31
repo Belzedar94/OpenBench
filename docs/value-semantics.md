@@ -1,5 +1,8 @@
 # Value semantics — the tight system
 
+> Written for the first site, whose code is in the history (commit 9293d343 is
+> the last one with it). Each rule as it runs today: `atomicdb-v2/docs/rules-spec.md`.
+
 One page. Every number the explorer shows obeys these rules; anything that
 does not is a bug against this document, not a matter of taste. Written
 2026-08-04 after three display iterations in 48h proved that patching

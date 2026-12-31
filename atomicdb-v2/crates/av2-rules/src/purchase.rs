@@ -16,10 +16,10 @@ use crate::effects::{Effects, Event};
 use av2_model::{Edge, GraphRead, PosId, Status};
 
 /// `ingest.BUDGET_LADDER`.
-pub const BUDGET_LADDER: [u64; 5] = [8_000_000, 32_000_000, 128_000_000, 512_000_000, 2_000_000_000];
+pub const BUDGET_LADDER: [u64; 6] = [8_000_000, 32_000_000, 64_000_000, 128_000_000, 512_000_000, 2_000_000_000];
 /// `ingest.REQUEST_BUDGET_LADDER[0]` = `SERVER_PICKED_MIN_NODES` = `AUTO_INTERIOR_MAX_NODES`.
-pub const SERVER_PICKED_MIN_NODES: u64 = 128_000_000;
-pub const AUTO_INTERIOR_MAX_NODES: u64 = 128_000_000;
+pub const SERVER_PICKED_MIN_NODES: u64 = 64_000_000;
+pub const AUTO_INTERIOR_MAX_NODES: u64 = 64_000_000;
 /// `ingest.QUALITY_QUEUE_CAP`.
 pub const QUALITY_QUEUE_CAP: u64 = 50;
 /// `ingest.QUALITY_ARM`.
@@ -29,14 +29,14 @@ pub const ARM_RATE_QUALITY: u64 = 120;
 
 /// BKD-11.2 `_rung_at_least`: the first rung `>= nodes`, else the top.
 pub fn rung_at_least(nodes: u64) -> u64 {
-    BUDGET_LADDER.iter().copied().find(|&r| r >= nodes).unwrap_or(BUDGET_LADDER[4])
+    BUDGET_LADDER.iter().copied().find(|&r| r >= nodes).unwrap_or(BUDGET_LADDER[5])
 }
 
 /// BKD-11.2 `_rung_matching`: the first rung with `nodes <= rung * 1.01`.
 pub fn rung_matching(nodes: u64) -> u64 {
     // nodes <= rung * (1 + 0.01)  <=>  100 * nodes <= 101 * rung (exact; v1's
     // float product is exact for every rung).
-    BUDGET_LADDER.iter().copied().find(|&r| (nodes as u128) * 100 <= (r as u128) * 101).unwrap_or(BUDGET_LADDER[4])
+    BUDGET_LADDER.iter().copied().find(|&r| (nodes as u128) * 100 <= (r as u128) * 101).unwrap_or(BUDGET_LADDER[5])
 }
 
 /// `ingest.caps_interior`: would the automatic policy hold this purchase at
@@ -266,8 +266,8 @@ mod tests {
     #[test]
     fn server_floor_and_interior_cap() {
         let cfg = RulesConfig::default();
-        assert_eq!(server_picked_budget(8_000_000, None, &cfg), 128_000_000);
-        assert_eq!(server_picked_budget(512_000_000, Some(true), &cfg), 128_000_000);
+        assert_eq!(server_picked_budget(8_000_000, None, &cfg), 64_000_000);
+        assert_eq!(server_picked_budget(512_000_000, Some(true), &cfg), 64_000_000);
         assert_eq!(server_picked_budget(512_000_000, Some(false), &cfg), 512_000_000);
         let deep = RulesConfig { auto_interior_deep_rungs: true, ..RulesConfig::default() };
         assert_eq!(server_picked_budget(512_000_000, Some(true), &deep), 512_000_000);

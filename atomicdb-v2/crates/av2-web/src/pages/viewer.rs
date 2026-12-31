@@ -9,13 +9,15 @@
 //! rendered for the account (one cache entry per account and URL), and the
 //! anonymous copy stays shared.
 
-use crate::format::human;
+use crate::format::{human, thousands};
 use crate::islands::request::{DepthProps, Rung};
 use crate::read::{OwnRequest, ViewerExplorer};
 use leptos::prelude::*;
 
 /// v1 `ingest.REQUEST_BUDGET_LADDER`.
-pub const LADDER: [u64; 3] = [128_000_000, 512_000_000, 2_000_000_000];
+pub const LADDER: [u64; 4] = [64_000_000, 128_000_000, 512_000_000, 2_000_000_000];
+/// `av2_queue::consts::SMALL_FIRST_NODES`, the smallest search one can pick.
+pub const SMALL: u64 = 8_000_000;
 /// v1 `ingest.SUBTREE_REQUEST_NODES`: the slider's last stop travels as the
 /// old 10B rung.
 pub const SUBTREE_REQUEST_NODES: u64 = 10_000_000_000;
@@ -43,12 +45,14 @@ pub fn depth_props(v: &ViewerExplorer, open: bool, subtree_cap: u32) -> Option<D
     if v.completed_max.is_some_and(|c| c >= LADDER[LADDER.len() - 1]) {
         return None;
     }
-    let mut rungs: Vec<Rung> = LADDER
-        .iter()
-        .filter(|&&r| r >= v.due)
-        .map(|&r| Rung { nodes: r, label: human(r), unit: "nodes".into(), subtree: false, confirm: String::new() })
+    // 8M can be picked where nobody searched yet, also where the button buys 64M.
+    let small = (v.due < LADDER[0] || v.small && v.completed_max.is_none()).then_some(SMALL);
+    let mut rungs: Vec<Rung> = small
+        .into_iter()
+        .chain(LADDER.into_iter().filter(|&r| r >= v.due))
+        .map(|r| Rung { nodes: r, label: human(r), unit: "nodes".into(), subtree: false, confirm: String::new() })
         .collect();
-    let search = short_nodes(128_000_000);
+    let search = short_nodes(LADDER[0]);
     rungs.push(Rung {
         nodes: SUBTREE_REQUEST_NODES,
         label: format!("{subtree_cap}\u{d7}{search}"),
@@ -56,7 +60,8 @@ pub fn depth_props(v: &ViewerExplorer, open: bool, subtree_cap: u32) -> Option<D
         subtree: true,
         confirm: format!("This queues up to {subtree_cap} searches of {search} below this position. Sure?"),
     });
-    Some(DepthProps { rungs, default_label: human(v.due), spent_label: v.completed_max.map(human).unwrap_or_default() })
+    let start = rungs.iter().position(|r| r.nodes == v.due).unwrap_or(0);
+    Some(DepthProps { rungs, start, default_label: human(v.due), spent_label: v.completed_max.map(human).unwrap_or_default() })
 }
 
 fn hidden_back(back: &str) -> impl IntoView + use<> {
@@ -79,9 +84,9 @@ pub fn own_request_row(own: &OwnRequest, back: &str) -> AnyView {
         }
     });
     let sep = if own.place.is_some() { " \u{b7} " } else { "" };
-    let wait = view! {
-        <span class="dim" title=crate::format::ETA_WAIT_TITLE>{format!("{sep}est. wait {}", crate::format::eta(own.wait_secs))}</span>" "
-    };
+    let wait = own.pace.map(|(started, waiting)| {
+        view! { <span class="dim">{format!("{sep}{} of your requests started in the last hour, {} wait", thousands(started), thousands(waiting))}</span>" " }
+    });
     let bump = own.can_move.then(|| {
         view! {
             <form class="queue-bump" method="post" action=format!("/atomicdb/queue/bump/{}/", own.task_id)>{csrf()}
@@ -122,9 +127,9 @@ pub fn receipt(text: &str, undo: Option<&str>, back: &str) -> AnyView {
 
 /// The multi-select bar under the move table (v1 `{% if multi_request %}`):
 /// hidden until `multiselect.js` finds a box to tick.  `solved`: shown only in a browser with "Tick moves: Always".
-pub fn multi_bar(key: &str, fen: &str, may_choose: bool, solved: bool) -> AnyView {
-    let rungs = may_choose.then(|| {
-        let options = LADDER.iter().map(|&n| view! { <option value=n.to_string()>{short_nodes(n)}</option> }).collect_view();
+pub fn multi_bar(key: &str, fen: &str, viewer: Option<&ViewerExplorer>, solved: bool) -> AnyView {
+    let rungs = viewer.filter(|v| v.may_choose).map(|v| {
+        let options = v.small.then_some(SMALL).into_iter().chain(LADDER).map(|n| view! { <option value=n.to_string()>{short_nodes(n)}</option> }).collect_view();
         view! {
             <span class="pvlinechoice"><label class="pvlinelab" for="msdepth">"depth"</label>
                 <select id="msdepth" class="pvline" autocomplete="off"
@@ -136,17 +141,17 @@ pub fn multi_bar(key: &str, fen: &str, may_choose: bool, solved: bool) -> AnyVie
     view! {
         <div class="reqrow" id="msbar" data-cap=MULTI_REQUEST_CAP.to_string() data-key=key.to_string() data-fen=fen.to_string()
             data-solved=solved.then_some("1")
-            style="display:none;bottom:0;z-index:2;margin:.6rem 0 0;padding:.45rem 0;background:var(--canvas)">
-            <button type="button" class="reqbtn" id="msreq" disabled>"Request 0 selected"</button>" "
+            style="display:none">
+            <button type="button" class="reqbtn go" id="msreq" disabled>"Request 0 selected"</button>" "
             {rungs}" "
             <span class="ms-picks">
-                <button type="button" class="reqbtn" id="msall" title="Ticks every move shown in the table (Ctrl+A or Cmd+A)">"Select all"</button>" "
-                <button type="button" class="reqbtn" id="msnew" style="display:none"
+                <button type="button" class="reqbtn ghost" id="msall" title="Ticks every move shown in the table (Ctrl+A or Cmd+A)">"Select all"</button>" "
+                <button type="button" class="reqbtn ghost" id="msnew" style="display:none"
                     title=format!("Ticks every move no engine has searched yet and every reply not in the tree, folded rows included, up to {MULTI_REQUEST_CAP} per click")>"Select unanalysed"</button>" "
-                <button type="button" class="reqbtn" id="msunconf" style="display:none" title="Ticks every move marked unconfirmed mate or unconfirmed win, so one request searches them all again">"Select unconfirmed"</button>" "
-                <button type="button" class="reqbtn" id="msclear" disabled>"Clear"</button>
+                <button type="button" class="reqbtn ghost" id="msunconf" style="display:none" title="Ticks every move marked unconfirmed mate or unconfirmed win, so one request searches them all again">"Select unconfirmed"</button>" "
+                <button type="button" class="reqbtn ghost" id="msclear" disabled>"Clear"</button>
             </span>" "
-            <button type="button" class="reqbtn" id="msline" disabled
+            <button type="button" class="reqbtn ghost" id="msline" disabled
                 title="From each ticked move, goes down the line that its eval comes from and finds the Black replies that no engine has searched. The first click counts them, the second click requests them">"Replies down the line"</button>" "
             <span class="dim" id="msnote" style="font-size:.8rem"></span>" "
             <span class="reqnote" id="msdone" hidden></span>
@@ -155,29 +160,22 @@ pub fn multi_bar(key: &str, fen: &str, may_choose: bool, solved: bool) -> AnyVie
     .into_any()
 }
 
-/// The largest proof file the server reads (`av2_prepare::provari_check::MAX_PROOF_BYTES`).
-const PROOF_MAX_BYTES: usize = 4 << 20;
-
-/// "Upload a proof" (seaside_cliff, 23-Dec-2026): a provari proof file of
-/// this position, sent by `proof-upload.js` to `POST /atomicdb/api/proof`.
-pub fn proof_box(fen: &str) -> AnyView {
+/// Follow the position, or stop (Max, 27-Dec-2026), next to its opening.
+pub(super) fn follow_button(key: &str, play: &str, back: &str, following: bool) -> impl IntoView + use<> {
+    let (star, word, title) = if following {
+        ("\u{2605}", " Following", "Stop following this position")
+    } else {
+        ("\u{2606}", " Follow", "The bell tells you when its eval jumps or it is solved")
+    };
     view! {
-        <details id="proofup" data-fen=fen.to_string() data-max=PROOF_MAX_BYTES.to_string()>
-            <summary>"Upload a proof"</summary>
-            <p class="dim" style="font-size:.8rem;margin:.4rem 0">
-                "A .pvr file that "<a href="https://github.com/aiorla/provari" rel="noopener">"provari"</a>
-                " made for this position. The server checks the whole proof. If it is correct, the position closes. "
-                <a href="/atomicdb/docs/method/#upload-proof">"How it works"</a>" \u{b7} "
-                <a href="/atomicdb/proofs/">"Uploaded proofs"</a>
-            </p>
-            <p class="reqrow">
-                <input type="file" id="prooffile" accept=".pvr" aria-label="Proof file"/>" "
-                <button type="button" class="reqbtn" id="proofsend" disabled>"Upload and check"</button>
-            </p>
-            <p class="reqnote" id="proofnote" role="status" hidden></p>
-        </details>
+        <form class="follow" method="post" action=format!("/atomicdb/follow/{key}/")>
+            <input type="hidden" name="csrfmiddlewaretoken" value=""/>
+            <input type="hidden" name="on" value=if following { "0" } else { "1" }/>
+            <input type="hidden" name="play" value=play.to_string()/>
+            <input type="hidden" name="back" value=back.to_string()/>
+            <button type="submit" class=if following { "reqbtn on" } else { "reqbtn" } title=title>{star}<span class="follow-word">{word}</span></button>
+        </form>
     }
-    .into_any()
 }
 
 #[cfg(test)]
@@ -189,9 +187,22 @@ mod tests {
         let mut v = ViewerExplorer { may_choose: true, due: 512_000_000, completed_max: Some(128_000_000), ..Default::default() };
         let d = depth_props(&v, true, 78).unwrap();
         let labels: Vec<_> = d.rungs.iter().map(|r| r.label.as_str()).collect();
-        assert_eq!(labels, ["512.0M", "2.00B", "78\u{d7}128M"]);
+        assert_eq!(labels, ["512.0M", "2.00B", "78\u{d7}64M"]);
         assert!(d.rungs[2].subtree && d.rungs[2].nodes == SUBTREE_REQUEST_NODES);
-        assert_eq!(d.rungs[2].confirm, "This queues up to 78 searches of 128M below this position. Sure?");
+        assert_eq!(d.rungs[2].confirm, "This queues up to 78 searches of 64M below this position. Sure?");
+        let small = depth_props(&ViewerExplorer { due: 8_000_000, completed_max: None, ..v.clone() }, true, 78).unwrap();
+        assert_eq!((small.rungs.len(), small.start, small.rungs[0].nodes, small.default_label.as_str()), (6, 0, 8_000_000, "8.0M"));
+        // More pieces: the button buys 64M, and 8M is one stop below.
+        let mut many = ViewerExplorer { due: 64_000_000, completed_max: None, small: true, ..v.clone() };
+        let d8 = depth_props(&many, true, 78).unwrap();
+        assert_eq!((d8.rungs.len(), d8.start, d8.rungs[0].nodes, d8.default_label.as_str()), (6, 1, 8_000_000, "64.0M"));
+        assert_eq!((d8.title(0).as_str(), d8.title(1).as_str()), ("8.0M nodes", "64.0M nodes"));
+        assert!(multi_bar("k", "f", Some(&many), false).to_html().contains("<option value=\"8000000\">8M<"));
+        many.completed_max = Some(8_000_000);
+        let d8 = depth_props(&many, true, 78).unwrap();
+        assert_eq!((d8.rungs.len(), d8.start, d8.rungs[0].nodes), (5, 0, 64_000_000), "searched at 8M");
+        many.small = false;
+        assert!(!multi_bar("k", "f", Some(&many), false).to_html().contains("\"8000000\""));
         assert_eq!((d.default_label.as_str(), d.spent_label.as_str()), ("512.0M", "128.0M"));
         assert!(depth_props(&v, false, 78).is_none(), "closed position");
         v.completed_max = Some(2_000_000_000);

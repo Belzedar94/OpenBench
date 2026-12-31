@@ -92,6 +92,11 @@ pub trait GraphRead {
     /// Canonical FEN, if the position has one stored.
     fn fen(&self, id: PosId) -> Option<String>;
     fn blob(&self, r: BlobRef) -> Option<Vec<u8>>;
+    /// The FEN as the column holds it; the default is an empty entry (not
+    /// stored, or kept as text).
+    fn packed(&self, id: PosId) -> crate::fen::PackedFen {
+        self.fen(id).and_then(|f| crate::fen::PackedFen::pack(&f)).unwrap_or_default()
+    }
 
     // ---- D4: claims on the edge (`docs/landing.md` section 5).
 
@@ -118,6 +123,17 @@ pub trait GraphRead {
     /// and not the stored ones: what the pages say of a value differs.
     fn plain_evals(&self) -> bool {
         false
+    }
+
+    /// What a number of the old net counts as (`av2_store::old_net`).
+    fn as_old(&self, eval_cp: i16) -> i16 {
+        eval_cp
+    }
+    /// What a number in the lines of `id`'s own search counts as, for readers
+    /// that take it from the text: `core` and `claims` have it done already
+    /// (`av2_store::old_net`).
+    fn of_search(&self, _id: PosId, eval_cp: i16) -> i16 {
+        eval_cp
     }
 
     /// The child of `e` as a reader that came from `parent` must see it: its

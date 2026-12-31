@@ -92,6 +92,12 @@ pub struct SiteMoves {
     /// The page's validated route, `""` when none.
     pub route: String,
     pub chosen: Option<u64>,
+    /// The moves the page showed without a search.  Such a move gets its
+    /// first search or nothing: one that landed after the page was loaded
+    /// would else buy the next rung (math_god, 27-Dec-2026).
+    pub unsearched: Vec<String>,
+    /// "After my searches: verify the line", for each of them.
+    pub then_verify: bool,
     /// `false`: put the moves in the tree and request nothing (jean_heibig,
     /// 22-Dec-2026: "Add all replies").
     pub search: bool,
@@ -113,6 +119,8 @@ pub struct SiteVerify {
     pub pos: PosId,
     pub route: String,
     pub line: usize,
+    /// Only the first position that is missing (`api/verify_steps.rs`).
+    pub one: bool,
     pub prepared: Box<av2_landing::verify::PreparedWalk>,
 }
 
@@ -453,7 +461,7 @@ impl PipelineRules {
             if room == 0 {
                 break;
             }
-            let child = self.click_child(g, s.now, s.pos, m, facts, calls)?;
+            let child = self.click_child(g, s.now, s.pos, m, None, facts, calls)?;
             made += 1;
             // A move into a position the tree knew already, searched or
             // waiting, adds nothing to request.
@@ -500,7 +508,7 @@ impl PipelineRules {
             let (child, made) = match edges.get(&m.uci) {
                 Some(&c) => (c, false),
                 None => {
-                    let c = self.click_child(g, s.now, s.pos, m, facts, calls)?;
+                    let c = self.click_child(g, s.now, s.pos, m, None, facts, calls)?;
                     edges.insert(m.uci.clone(), c);
                     (c, true)
                 }
@@ -516,11 +524,11 @@ impl PipelineRules {
                 ip: s.ip.clone(),
                 route: child_route(&s.route, &m.uci),
                 budget_floor: s.chosen,
-                only_if_missing: s.chosen.is_some(),
+                only_if_missing: s.chosen.is_some() || s.unsearched.contains(&m.uci),
                 one_search: true,
                 only_unexplored: false,
                 background: false,
-                then_verify: false,
+                then_verify: s.then_verify,
                 improve: false,
                 with_place: false,
             };
@@ -542,24 +550,20 @@ impl PipelineRules {
         Ok(MovesOut { status: "done".into(), outcomes })
     }
 
-    /// `_materialise_child(pos, uci, complete_parent=False)`.
+    /// `_materialise_child(pos, uci, complete_parent)`: `parent_moves` when
+    /// the position before is completed too.
     fn click_child(
         &mut self,
         g: &mut dyn GraphWrite,
         now: av2_queue::Ms,
         parent: PosId,
         m: &PreparedMove,
+        parent_moves: Option<av2_landing::link::Moves>,
         facts: &mut Vec<Fact>,
         calls: &mut Vec<Vec<PosId>>,
     ) -> Result<PosId, RulesError> {
-        let click = crate::landing::Door::Click {
-            now,
-            parent,
-            mv: m.mv,
-            child: m.child.clone(),
-            child_moves: m.child_moves.clone(),
-            parent_moves: None,
-        };
+        let click =
+            crate::landing::Door::Click { now, parent, mv: m.mv, child: m.child.clone(), child_moves: m.child_moves.clone(), parent_moves };
         let id = match self.door(g, &click, facts, calls)? {
             crate::pipeline::PipelineOutput::Door(s) => s.pos,
             _ => None,
@@ -586,6 +590,7 @@ impl PipelineRules {
             account: s.account.clone(),
             route: s.route.clone(),
             line: s.line,
+            one: s.one,
             prepared: s.prepared.clone(),
         };
         match self.door(g, &door, facts, calls)? {

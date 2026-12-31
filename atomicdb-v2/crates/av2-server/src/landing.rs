@@ -247,8 +247,17 @@ pub enum Door {
     /// MPV-6 `enqueue_pv_verification(pos, requested_by, route, line)`: the
     /// Verify-PV walk, with the movegen prepared outside along the lines it
     /// will most likely walk (`av2_landing::verify::prepare_walk`; whatever
-    /// the walk needs beyond that is computed in place).
-    VerifyPv { now: Ms, pos: PosId, account: String, route: String, line: usize, prepared: Box<av2_landing::verify::PreparedWalk> },
+    /// the walk needs beyond that is computed in place).  `one`: only the
+    /// first position that is missing.
+    VerifyPv {
+        now: Ms,
+        pos: PosId,
+        account: String,
+        route: String,
+        line: usize,
+        one: bool,
+        prepared: Box<av2_landing::verify::PreparedWalk>,
+    },
 }
 
 impl Door {

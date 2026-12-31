@@ -29,8 +29,13 @@ pub const RESTART_RECYCLE_MINUTES: Ms = 3 * MINUTE;
 pub const LEASE_TOKEN_BUILD: i64 = 2026072203;
 /// `views.LEASES_PER_MACHINE` (Q-2.13).
 pub const LEASES_PER_MACHINE: usize = 32;
-/// `views.RELEASE_MAX_LEASES` (Q-2.47).
-pub const RELEASE_MAX_LEASES: usize = LEASES_PER_MACHINE + 1;
+/// The most searches one lease gives (Max, 29-Dec-2026): around a search
+/// the worker loses about 0.3 s, a third of what the small ones take.
+pub const LEASE_BATCH_MAX: usize = 8;
+/// The largest search that comes together with others.
+pub const LEASE_BATCH_NODES: u64 = 8_000_000;
+/// `views.RELEASE_MAX_LEASES` (Q-2.47), for slots that hold a batch each.
+pub const RELEASE_MAX_LEASES: usize = LEASES_PER_MACHINE * LEASE_BATCH_MAX + 1;
 /// `views.TASK_REFILL_COUNT` (Q-2.28).
 pub const TASK_REFILL_COUNT: usize = 8;
 /// `views.DEEP_TASK_NODES` (Q-2.24).
@@ -61,8 +66,7 @@ pub const MAX_SUBMIT_LINES_BYTES: usize = 512 * 1024;
 /// `views.MAX_SUBMIT_PV_PLIES`.
 pub const MAX_SUBMIT_PV_PLIES: usize = 512;
 ///
-/// 32 in v1; a search may list every legal move since 23-Dec-2026
-/// (`AV2_ALL_LINES`), and no position has 256.
+/// 32 in v1; since 23-Dec-2026 room for every legal move (no position has 256).
 pub const MAX_SUBMIT_LINES: usize = 256;
 pub const MAX_SUBMIT_MOVE_LEN: usize = 16;
 pub const MAX_SUBMIT_RAW_LEN: usize = 65_536;
@@ -82,6 +86,11 @@ pub const SOLVE_LEASE_MINUTES: Ms = 20 * MINUTE;
 pub const STARVED_AFTER: Ms = 24 * HOUR;
 /// `live_request.SERVED_WINDOW` (Q-2.19).
 pub const SERVED_WINDOW: Ms = HOUR;
+/// A withdrawn request can be put back this long (Q-6.21), then it leaves
+/// memory.
+pub const KEEP_CANCELLED: Ms = 7 * DAY;
+/// Old rows that one `Input::Tick` asks the graph about, and drops, at most.
+pub const PRUNE_STEP: usize = 5_000;
 /// `lanes.CONTRIBUTOR_WINDOW_DAYS` (Q-5.1).
 pub const CONTRIBUTOR_WINDOW: Ms = 7 * DAY;
 /// `views.REQUEST_QUEUE_MAX` (Q-5.10).
@@ -97,23 +106,41 @@ pub const QUEUE_FULL_RETRY_AFTER_SECONDS: u32 = 300;
 
 // ------------------------------------------------------------ budgets (PRI-5)
 
-/// `ingest.BUDGET_LADDER` (PRI-5.1).
-pub const BUDGET_LADDER: [u64; 5] = [8_000_000, 32_000_000, 128_000_000, 512_000_000, 2_000_000_000];
+/// The first search of a position.  128M in v1 and until 27-Dec-2026: the
+/// net the community chose then takes nearly twice as long per node, and
+/// 64M picks the same moves (poll in #polls).  What searches a position
+/// AGAIN keeps its size.
+pub const FIRST_SEARCH_NODES: u64 = 64_000_000;
+/// The first search of the positions `AV2_SMALL_FIRST` names by their number
+/// of pieces ([`crate::budget::first_search`]); none by default.
+pub const SMALL_FIRST_NODES: u64 = BUDGET_LADDER[0];
+/// `ingest.BUDGET_LADDER` (PRI-5.1), with the first search above.
+pub const BUDGET_LADDER: [u64; 6] = [8_000_000, 32_000_000, FIRST_SEARCH_NODES, 128_000_000, 512_000_000, 2_000_000_000];
+/// The automatic budget by visits (PRI-5.3).  [`crate::budget::past_searched`]
+/// takes a second search past a first one of the same size.
+pub const VISIT_LADDER: [u64; 5] = [8_000_000, 32_000_000, FIRST_SEARCH_NODES, 512_000_000, 2_000_000_000];
 /// `ingest.REQUEST_BUDGET_LADDER` (PRI-5.2).
-pub const REQUEST_BUDGET_LADDER: [u64; 3] = [128_000_000, 512_000_000, 2_000_000_000];
+pub const REQUEST_BUDGET_LADDER: [u64; 4] = [FIRST_SEARCH_NODES, 128_000_000, 512_000_000, 2_000_000_000];
+/// The rung after which a request goes to the lines below.
+pub const TOP_REQUEST_BUDGET: u64 = REQUEST_BUDGET_LADDER[REQUEST_BUDGET_LADDER.len() - 1];
 /// `ingest.SUBTREE_REQUEST_NODES`: a wire value, never a task budget.
 pub const SUBTREE_REQUEST_NODES: u64 = 10_000_000_000;
-pub const SUBTREE_SEARCH_NODES: u64 = 128_000_000;
-pub const SUBTREE_TASK_CAP: u64 = SUBTREE_REQUEST_NODES / SUBTREE_SEARCH_NODES;
+pub const SUBTREE_SEARCH_NODES: u64 = FIRST_SEARCH_NODES;
+/// v1: 10B / 128M.  The same number of searches, which take as long as then.
+pub const SUBTREE_TASK_CAP: u64 = 78;
 pub const NOTIFY_MIN_BUDGET: u64 = REQUEST_BUDGET_LADDER[0];
 /// `ingest.SERVER_PICKED_MIN_NODES` (PRI-5.6).
 pub const SERVER_PICKED_MIN_NODES: u64 = REQUEST_BUDGET_LADDER[0];
 /// `ingest.AUTO_INTERIOR_MAX_NODES` (PRI-5.7).
-pub const AUTO_INTERIOR_MAX_NODES: u64 = 128_000_000;
+pub const AUTO_INTERIOR_MAX_NODES: u64 = FIRST_SEARCH_NODES;
 /// `ingest.DEPTH_BUDGET_THRESHOLD` (PRI-5.5).
 pub const DEPTH_BUDGET_THRESHOLD: u64 = 512_000_000;
 /// `ingest.DEPTH_MULTIPV` (PRI-5.5).
 pub const DEPTH_MULTIPV: u32 = 2;
+/// `budget::white_lines`: at most two lines from this budget on ...
+pub const WHITE_TWO_LINES_FROM: u64 = 128_000_000;
+/// ... and one from this one on.
+pub const WHITE_ONE_LINE_FROM: u64 = 2_000_000_000;
 /// `ingest.MATE_BAND` / `score_bands.BIG_LOW` (PRI-1.1), from av2-proof.
 pub use av2_proof::gate::MATE_BAND;
 /// `ingest.TB_CLAMP_CEILING` (PRI-5.4).

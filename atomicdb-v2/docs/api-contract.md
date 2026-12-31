@@ -157,8 +157,8 @@ v2 keeps nginx in front with this configuration; only the upstream of
 - Keys are `sha256(canonical FEN)` in lower-case hex (64 characters). The
   canonical FEN has the counters set to `0 1` and keeps an en-passant square
   only when the capture is executable.
-- Request budgets: the ladder `128000000`, `512000000`, `2000000000`; the
-  subtree stop `10000000000` (up to `78` searches of `128000000` below the
+- Request budgets: the ladder `64000000`, `128000000`, `512000000`, `2000000000`; the
+  subtree stop `10000000000` (up to `78` searches of `64000000` below the
   position).
 
 ### 1.6 Public FEN parsing (every endpoint that takes `fen`)
@@ -239,9 +239,26 @@ Success, **200**:
             "line": "1. e4 e5 2. Nf3"}]}
 ```
 
-- `tasks` holds **zero or one** task. An empty list means "nothing for you
+- **v2 only:** a worker that says `batch=N` can hold N tasks, and with
+  `AV2_LEASE_BATCH` set (off by default) `tasks` may hold several: the next
+  ones of the queue while they are searches of 8M nodes or less. They share
+  `lease_token` and `lease_session`; a heartbeat for one keeps all, a replay
+  returns those not done yet, and each result is submitted on its own.
+- **v2 only:** with `AV2_LOOK_BLOCKS` set (off by default) a worker that says
+  `look_blocks=1` and whose `engine_sha` is an engine with the newest net gets
+  `"looks": {"block": 7, "nodes": 10000, "fens": ["<fen>", ...]}` in the task
+  of a search of 64M nodes or more: positions that nobody searched, for a few
+  nodes each. The answer goes with that search's result (2.4, `looks`); a
+  worker may leave it out.
+- **v2 only:** with `AV2_WORKER_PROVARI` set (off by default) a worker that
+  says `prover=1` gets `"prove": {"seconds": 10, "memory_mb": 150}` in the
+  task. When the search ends with a win for White in the tables, or with a
+  mate and Black to move, the worker may give provari that many
+  thread-seconds and send the proof to `api/proof` with `worker=1`: checked
+  like any upload, and left out of the page of everybody's uploads.
+- Otherwise `tasks` holds **zero or one** task. An empty list means "nothing for you
   now, ask again later": no work, the machine already holds
-  `LEASES_PER_MACHINE = 32` live analysis leases across its slots, or a live
+  `LEASES_PER_MACHINE = 32` slots with a live analysis lease, or a live
   lease of this exact `machine` is held by another session whose heartbeat
   is younger than `RESTART_RECYCLE_MINUTES = 3`.
 - `searchmoves`: the moves of the position still `UNKNOWN`, only when some
@@ -299,6 +316,8 @@ Request: 2.1 plus
 | `searchmoves` | space separated UCI, optional | the restriction the search ran with; non-empty marks the pass `restricted` |
 | `lease_token` | string | must equal the task's token (constant-time compare) when it has one |
 | `machine` | string | must equal the task's `machine` (here **not** defaulted to the username) |
+| `looks` | JSON text, optional | **v2 only:** what the worker saw of the task's `looks` (2.2): `{"block": 7, "seen": [735, "d1d7", null, ...]}`, one entry a position in the same order: centipawns from White's side, the moves of a mate to the end of the game in UCI, or null. At most 128 KiB; a block of another account, of another length or older than an hour is dropped, and the result counts in every case |
+| `next` | `1`, optional | **v2 only:** the worker asks for its next task too; the fields of `api/lease` (`lease_session`, `max_budget`, ...) go in the same form |
 
 Errors and answers, in the order v1 checks them:
 
@@ -315,6 +334,12 @@ Errors and answers, in the order v1 checks them:
 | 403 | `{"error": "engine-not-accepted", "detail": "AtomicDB only takes analysis from the reference engine. Start the worker without --engine and it downloads the reference build; to get your own build accepted, ask on the Belzedar Labs Discord."}` | the engine gate is enforcing, the result is not a TB result, and `engine_sha` is not a reference binary (`Atomic-Stockfish-*` in the engines directory) or an `extra_engines` entry of `/etc/openbench/atomicdb-engine-policy.json`. The task goes back to `PENDING` at once. **The policy file does not exist on production (gate off), so production never answers this today.** |
 | 200 | `{"ok": true, "summary": {"queued": true, "ingest_job": 456, "submit_timing_seconds": {"transaction": 0.012, "apply": 0.0, "total": 0.034}}}` | accepted; the payload is queued for the ingest and applied later |
 
+With `next=1` both 200 answers also hold `tasks`, the answer that
+`api/lease` gives to the same form (2.2), so a worker makes one trip between
+two searches and not two. When that lease fails there is no `tasks`: the
+worker asks for it at `api/lease` with the same `lease_session`. The result
+counts in every case.
+
 Race outcomes inside the claim (another submit or a recycle between the read
 and the update) map to the same bodies: `dup`, `not-leased`, `stale-lease`
 (same machine, different attempt/lease time/token) or `not-your-lease`.
@@ -327,14 +352,14 @@ contract. `submit_timing_seconds` values are volatile (normalized).
 ### 2.5 `POST /atomicdb/api/release`
 
 Request: 2.1 plus `leases`, a JSON list of at most
-`RELEASE_MAX_LEASES = 33` objects
+`RELEASE_MAX_LEASES = 257` objects (33 before 31-Dec-2026)
 `{"kind": "analysis"|"solve", "task_id": <int 1..2^63-1>, "lease_token": "<str>", "machine": "<str, default the caller's machine>"}`.
 
 | Status | Body | When |
 |---|---|---|
 | 405 | `{"error": "POST required"}` | not POST |
 | 403 | `{"error": "bad credentials"}` | |
-| 400 | `{"error": "malformed: <reason>"}` | `leases is not JSON`, `leases must be a list`, `at most 33 leases per call`, `each lease must be an object`, `kind must be analysis or solve`, `invalid task_id`, `lease_token and machine must be strings`. Nothing is released by half. |
+| 400 | `{"error": "malformed: <reason>"}` | `leases is not JSON`, `leases must be a list`, `at most 257 leases per call`, `each lease must be an object`, `kind must be analysis or solve`, `invalid task_id`, `lease_token and machine must be strings`. Nothing is released by half. |
 | 200 | `{"ok": true, "released": N}` | `N` = analysis plus solve leases put back |
 
 A lease is put back only while it is still `LEASED` to that machine under
@@ -374,7 +399,7 @@ not by Django: v2 does not serve them and they do not move.
 
 | Path | What the worker does with it |
 |---|---|
-| `GET /atomicdb/engines/manifest.json` | `{"engine": str, "cpu": str, "net": {"file", "sha256", "size_mb"}, "binaries": {"windows-x86_64"\|"linux-x86_64"\|"darwin-arm64": {"file", "sha256", "size_mb", "needs_net"?: bool, "bench"?: {...}}}, "bench": {"nnue": int}}`. `file` must be a bare name; `sha256` 64 hex. Re-read every few minutes for the engine hot swap. |
+| `GET /atomicdb/engines/manifest-2.json` (workers from build 2026122701) and `manifest.json` (older ones) | `{"engine": str, "cpu": str, "net": {"file", "sha256", "size_mb"}, "binaries": {"windows-x86_64"\|"linux-x86_64"\|"darwin-arm64": {"file", "sha256", "size_mb", "needs_net"?: bool, "bench"?: {...}}}, "bench": {"nnue": int}}`. `file` must be a bare name; `sha256` 64 hex. Re-read every few minutes for the engine hot swap. |
 | `GET /atomicdb/engines/<file>` | downloaded and sha256-verified before use |
 | `GET /atomicdb/engines/atomicdb_worker.py?current_build=<build>&_=<epoch>` | the auto-update: HTTPS only, no redirects (3xx is an error), `Content-Encoding` must be identity, `Content-Length` checked, the source is parsed with `ast` and must declare `ATOMICDB_WORKER_UPDATE_PROTOCOL` and a larger `ATOMICDB_WORKER_BUILD`. The query string defeats caches and is ignored by nginx. |
 | `GET /atomicdb/engines/syzygy-345/manifest.json` and the files it lists | `{"set": "atomic-syzygy-345", "files": [{"name", "bytes", "sha256"}]}` |
@@ -412,7 +437,7 @@ The query block (`_query_block`), keys in this order:
 | `history_scope` | `"COUNTERS_AND_REPETITION_IGNORED"` | |
 | `visits` | int | |
 | `nodes` | int | `nodes_invested` |
-| `entropy_bits` | float or null | **prototype**: the proof entropy H for the active campaign's side, log2 of the estimated solver leaves (jean, 3-Dec-2026). A position at or below 0 for the campaign side (its `score`: backed, else eval) is +inf; a proven win is 0, a draw or a loss +inf. **Attacker** (campaign side to move): the minimum over every move that has a value: an explored move at its child's value, an unexplored one at the leaf estimate from the move's own value `e`: `max(0, 23.10 - 2.276 ln e)` below +9900, 0 from +9900 up (fit of 8-Dec-2026) (the child's backed value or eval, else the claim on the edge; +inf at or below 0); a move with no value at all is left out; the position's own leaf estimate of its own value only when no move has a value. **Defender**: once one of its replies has a search of its own, `log2(sum 2^H)` over all its legal replies, materialised or not (searched ones at their value, the others at the eval of the last line of its MultiPV analysis, else its own search eval, never its backed value first), proven ones left out; before that, its own leaf. Every move row equals the position after the move (`H(P, m) == H(P after m)`), so an attacker's block is never above any of its rows with a value and a defender's never below any of its rows; a position with no value of its own (nothing searched there, e.g. one valued only by a claim) takes the value its parent's row gives it (the cheapest when several parents give one). Known limitation: transpositions count a shared subtree once per path. `null` for +inf, without a campaign, or with no value at all. Pages show it as log10 of the estimated solver nodes to prove, `H * log10(2)`. It decides no closure, value, priority or selection |
+| `entropy_bits` | float or null | **prototype**: the proof entropy H for the active campaign's side, log2 of the estimated number of positions in the finished proof (jean, 3-Dec-2026). A position at or below 0 for the campaign side (its `score`: backed, else eval) is +inf; a proven win is 0, a draw or a loss +inf. **Attacker** (campaign side to move): the minimum over every move that has a value: an explored move at its child's value, an unexplored one at the leaf estimate from the move's own value `e`: `max(0, 40 - 3.6 ln e + 0.25 n)`, `n` the number of pieces after the move, below +9900, 0 from +9900 up (jean, 27-Dec-2026) (the child's backed value or eval, else the claim on the edge; +inf at or below 0); a move with no value at all is left out; the position's own leaf estimate of its own value only when no move has a value. **Defender**: once one of its replies has a search of its own, `log2(sum 2^H)` over all its legal replies, materialised or not (searched ones at their value, the others at the eval of the last line of its MultiPV analysis, else its own search eval, never its backed value first, and its own number of pieces), proven ones left out; before that, its own leaf. Every move row equals the position after the move (`H(P, m) == H(P after m)`), so an attacker's block is never above any of its rows with a value and a defender's never below any of its rows; a position with no value of its own (nothing searched there, e.g. one valued only by a claim) takes the value its parent's row gives it (the cheapest when several parents give one). Known limitation: transpositions count a shared subtree once per path. `null` for +inf, without a campaign, or with no value at all. Pages show it as log10 of that number, `H * log10(2)`. It decides no closure, value, priority or selection |
 | `entropy_estimate` | bool | only with `entropy_bits`: `true` when the block's (finite) `entropy_bits` comes from a value (its own leaf, or its parent's row estimate) rather than being combined from its moves; `false` otherwise |
 | `moves` | list | one row per edge of the tree, sorted by value (below) |
 | `analysis` | object or null | the engine's own lines (below); `null` when the position has neither stored lines nor pass history |
@@ -573,7 +598,8 @@ production; their shapes come from the v1 test suite
 
 ### 4.1 `POST /atomicdb/api/request`
 
-Fields: `fen` (required), `budget` (a ladder rung or `10000000000`; only
+Fields: `fen` (required), `budget` (a ladder rung or `10000000000`; with
+`AV2_SMALL_FIRST` set also `8000000`, for a position nobody searched; only
 accounts allowed to choose have it honoured, others silently get the
 default), `username`/`password` (optional: none = anonymous; present but
 wrong = refused), `only_if_missing` (`1`/`true`), `priority` (`low`, the
@@ -581,7 +607,7 @@ default, or `normal`), `moves` (UCI line from the start, a label).
 
 Refusals, `{"status": "refused", "reason": str}`: 405 `POST only`; 403
 `bad credentials`; 400 the FEN sentence of 1.6; 400
-`budget must be one of the ladder rungs (128000000, 512000000, 2000000000) or 10000000000, which queues up to 78 searches of 128000000 below the position`;
+`budget must be one of the ladder rungs (64000000, 128000000, 512000000, 2000000000) or 10000000000, which queues up to 78 searches of 64000000 below the position`;
 400 `priority must be low (the default) or normal`; 400
 `budget 10000000000 queues searches below the position, and only_if_missing asks about the position itself: send one or the other`;
 503 `server busy, retry` with `Retry-After: 2` (a SQLite lock; not
@@ -610,7 +636,9 @@ descent or subtree counters below; `saturated` has a `reason`),
 `subtree_plies`, `subtree_stop`, `positions_scanned`, `searches_queued`,
 `searches_waiting`, `positions_searched`, `positions_others`, and `message`.
 Reasons: `already-requested` "this address already has a live request on
-this position; wait for it to land"; `queue-full-account` "you already have
+this position; wait for it to land", or, for the caller's own waiting request
+that is already the first at its level, a sentence that says so (and names
+`priority=normal` for a low one); `queue-full-account` "you already have
 the maximum number of requests waiting; let some land or clear your queue";
 `saturated` "nothing left to buy here or below it". `moves_ignored`
 sentences: `the line is longer than 150 plies` (64 until 23-Dec-2026), `ply N (<uci>) is not a UCI move`,
@@ -750,6 +778,32 @@ my-workers: `{"account": str, "online": int, "workers": [...]}`. Row:
 (bool), `last_seen` (ISO or null), `seen` (text), `nodes_24h`, `tasks_24h`,
 `nodes_all`, `tasks_all`, `nps`, `searches_last_hour`, `searching`
 (`null` or `{"task_id", "position", "line", "moves", "budget_nodes"}`).
+
+### 4.5 `GET|POST /atomicdb/api/my-results` (with or without slash; v2 only, added 31-Dec-2026)
+
+The account's requests that finished after `since`, for scripts that wait for
+their own (math_god, 29-Dec-2026). Credentials and refusals as 4.4. Parameters
+(query string, or the form on a POST): `since`, the `until` of the last answer
+or a Unix time in milliseconds of the last 6 hours (default: one hour ago;
+anything else, seconds included, 400 `since must be the until of the last
+answer, or a Unix time in milliseconds of the last 6 hours`), and `limit`
+(default 200, clamped to 1-1000).
+
+`{"account": str, "results": [...], "until": str, "more": bool}`. `until` is
+the `since` of the next call. It is `<Unix ms>-<number of the log>`: send it
+back as it is. No request is missed or told twice, and a listed result is
+already in the tree; one that still waits to be written comes in a later
+answer. `more` is true when the answer was cut by `limit`: call again at once.
+An answer can be longer than `limit` when one search ended many requests.
+
+Row: `task_id` (the `task` of `api/request`), `completed` (Unix ms),
+`budget_nodes`, `nodes_searched` (`0` when the position was solved, or searched
+at that budget by another request, before this one started), `backed` (another
+account's request that this account shares), `moves`, then `fen`, `key`,
+`status`, `closure`, `score`, `point`, `visits`, `nodes` and `best_move` as
+`api/query` gives them now, not when the search ended. Withdrawn requests are
+not listed. 503 `the finished requests are not available now` without the
+projection.
 
 ## 5. Endpoints outside this contract
 

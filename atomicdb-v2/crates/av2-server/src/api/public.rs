@@ -15,7 +15,7 @@ use crate::door::{DoorInput, DoorOutput, DoorRequest, LiveTask};
 use crate::pipeline::{PipelineInput, PipelineOutput};
 use av2_model::key::Key;
 use av2_model::{GraphRead, PosId, Status};
-use av2_queue::consts::{REQUEST_BUDGET_LADDER, SUBTREE_REQUEST_NODES, SUBTREE_SEARCH_NODES, SUBTREE_TASK_CAP};
+use av2_queue::consts::{SUBTREE_REQUEST_NODES, SUBTREE_SEARCH_NODES, SUBTREE_TASK_CAP};
 use av2_queue::{GraphEnv, Input, Output, QueueState, RequestReq, Source, TState};
 use av2_view::json::Json;
 use av2_view::source::ViewSource;
@@ -32,8 +32,11 @@ pub fn route(st: &ApiState, req: &Req) -> Option<Resp> {
         "request-children" | "request-children/" => request_children(st, req),
         "my-queue" | "my-queue/" => my_queue(st, req),
         "my-workers" | "my-workers/" => my_workers(st, req),
+        "my-results" | "my-results/" => my_results(st, req),
         "proof" | "proof/" if matches!(req.method.as_str(), "GET" | "HEAD") => super::proof::download(st, req),
         "proof" | "proof/" => super::proof::upload(st, req),
+        "prove-next" => super::wins::next(st, req),
+        "prove-list" => super::wins::list(st, req),
         _ => {
             if let Some(key) = p.strip_prefix("frontier/").and_then(|k| k.strip_suffix('/')).filter(|k| !k.is_empty() && !k.contains('/')) {
                 return Some(csrf(req).unwrap_or_else(|| frontier(st, key)));
@@ -88,22 +91,22 @@ struct StoreSource<'a> {
     names: Option<&'a av2_view::openings::Catalog>,
     /// Display-only proof entropy (`api/query`'s `est_proof_mn`,
     /// `entropy_bits`): nothing else reads it.
-    proofs: Option<&'a av2_proof::Proofs>,
+    proofs: Option<&'a av2_proof::SharedProofs>,
 }
 
 impl ViewSource for StoreSource<'_> {
     fn proof_entropy(&self, id: PosId) -> Option<f64> {
-        self.proofs.and_then(|p| p.entropy_for(self.g, id))
+        av2_proof::look_up(self.proofs, |p| p.entropy_for(self.g, id))
     }
     fn move_entropy(&self, parent: PosId, mv: av2_model::Move, child: PosId) -> Option<f64> {
-        self.proofs.and_then(|p| p.row_entropy(self.g, parent, &av2_model::Edge { child, mv }))
+        av2_proof::look_up(self.proofs, |p| p.row_entropy(self.g, parent, &av2_model::Edge { child, mv }))
     }
     fn shown_move_entropy(&self, parent: PosId, mv: av2_model::Move, child: PosId) -> (Option<f64>, bool) {
-        let s = self.proofs.and_then(|p| p.row_entropy_with_source(self.g, parent, &av2_model::Edge { child, mv }));
+        let s = av2_proof::look_up(self.proofs, |p| p.row_entropy_with_source(self.g, parent, &av2_model::Edge { child, mv }));
         (s.map(|x| x.0), s.is_some_and(|x| x.1))
     }
     fn shown_proof_entropy(&self, id: PosId) -> (Option<f64>, bool) {
-        let s = self.proofs.and_then(|p| p.entropy_with_source(self.g, id));
+        let s = av2_proof::look_up(self.proofs, |p| p.entropy_with_source(self.g, id));
         (s.map(|x| x.0), s.is_some_and(|x| x.1))
     }
     fn serves_entropy(&self) -> bool {
@@ -126,11 +129,8 @@ fn read_view(st: &ApiState, req: &Req) -> Resp {
     let guard = st.queue.read().unwrap_or_else(|e| e.into_inner());
     let q = &*guard;
     let names = st.openings.as_ref().map(|o| o.current());
-    // As the site does (`store_site.rs`): the writer publishes the queue copy
-    // before it takes the proofs' write lock, never inside it.
-    let proofs = st.proofs.as_ref().map(|p| p.read().unwrap_or_else(|e| e.into_inner()));
     let answer = st.reader.read(|v| {
-        let src = StoreSource { g: v, q: &q.state, names: names.as_deref(), proofs: proofs.as_deref() };
+        let src = StoreSource { g: v, q: &q.state, names: names.as_deref(), proofs: st.proofs.as_ref() };
         av2_view::api::get(&src, &req.path, &req.query)
     });
     match answer {
@@ -173,7 +173,7 @@ fn frontier(st: &ApiState, key: &str) -> Resp {
         let (mut running, mut queued, mut done) = (0i64, 0i64, 0i64);
         // One join row per (edge, task): a child reached by two edges counts twice.
         for e in &edges {
-            for t in q.state.tasks().filter(|t| t.pos == e.child.0 && t.source == Source::User) {
+            for t in q.state.tasks_of(e.child.0).filter(|t| t.source == Source::User) {
                 match t.state {
                     TState::Leased => running += 1,
                     TState::Pending => queued += 1,
@@ -360,7 +360,7 @@ pub(super) fn may_choose(st: &ApiState, user: Option<&Account>, now: i64) -> boo
 }
 
 fn ladder_reason(with_subtree: bool) -> String {
-    let rungs = REQUEST_BUDGET_LADDER.iter().map(|r| r.to_string()).collect::<Vec<_>>().join(", ");
+    let rungs = av2_queue::budget::request_sizes().iter().map(|r| r.to_string()).collect::<Vec<_>>().join(", ");
     if with_subtree {
         format!(
             "budget must be one of the ladder rungs ({rungs}) or {SUBTREE_REQUEST_NODES}, which queues up to {SUBTREE_TASK_CAP} searches of {SUBTREE_SEARCH_NODES} below the position"
@@ -553,7 +553,9 @@ fn request(st: &ApiState, req: &Req) -> Resp {
         let subtree = out.out.detail.get("subtree").is_some_and(|v| !v.is_null() && v != &serde_json::Value::Bool(false));
         pairs.push(moves_outcome(subtree, out.task.as_ref(), &route, &moves_reason));
     }
-    if let Some(reason) = refusal_sentence(&status) {
+    // Your own waiting request that does not move: the queue knows why.
+    let own = out.out.detail.get("reason").and_then(|v| v.as_str()).filter(|_| status == "already-requested");
+    if let Some(reason) = own.or(refusal_sentence(&status)) {
         pairs.push(("reason".into(), Json::str(reason)));
     }
     let code = if status == "queue-full-account" { 429 } else { 200 };
@@ -969,13 +971,12 @@ fn my_queue(st: &ApiState, req: &Req) -> Resp {
     let (offset, limit) = my_queue_page(req);
     let guard = st.queue.read().unwrap_or_else(|e| e.into_inner());
     let q = &*guard;
-    let live = |t: &&av2_queue::Task| matches!(t.state, TState::Pending | TState::Leased);
-    let mut own: Vec<&av2_queue::Task> = q.state.tasks().filter(live).filter(|t| t.requested_by == account).collect();
+    let mut own: Vec<&av2_queue::Task> = q.state.live_tasks().filter(|t| t.requested_by == account).collect();
     let total_own = own.len();
     own.sort_by_key(|t| (t.state != TState::Leased, t.background, t.queue_seq, t.id));
     let own: Vec<&av2_queue::Task> = own.into_iter().skip(offset).take(limit).collect();
     let mut backed: Vec<&av2_queue::Task> =
-        q.state.tasks().filter(live).filter(|t| t.requested_by != account && t.also.iter().any(|a| a == &account)).collect();
+        q.state.live_tasks().filter(|t| t.requested_by != account && t.also.iter().any(|a| a == &account)).collect();
     let total_backed = backed.len();
     // Backed rows fill the first page only, after the own rows (offset 0 and
     // the default limit: v1's 200 rows, byte for byte).
@@ -1043,12 +1044,15 @@ fn my_queue_pages(offset: usize, limit: usize, total: usize) -> (usize, usize) {
 /// A my-queue paging parameter: the query string, else (POST) the form.
 /// Anything but a non-negative integer reads as absent (the default).
 fn page_param(req: &Req, name: &str) -> Option<usize> {
-    let raw = match req.query_get(name) {
+    form_or_query(req, name)?.trim().parse::<usize>().ok()
+}
+
+fn form_or_query(req: &Req, name: &str) -> Option<String> {
+    match req.query_get(name) {
         Some(v) => Some(v.to_string()),
         None if req.method == "POST" => req.form().get(name).map(str::to_string),
         None => None,
-    }?;
-    raw.trim().parse::<usize>().ok()
+    }
 }
 
 /// The cap of PENDING requests `account` may hold right now (Q-5.10), as the
@@ -1060,6 +1064,97 @@ fn account_queue_cap(st: &ApiState, account: &str) -> usize {
         Some(p) => av2_queue::env::queue_cap_for(&p.read().unwrap_or_else(|e| e.into_inner()).trusted, account),
         None => av2_queue::consts::REQUEST_QUEUE_MAX,
     }
+}
+
+/// my-results: rows of an answer by default and at most (each row reads the
+/// graph).
+const RESULTS_DEFAULT_LIMIT: usize = 200;
+const RESULTS_MAX_LIMIT: usize = 1_000;
+/// How far back the first call of a script reaches, by default and at most.
+const RESULTS_FIRST: i64 = 3_600_000;
+const RESULTS_FURTHEST: i64 = 6 * 3_600_000;
+/// A request can reach the log this long after the time it ended with: a
+/// landing ends the ones it covers with the time its search came in.
+const RESULTS_LATE: i64 = 30 * 60_000;
+
+/// `GET|POST /atomicdb/api/my-results` (4.5; math_god, 29-Dec-2026): the
+/// account's requests that finished after `since`, in the order of the log,
+/// each with what `api/query` says of its position now.
+///
+/// The answer's `until` is the next call's `since`: `<Unix ms>-<frame>`.  The
+/// frame decides, so nothing is missed or told twice, and it stays before the
+/// first search that still waits to be written into the tree; the time only
+/// says how far back to look, and never passes the frame's.
+fn my_results(st: &ApiState, req: &Req) -> Resp {
+    let account = match account_of(st, req) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let now = st.now();
+    let since = form_or_query(req, "since").map(|s| match s.trim().split_once('-') {
+        Some((ms, frame)) => Some((ms.parse::<i64>().ok()?.saturating_sub(RESULTS_LATE), frame.parse::<u64>().ok()?)),
+        None => Some((s.trim().parse::<i64>().ok()?.saturating_add(1), 0)),
+    });
+    let (from, after) = match since {
+        None => (now - RESULTS_FIRST, 0),
+        Some(Some((from, after))) if (now - RESULTS_FURTHEST - RESULTS_LATE..=now + RESULTS_LATE).contains(&from) => (from, after),
+        Some(_) => {
+            return Resp::error(400, "since must be the until of the last answer, or a Unix time in milliseconds of the last 6 hours");
+        }
+    };
+    let limit = page_param(req, "limit").unwrap_or(RESULTS_DEFAULT_LIMIT).clamp(1, RESULTS_MAX_LIMIT);
+    let none = || Resp::error(503, "the finished requests are not available now");
+    let Some(meta) = &st.meta else { return none() };
+    // In this order: what the projection has, the submits in flight, the
+    // searches that wait to land.  One never leaves a list before it is in
+    // the next.
+    let (Ok(clock), Ok(applied)) = (meta.clock_ms(), meta.applied_seq()) else { return none() };
+    let coming = st.drain.oldest();
+    let (upto, at) = match coming.into_iter().chain(st.landings.oldest()).min() {
+        Some((first, received)) if first <= applied => (first.saturating_sub(1), clock.min(received)),
+        _ => (applied, clock),
+    };
+    let upto = upto.max(after);
+    let (tasks, end) = match meta.finished_of(&account, from, after, upto, limit) {
+        Ok(found) => found,
+        Err(e) => {
+            eprintln!("av2-api: my-results: {e}");
+            return none();
+        }
+    };
+    let guard = st.queue.read().unwrap_or_else(|e| e.into_inner());
+    let rows: Vec<Json> = st.reader.read(|g| {
+        let src = StoreSource { g, q: &guard.state, names: None, proofs: None };
+        let mut budget = av2_view::lines::LineBudget::default();
+        let row = |t: &av2_projection::query::TaskRow| {
+            let id = by_key(g, t.key.as_deref()?)?;
+            let mut row: Vec<(String, Json)> = vec![
+                ("task_id".into(), Json::Int(t.id as i64)),
+                ("completed".into(), Json::Int(t.completed?)),
+                ("budget_nodes".into(), Json::Int(t.budget_nodes as i64)),
+                ("nodes_searched".into(), Json::Int(t.nodes_searched as i64)),
+                ("backed".into(), Json::Bool(t.requested_by != account)),
+                ("moves".into(), Json::str(t.route.clone())),
+            ];
+            row.extend(av2_view::query::result_block(&src, id, &mut budget));
+            Some(Json::Obj(row))
+        };
+        tasks.iter().filter_map(row).collect()
+    });
+    drop(guard);
+    // While there is more, or nothing new was covered, the rest can be as old
+    // as what was asked for.
+    let more = end < upto;
+    let until = if more || end == after { from + RESULTS_LATE } else { at.max(from) };
+    Resp::json(
+        200,
+        &obj(vec![
+            ("account", Json::str(account)),
+            ("results", Json::Arr(rows)),
+            ("until", Json::str(format!("{until}-{end}"))),
+            ("more", Json::Bool(more)),
+        ]),
+    )
 }
 
 /// `contributors.ONLINE_SECONDS`.
@@ -1095,9 +1190,17 @@ fn my_workers(st: &ApiState, req: &Req) -> Resp {
     let q = &*guard;
     let now = st.now();
     let mut rows: Vec<(bool, i64, String, Json)> = Vec::new();
+    // One walk over the queue for all the machines, not one for each.
+    let mut finished: std::collections::HashMap<&str, Vec<&av2_queue::Task>> =
+        q.state.pings().filter(|((_, u), _)| u == &account).map(|((m, _), _)| (m.as_str(), Vec::new())).collect();
+    for t in q.state.tasks().filter(|t| t.state == TState::Completed) {
+        if let Some(v) = finished.get_mut(t.machine.as_str()) {
+            v.push(t);
+        }
+    }
     for ((machine, user), p) in q.state.pings().filter(|((_, u), _)| u == &account) {
         let _ = user;
-        let done: Vec<&av2_queue::Task> = q.state.tasks().filter(|t| t.state == TState::Completed && &t.machine == machine).collect();
+        let done: Vec<&av2_queue::Task> = finished.remove(machine.as_str()).unwrap_or_default();
         let day: Vec<&&av2_queue::Task> = done.iter().filter(|t| t.completed.is_some_and(|c| c >= now - 86_400_000)).collect();
         let hour: Vec<&&av2_queue::Task> = done
             .iter()

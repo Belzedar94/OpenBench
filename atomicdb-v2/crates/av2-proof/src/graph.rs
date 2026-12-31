@@ -53,6 +53,16 @@ pub trait ProofGraph {
     fn reply_fallback_cp(&self, id: PosId) -> Option<i32> {
         self.known_cp(id)
     }
+    /// The number of pieces of a position (`None`: its board is not known).
+    /// Only the display-only entropy reads it.
+    fn pieces(&self, _id: PosId) -> Option<u32> {
+        None
+    }
+    /// The number of pieces after the move `parent -> e`, read from the
+    /// parent's board: the pieces of `e.child`.
+    fn pieces_after(&self, _parent: PosId, e: &Edge) -> Option<u32> {
+        self.pieces(e.child)
+    }
     /// Out-edges in v1 edge-id order (the order the store keeps).
     fn out_edges(&self, id: PosId, out: &mut Vec<Edge>);
     /// Whether the position's move list is complete (`Position.expanded`).
@@ -130,6 +140,12 @@ impl<G: GraphRead + ?Sized> ProofGraph for G {
         // position has no eval of its own.
         let c = self.core(id);
         last.or((c.eval_cp != NO_CP).then_some(c.eval_cp as i32)).or_else(|| c.backed().map(i32::from))
+    }
+    fn pieces(&self, id: PosId) -> Option<u32> {
+        self.packed(id).pieces()
+    }
+    fn pieces_after(&self, parent: PosId, e: &Edge) -> Option<u32> {
+        self.packed(parent).pieces_after(e.mv).or_else(|| self.packed(e.child).pieces())
     }
     #[inline]
     fn out_edges(&self, id: PosId, out: &mut Vec<Edge>) {

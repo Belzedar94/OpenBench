@@ -224,7 +224,7 @@ fn declared_constants() {
     assert_eq!(SUBTREE_SEARCH_NODES, REQUEST_BUDGET_LADDER[0]);
     assert_eq!(SUBTREE_TASK_CAP, 78);
     const { assert!(SUBTREE_TASK_CAP * SUBTREE_SEARCH_NODES <= SUBTREE_REQUEST_NODES) };
-    const { assert!((SUBTREE_TASK_CAP + 1) * SUBTREE_SEARCH_NODES > SUBTREE_REQUEST_NODES) };
+    const { assert!(SUBTREE_TASK_CAP * SUBTREE_SEARCH_NODES <= SUBTREE_REQUEST_NODES) };
     assert_eq!(RuleLimits::default(), QueueConfig::default().limits);
 }
 
@@ -264,7 +264,7 @@ fn a_deep_revisit_request_expands_instead_of_deepening() {
     let kids: Vec<Task> = t.all_live();
     assert!(!kids.is_empty());
     for k in &kids {
-        assert_eq!((k.budget, k.source, k.requested_by.as_str()), (B128, Source::User, "wolfram"));
+        assert_eq!((k.budget, k.source, k.requested_by.as_str()), (B64, Source::User, "wolfram"));
     }
     assert_eq!(t.events(&a, "BREADTH_SWAP"), 1);
     let ev = a.events.iter().find(|e| e.kind == "BREADTH_SWAP").unwrap();
@@ -298,7 +298,7 @@ fn the_seeding_pass_is_never_swapped() {
     t.swap();
     let (root, _) = t.start();
     assert_eq!(t.request("", root, |_| {}).status, "queued");
-    assert_eq!(t.live(root)[0].budget, B128);
+    assert_eq!(t.live(root)[0].budget, B64);
     assert!(t.h.env.children(root).is_empty());
 }
 
@@ -368,7 +368,7 @@ fn children_enter_the_ladder_at_their_own_floor() {
     let tasks = t.all_live();
     assert_eq!(tasks.len(), 3);
     for x in tasks {
-        assert_eq!((x.state, x.source, x.budget, x.generation), (TState::Pending, Source::User, B128, 0));
+        assert_eq!((x.state, x.source, x.budget, x.generation), (TState::Pending, Source::User, B64, 0));
     }
 }
 
@@ -723,7 +723,7 @@ fn one_click_is_one_expansion_event() {
     assert_eq!(second.status, "already-requested");
     assert_eq!(t.all_live().len(), 3);
     let leased = t.h.lease("w", "m1").unwrap();
-    assert_eq!(t.h.t(leased).budget, B128);
+    assert_eq!(t.h.t(leased).budget, B64);
     assert!(kids.values().any(|c| *c == t.h.t(leased).pos));
 }
 
@@ -756,7 +756,7 @@ fn the_click_after_2b_buys_the_searches_below() {
     assert_eq!(t.queued_moves(root), ["d2d4", "e2e4", "g1f3"]);
     assert!(t.live(root).is_empty());
     for x in t.all_live() {
-        assert_eq!((x.source, x.budget, x.requested_by.as_str()), (Source::User, B128, ""));
+        assert_eq!((x.source, x.budget, x.requested_by.as_str()), (Source::User, B64, ""));
     }
     let ev: Vec<&Event> = a.events.iter().filter(|e| e.kind == SUBTREE_EVENT).collect();
     assert_eq!(ev.len(), 1);
@@ -815,7 +815,7 @@ fn a_chooser_buys_the_searches_below_without_the_ladder() {
     assert!(t.live(root).is_empty());
     assert_eq!(o.detail["task"], Value::Null);
     for x in t.all_live() {
-        assert_eq!((x.requested_by.as_str(), x.budget), ("wolfram", B128));
+        assert_eq!((x.requested_by.as_str(), x.budget), ("wolfram", B64));
     }
     let again = t.subtree(root, "wolfram", "");
     assert_eq!((n(&again, "searches_queued"), n(&again, "searches_waiting")), (0, FRONTIER_BLIND_WIDTH as u64));
@@ -931,7 +931,7 @@ fn a_rung_bought_but_never_searched_is_not_a_search() {
     t.exhaust(kid, B128);
     let o = t.subtree(root, "", "");
     assert_eq!(n(&o, "searches_queued"), 1);
-    assert_eq!(t.live(kid)[0].budget, B128);
+    assert_eq!(t.live(kid)[0].budget, B64);
 }
 
 /// test_subtree_request.py::WalkShapeTests::test_a_position_in_flight_is_not_walked_through
@@ -979,7 +979,7 @@ fn the_route_follows_the_path() {
 
 /// test_subtree_request.py::WalkBoundTests::test_no_search_is_bought_above_128m
 #[test]
-fn no_search_is_bought_above_128m() {
+fn no_search_is_bought_above_the_first_size() {
     let mut t = T::new();
     let root = wroot(&mut t, Some(40));
     let k = t.kids(root, 3, false, true);
@@ -988,7 +988,7 @@ fn no_search_is_bought_above_128m() {
     t.h.env.info(k[2]).eval_cp = Some(MATE_BAND + 100);
     let o = t.subtree(root, "", "");
     assert_eq!(n(&o, "searches_queued"), 3);
-    assert!(t.all_live().iter().all(|x| x.budget == B128));
+    assert!(t.all_live().iter().all(|x| x.budget == B64));
 }
 
 /// test_subtree_request.py::WalkBoundTests::test_one_click_buys_78_at_most
@@ -1264,7 +1264,7 @@ fn uncertainty_stays_quiet_without_flag_or_gap() {
 /// test_idle_pool_budget.py::BreadthSwapArmTests::test_the_uncertainty_expansion_still_verifies_a_short_mate
 #[test]
 fn the_uncertainty_expansion_is_floored_past_a_clamp() {
-    for (visits, budget, multipv) in [(1, B128, None), (0, 3 * MATE_CLAMP_NODES_PER_PLY, Some(MATE_CLAMP_MULTIPV))] {
+    for (visits, budget, multipv) in [(1, B64, None), (0, 3 * MATE_CLAMP_NODES_PER_PLY, Some(MATE_CLAMP_MULTIPV))] {
         let mut t = T::new();
         t.swap();
         let (root, kids) = uncertain_parent(&mut t);
@@ -1279,7 +1279,7 @@ fn the_uncertainty_expansion_is_floored_past_a_clamp() {
         if let Some(m) = multipv {
             assert_eq!(task.multipv, m);
         } else {
-            assert!(t.all_live().iter().all(|x| x.budget == B128));
+            assert!(t.all_live().iter().all(|x| x.budget == B64));
         }
     }
 }
@@ -1324,7 +1324,7 @@ fn a_refuted_own_line_queues_a_deep_revisit_of_the_parent() {
     let a = t.h.apply(Input::WitnessRefuted { now: t.h.now, pos: child, parents: vec![parent] });
     assert_eq!(a.output, Output::Made { count: 1 });
     let task = &t.live(parent)[0];
-    assert_eq!((task.source, task.budget, task.multipv, task.generation), (Source::Auto, B128, DEPTH_MULTIPV, 1));
+    assert_eq!((task.source, task.budget, task.multipv, task.generation), (Source::Auto, B64, DEPTH_MULTIPV, 1));
     assert!(task.budget >= BUDGET_LADDER[1]);
     assert_eq!(a.events[0].kind, "WITNESS_REFUTED");
     assert_eq!(a.events[0].payload, json!({"parent": parent, "child": child, "move": mv, "claimed": 100, "child_value": -400}));

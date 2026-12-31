@@ -10,14 +10,22 @@
 //!
 //! Layout: a page of header, then 8 bytes a position, by id, written whole
 //! (one atomic store), so a reader never sees half an entry.
+//!
+//! With another rule ([`Shown::set_old_counts`]) every entry changes at once,
+//! so `av2-shown` fills a second file and puts it in the place of the first
+//! when it is whole.  A reader keeps the evals it has until
+//! [`Shown::follow`] finds that file: no page mixes the two.
 
-use av2_model::record::NO_CP;
+use crate::old_net;
+use av2_model::record::{F_NEW_NET, NO_CP};
 use av2_model::{Core, Move};
 use memmap2::{MmapOptions, MmapRaw};
 use std::fs::OpenOptions;
 use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const MAGIC: u64 = u64::from_le_bytes(*b"av2shwn1");
 const HEADER: u64 = 4096;
@@ -35,6 +43,8 @@ pub struct Entry {
 pub struct Shown {
     map: MmapRaw,
     capacity: u64,
+    /// The file that took this one's place.
+    next: OnceLock<Box<Shown>>,
 }
 
 // Every access is an atomic load or store of one aligned word.
@@ -52,7 +62,11 @@ impl Shown {
         }
         let s = Shown::of(MmapOptions::new().map_raw(&file)?);
         match s.word(0).load(Ordering::Acquire) {
-            0 => s.word(0).store(MAGIC, Ordering::Release),
+            0 => {
+                let born = SystemTime::now().duration_since(UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
+                s.word(5).store(born, Ordering::Release);
+                s.word(0).store(MAGIC, Ordering::Release);
+            }
             MAGIC => {}
             _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "not a file of shown evals")),
         }
@@ -74,7 +88,44 @@ impl Shown {
 
     fn of(map: MmapRaw) -> Shown {
         let capacity = (map.len() as u64 - HEADER) / 8;
-        Shown { map, capacity }
+        Shown { map, capacity, next: OnceLock::new() }
+    }
+
+    /// The evals to read now: this file's, or those of the last one that
+    /// took its place.
+    #[inline]
+    pub fn now(&self) -> &Shown {
+        let mut s = self;
+        while let Some(next) = s.next.get() {
+            s = next;
+        }
+        s
+    }
+
+    /// Looks whether another whole file is at `path` by now, and reads that
+    /// one from here on ([`Shown::now`]).
+    pub fn renew(&self, path: &Path) -> io::Result<bool> {
+        let (at, new) = (self.now(), Shown::open(path)?);
+        if new.word(5).load(Ordering::Acquire) == at.word(5).load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        Ok(at.next.set(Box::new(new)).is_ok())
+    }
+
+    /// Looks for another file at `path` every `every`, as long as somebody
+    /// reads this one ([`Shown::renew`]); `new` is told of each.
+    pub fn follow(self: &Arc<Self>, path: &Path, every: Duration, new: impl Fn(&Shown) + Send + 'static) -> io::Result<()> {
+        let (seen, path) = (Arc::downgrade(self), path.to_path_buf());
+        let look = move || {
+            loop {
+                std::thread::sleep(every);
+                let Some(s) = seen.upgrade() else { return };
+                if s.renew(&path).unwrap_or(false) {
+                    new(s.now());
+                }
+            }
+        };
+        std::thread::Builder::new().name("av2-shown-file".into()).spawn(look).map(|_| ())
     }
 
     fn word(&self, i: u64) -> &AtomicU64 {
@@ -122,11 +173,34 @@ impl Shown {
     pub fn complete(&self) {
         self.word(3).store(1, Ordering::Release);
     }
+    pub fn is_complete(&self) -> bool {
+        self.word(3).load(Ordering::Acquire) == 1
+    }
+
+    /// What an eval that only the old net gave counts as in this file
+    /// (`old_net`): 120, divided by 1.2; 100, as itself.  The readers of the
+    /// file read every other eval the same way.
+    pub fn old_counts(&self) -> i32 {
+        self.word(4).load(Ordering::Relaxed).clamp(100, 1_000) as i32
+    }
+    pub fn set_old_counts(&self, percent: i32) {
+        self.word(4).store(percent.max(100) as u64, Ordering::Release);
+    }
+
+    /// What the own eval of `c` (`flag` [`F_NEW_NET`]) or the lines it keeps
+    /// (`F_NEW_LINES`) are divided by, if they are.
+    #[inline]
+    pub fn divided(&self, c: &Core, flag: u16) -> Option<i32> {
+        Some(self.old_counts()).filter(|&p| p > 100 && !c.flag(flag))
+    }
 
     /// `c` as a reader of the shown evals sees it.
     #[inline]
     pub fn on(&self, id: u64, mut c: Core) -> Core {
         if c.is_open() {
+            if let Some(percent) = self.divided(&c, F_NEW_NET) {
+                c.eval_cp = old_net::counts(percent, c.eval_cp);
+            }
             let e = self.get(id).unwrap_or(Entry { eval: NO_CP, mv: Move::NONE, plies: 0 });
             (c.backed_eval, c.backed_move, c.backed_plies) = (e.eval, e.mv, e.plies);
         }
@@ -161,8 +235,68 @@ mod tests {
         let mut won = stored;
         won.set_status(Status::WhiteWin, Closure::Minimax, Proof::None);
         assert_eq!(r.on(5, won), won, "a proven one is left alone");
+        // The old net's evals count divided once the file says so.
+        w.set_old_counts(120);
+        assert_eq!((r.on(5, stored).eval_cp, r.on(5, stored).backed_eval, r.on(5, won)), (42, -321, won));
+        let new = Core { flags: stored.flags | F_NEW_NET, ..stored };
+        assert_eq!(r.on(6, new).eval_cp, 50);
         // The writer changes it under an open reader.
         w.put(5, None);
         assert_eq!(r.get(5), None);
+    }
+
+    #[test]
+    fn a_file_grows_and_keeps_its_evals() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shown");
+        let e = |eval| Some(Entry { eval, mv: Move(7), plies: 1 });
+        let w = Shown::create(&path, 100).unwrap();
+        w.put(99, e(5));
+        w.stamp(12, 34);
+        w.complete();
+        drop(w);
+        // As at a start: with more room, and later with less.
+        for room in [1_000, 10] {
+            let w = Shown::create(&path, room).unwrap();
+            assert_eq!((w.capacity(), w.get(99), w.stamped(), w.is_complete()), (1_000, e(5), (12, 34), true));
+            w.put(900, e(6));
+        }
+        let r = Shown::open(&path).unwrap();
+        assert_eq!((r.get(99), r.get(900), r.get(901), r.get(1_000)), (e(5), e(6), None, None));
+    }
+
+    #[test]
+    fn a_reader_goes_on_with_the_file_that_took_its_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let (one, two) = (dir.path().join("one"), dir.path().join("two"));
+        let old = Shown::create(&one, 10).unwrap();
+        let e = |eval| Some(Entry { eval, mv: Move(7), plies: 1 });
+        old.put(3, e(600));
+        old.complete();
+        let r = Shown::open(&one).unwrap();
+        assert!(!r.renew(&one).unwrap(), "the same file");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let new = Shown::create(&two, 10).unwrap();
+        new.set_old_counts(120);
+        assert!(r.renew(&two).is_err(), "not whole yet");
+        assert_eq!((r.now().get(3), r.now().old_counts()), (e(600), 100));
+        new.put(3, e(500));
+        new.complete();
+        assert_eq!(r.now().get(3), e(600), "until somebody looks");
+        assert!(r.renew(&two).unwrap() && !r.renew(&two).unwrap());
+        assert_eq!((r.now().get(3), r.now().old_counts()), (e(500), 120));
+        new.put(3, e(499));
+        assert_eq!(r.now().get(3), e(499));
+
+        // One that follows the place finds it by itself.
+        let place = dir.path().join("place");
+        Shown::create(&place, 10).unwrap().complete();
+        let r = Arc::new(Shown::open(&place).unwrap());
+        let (tell, told) = std::sync::mpsc::channel();
+        r.follow(&place, Duration::from_millis(5), move |s| tell.send(s.old_counts()).unwrap()).unwrap();
+        if std::fs::rename(&two, &place).is_ok() {
+            assert_eq!(told.recv_timeout(Duration::from_secs(20)).unwrap(), 120);
+            assert_eq!(r.now().get(3), e(499));
+        }
     }
 }

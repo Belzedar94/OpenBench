@@ -1,23 +1,70 @@
 <!-- title: Contributing and attribution · AtomicDB docs -->
-<h2 id="contributing">Contributing and attribution</h2>
-<p class="docs-lead">You can help with or without hardware, and every analysis
-is credited to the account that delivered it.</p>
+<h2 id="contributing">Run a worker</h2>
+<p class="docs-lead">A worker lets your computer analyze positions for
+AtomicDB.</p>
+<!--browser-->
+<h3 id="browser">In the browser</h3>
+<div class="browserwork" id="browserwork" data-engine="__ENGINE_BASE__" data-emb="__ENGINE_MB__"></div>
+<p>Keep this page open. It uses half of your cores.</p>
+<h3 id="install">Install it</h3>
+<!--/browser-->
+<p>You need <a href="https://www.python.org/downloads/">Python 3</a> and
+<a class="worker-account" href="/register/">an account</a>. Open a terminal and
+paste this:</p>
+<div class="worker-cmd" data-os="windows">
+<p class="worker-os">Windows</p>
+<div class="raw"><div class="rawline">curl.exe -O https://belzedar.duckdns.org/atomicdb/engines/atomicdb_worker.py</div><div class="rawline">python -m pip install requests chess</div><div class="rawline">python atomicdb_worker.py -U <span class="worker-user">your_user</span> -T 8</div></div>
+</div>
+<div class="worker-cmd" data-os="other">
+<p class="worker-os">Mac and Linux</p>
+<div class="raw"><div class="rawline">curl -O https://belzedar.duckdns.org/atomicdb/engines/atomicdb_worker.py</div><div class="rawline">python3 -m pip install requests chess</div><div class="rawline">python3 atomicdb_worker.py -U <span class="worker-user">your_user</span> -T 8</div></div>
+</div>
+<button class="worker-other" type="button" hidden>Other systems</button>
+<p>The worker asks for your password. The number after <code>-T</code> is how
+many CPU threads you give. Stop it with Ctrl+C.
+<a href="/atomicdb/docs/method/#worker">All the options</a>.</p>
+<script>
+(function () {
+  var name = document.querySelector(".identity-user");
+  if (name) {
+    document.querySelectorAll(".worker-user").forEach(function (s) { s.textContent = name.textContent.trim(); });
+    var account = document.querySelector(".worker-account");
+    if (account) account.replaceWith("your account");
+  }
+  // One block at first, the one of this computer (Max, 30-Dec-2026).
+  var here = /Windows/.test(navigator.userAgent) ? "windows" : "other";
+  var rest = document.querySelectorAll(".worker-cmd:not([data-os=" + here + "])");
+  var others = document.querySelector(".worker-other");
+  rest.forEach(function (box) { box.hidden = true; });
+  others.hidden = false;
+  others.addEventListener("click", function () {
+    rest.forEach(function (box) { box.hidden = false; });
+    others.remove();
+  });
+  if (!navigator.clipboard || !window.isSecureContext) return;
+  document.querySelectorAll(".worker-cmd").forEach(function (box) {
+    var b = document.createElement("button");
+    var text = Array.from(box.querySelectorAll(".rawline"), function (l) { return l.textContent; }).join("\n");
+    b.type = "button"; b.className = "worker-copy"; b.textContent = "Copy";
+    b.addEventListener("click", function () {
+      navigator.clipboard.writeText(text).then(function () {
+        b.textContent = "Copied";
+        setTimeout(function () { b.textContent = "Copy"; }, 1500);
+      });
+    });
+    box.querySelector(".worker-os").append(b);
+  });
+}());
+</script>
 
-<h3 id="ways">Two ways to help</h3>
-<ul>
-<li><strong>Without hardware</strong>: every unsolved position has a request
-  button, and that request rides the same queue as everything else. No account
-  or worker needed. See <a href="/atomicdb/docs/method/#request">Request
-  analysis</a>.</li>
-<li><strong>With a computer</strong>: contributing compute needs an account
-  and the worker. The instructions for both are on the
-  <a href="/atomicdb/docs/method/#worker">method page</a>.</li>
-</ul>
+<h3 id="ways">Without a worker</h3>
+<p>Every unsolved position has a request button. You need no account for it. See
+<a href="/atomicdb/docs/method/#request">Request analysis</a>.</p>
 
 <h3 id="attribution">How credit is counted</h3>
 <ul>
 <li>Every completed analysis records the authenticated account that delivered
-  it, and the boards on the front page group by that stamp.</li>
+  it, and the Contributors page groups by that stamp.</li>
 <li>Machine names are chosen by the worker, and two accounts can announce the
   same one, so attribution never rests on a machine name where it can be
   avoided.</li>

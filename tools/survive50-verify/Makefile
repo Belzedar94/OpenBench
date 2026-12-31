@@ -3,11 +3,9 @@
 # THE PIN.  This tool is built against UPSTREAM Fairy-Stockfish, never against
 # our Atomic-Stockfish fork.  That is the whole point: our fork solves and
 # emits certificates, upstream verifies them, and a move generator bug would
-# have to exist identically in both to get past.  pyffish is upstream with a
-# Python skin, so the Python reference in atomicdb/survive.py and this binary
-# share a lineage on purpose -- what is dropped here is the skin, not the
-# second implementation.  Linking this against Atomic-Stockfish would make the
-# verifier worthless.
+# have to exist identically in both to get past.
+# Linking this against Atomic-Stockfish would make the verifier worthless.
+# The server's own check is atomicdb-v2/crates/av2-prepare/src/survive.rs.
 #
 #     repository  https://github.com/fairy-stockfish/Fairy-Stockfish
 #     commit      fb78cb561aa01708338e35b3dc3b65a42149a3c4   (2026-07-01)

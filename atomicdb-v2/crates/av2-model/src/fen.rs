@@ -15,6 +15,7 @@
 //! reference.
 
 use crate::graph::BlobRef;
+use crate::mv::Move;
 
 pub const FEN_SIZE: usize = 36;
 const KIND_NONE: u8 = 0;
@@ -143,6 +144,57 @@ impl PackedFen {
         (self.0[0] == KIND_PACKED).then_some(self.0[1] & 1 == 1)
     }
 
+    /// The piece codes by square (a1 = 0), `None` for blobs and empty entries.
+    fn board(&self) -> Option<[u8; 64]> {
+        if self.0[0] != KIND_PACKED {
+            return None;
+        }
+        let mut b = [0u8; 64];
+        for (at, code) in (0..64).map(|at| (at, (self.0[4 + at / 2] >> ((at % 2) * 4)) & 15)) {
+            // The column goes from rank 8 down.
+            b[(7 - at / 8) * 8 + at % 8] = code;
+        }
+        Some(b)
+    }
+
+    /// The number of pieces on the board (`None` for blobs and empty entries).
+    pub fn pieces(&self) -> Option<u32> {
+        self.board().map(|b| b.iter().filter(|&&c| c != 0).count() as u32)
+    }
+
+    /// The number of pieces after the legal atomic move `mv`: a capture takes
+    /// the piece captured, the capturing one and every piece but pawns next
+    /// to the square where they meet.
+    pub fn pieces_after(&self, mv: Move) -> Option<u32> {
+        let mut b = self.board()?;
+        let count = |b: &[u8; 64]| b.iter().filter(|&&c| c != 0).count() as u32;
+        let (from, to) = (mv.from_sq() as usize, mv.to_sq() as usize);
+        let pawn = |c: u8| c & 7 == 1;
+        let mover = b[from];
+        let en_passant = pawn(mover) && b[to] == 0 && from % 8 != to % 8;
+        // A king that "takes" its own rook castles.
+        let capture = en_passant || (b[to] != 0 && (b[to] ^ mover) & 8 != 0);
+        if !capture {
+            return Some(count(&b));
+        }
+        if en_passant {
+            b[(from / 8) * 8 + to % 8] = 0;
+        }
+        b[from] = 0;
+        b[to] = 0;
+        let (r, f) = ((to / 8) as i32, (to % 8) as i32);
+        for (dr, df) in [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)] {
+            let (nr, nf) = (r + dr, f + df);
+            if (0..8).contains(&nr) && (0..8).contains(&nf) {
+                let at = (nr * 8 + nf) as usize;
+                if !pawn(b[at]) {
+                    b[at] = 0;
+                }
+            }
+        }
+        Some(count(&b))
+    }
+
     fn unpack(&self) -> Option<String> {
         if self.0[0] != KIND_PACKED {
             return None;
@@ -223,6 +275,25 @@ mod tests {
             let p = PackedFen::pack(fen).unwrap_or_else(|| panic!("{fen}"));
             assert_eq!(p.slot(), FenSlot::Text(fen.to_string()));
         }
+    }
+
+    #[test]
+    fn counts_the_pieces_before_and_after_a_move() {
+        let after = |fen: &str, mv: &str| PackedFen::pack(fen).unwrap().pieces_after(Move::parse(mv).unwrap()).unwrap();
+        let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+        assert_eq!(PackedFen::pack(start).unwrap().pieces(), Some(32));
+        assert_eq!(after(start, "g1f3"), 32);
+        // Nxf7: the knight, the pawn, and the king, bishop and knight next to them.
+        let nxf7 = "rnbqkbnr/pppppppp/8/6N1/8/8/PPPPPPPP/RNBQKB1R w KQkq - 0 1";
+        assert_eq!(after(nxf7, "g5f7"), 32 - 2 - 3);
+        // En passant: both pawns, and the knight next to d6; pawns stay.
+        let ep = "4k3/2p5/4n3/3pP3/8/8/8/4K3 w - d6 0 1";
+        assert_eq!(PackedFen::pack(ep).unwrap().pieces(), Some(6));
+        assert_eq!(after(ep, "e5d6"), 3);
+        // Castling takes nothing, in either notation.
+        assert_eq!(after("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", "e1g1"), 6);
+        assert_eq!(after("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", "e1h1"), 6);
+        assert_eq!((PackedFen::default().pieces(), PackedFen::default().pieces_after(Move::NONE)), (None, None));
     }
 
     #[test]

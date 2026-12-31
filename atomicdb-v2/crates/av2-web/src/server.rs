@@ -188,8 +188,8 @@ pub struct Req {
     pub query: HashMap<String, String>,
     /// Path parameters in order (`<key>`, `<username>`...).
     pub params: Vec<String>,
-    /// The visitor, for the few pages that differ by account (their cache
-    /// key carries the account id).
+    /// The visitor, for the few pages that differ by account: the cache key
+    /// carries the account id.
     pub user: Option<User>,
 }
 
@@ -323,7 +323,8 @@ pub(crate) fn respond(state: &AppState, h: &HeaderMap, uri: &Uri, c: &Cached, st
             // The count stops at `UNSEEN_CAP`, so the rows count as well.
             let unseen = id.notices.as_ref().map_or(0, |n| n.unseen);
             let bell = id.notices.iter().flat_map(|n| &n.rows).fold(0u64, |a, r| {
-                xxhash_rust::xxh3::xxh3_64_with_seed(r.key.as_bytes(), a.wrapping_mul(2).wrapping_add(u64::from(r.seen)))
+                let a = xxhash_rust::xxh3::xxh3_64_with_seed(r.key.as_bytes(), a.wrapping_mul(2).wrapping_add(u64::from(r.seen)));
+                xxhash_rust::xxh3::xxh3_64_with_seed(r.what.as_bytes(), a)
             });
             let pending = id.suggestions_pending.map_or(String::new(), |p| format!("-s{p}"));
             let etag = format!("{}-u{}-n{unseen}-{bell:x}{pending}\"", c.etag.trim_end_matches('"'), u.id);
@@ -374,7 +375,7 @@ fn serve(state: &Shared, h: &HeaderMap, uri: &Uri, route: Route, req: Req) -> Re
         Output::Nav => format!("nav:{}", req.path),
         Output::Standalone => format!("raw:{}", req.path),
     };
-    if route.policy == Policy::PerAccount {
+    if route.policy == Policy::PerAccount || req.user.is_some() {
         ckey.push_str(&format!("#u{}", req.user.as_ref().map(|u| u.id).unwrap_or(0)));
     }
     let version_ms = ms(started.elapsed());
@@ -455,8 +456,10 @@ pub(crate) fn is_key(k: &str) -> bool {
 fn render_explore(s: &AppState, r: &Req) -> (Page, StatusCode) {
     let k = r.param(0);
     let route = route_of(&r.query);
-    // The suggestion box's answer (`suggest/<key>/` comes back with it).
-    let suggested = r.query.get("suggested").map(String::as_str).unwrap_or("");
+    // What the page's boxes answered (`suggest/<key>/` and `describe/<key>/`
+    // come back with it).
+    let word = |name: &str| r.query.get(name).map(String::as_str).unwrap_or("");
+    let answers = pages::explore::Answers { suggested: word("suggested"), described: word("described") };
     match is_key(k).then(|| s.site.explorer(k, &route)).flatten() {
         Some(e) => {
             // v1 `active_ucis`: the links of the page (rows, board, goto,
@@ -467,7 +470,7 @@ fn render_explore(s: &AppState, r: &Req) -> (Page, StatusCode) {
             // carry a broken route, and `goto` then refused the move with
             // "move path contains an illegal Atomic move" (opabinia, 30-Nov).
             let route = active_route(&e);
-            render_explore_with(s, r, e, &route, suggested)
+            render_explore_with(s, r, e, &route, answers)
         }
         None => (pages::missing(None), StatusCode::NOT_FOUND),
     }
@@ -479,7 +482,13 @@ fn active_route(e: &crate::read::ExplorerView) -> Vec<String> {
     if e.line_from_root { e.line.iter().map(|s| s.uci.clone()).collect() } else { Vec::new() }
 }
 
-fn render_explore_with(s: &AppState, r: &Req, e: crate::read::ExplorerView, route: &[String], suggested: &str) -> (Page, StatusCode) {
+fn render_explore_with(
+    s: &AppState,
+    r: &Req,
+    e: crate::read::ExplorerView,
+    route: &[String],
+    answers: pages::explore::Answers<'_>,
+) -> (Page, StatusCode) {
     let k = r.param(0);
     match &r.user {
         // A signed-in visitor's own parts (`pages::viewer`).
@@ -487,10 +496,12 @@ fn render_explore_with(s: &AppState, r: &Req, e: crate::read::ExplorerView, rout
             let viewer = pages::explore::Viewer {
                 v: s.site.viewer(k, &u.username, u.is_staff),
                 receipt: pages::contributor::queue_receipt(&r.query, true),
+                name: u.username.clone(),
+                staff: u.is_staff,
             };
-            (pages::explore::render_full(e, route, Some(&viewer), suggested), StatusCode::OK)
+            (pages::explore::render_full(e, route, Some(&viewer), answers), StatusCode::OK)
         }
-        None => (pages::explore::render_full(e, route, None, suggested), StatusCode::OK),
+        None => (pages::explore::render_full(e, route, None, answers), StatusCode::OK),
     }
 }
 
@@ -509,7 +520,10 @@ fn mark_visit(s: &AppState, user: &User, key: &str) {
 /// cache entry per account and URL, the anonymous copy stays shared).
 fn explore_req(s: &AppState, h: &HeaderMap, uri: &Uri, q: HashMap<String, String>, key: String, output: Output) -> (Route, Req) {
     let user = account(s, h);
-    if let Some(u) = &user {
+    // A page loaded before the click (explore-nav.js) is not a visit yet.
+    if let Some(u) = &user
+        && !h.contains_key("x-early")
+    {
         mark_visit(s, u, &key);
     }
     let policy = if user.is_some() { Policy::PerAccount } else { Policy::Fresh };
@@ -526,7 +540,19 @@ async fn explore(
     uri: Uri,
 ) -> Response<Body> {
     let (route, r) = explore_req(&s, &h, &uri, q, key, Output::Html);
-    serve(&s, &h, &uri, route, r)
+    let page = serve(&s, &h, &uri, route, r);
+    let threads = crate::pages::explore::prove_here().is_some() || crate::pages::explore::search_here().is_some();
+    if threads { isolated(page) } else { page }
+}
+
+/// The page may share memory with its workers, which the threads of provari and
+/// of the engine need (prove-here.js).  In exchange the browser refuses what other sites do not
+/// offer on purpose, and the position page asks other sites for nothing.
+fn isolated(mut page: Response<Body>) -> Response<Body> {
+    let h = page.headers_mut();
+    h.insert("cross-origin-opener-policy", HeaderValue::from_static("same-origin"));
+    h.insert("cross-origin-embedder-policy", HeaderValue::from_static("require-corp"));
+    page
 }
 
 /// `nav/explore/<key>/`: the explorer page as JSON, for explore-nav.js.
@@ -685,6 +711,32 @@ async fn queue_bump(State(s): State<Shared>, Path(id): Path<u64>, h: HeaderMap, 
     }
 }
 
+/// `queue/batch/<id>/`: a whole batch of the account's waiting requests to
+/// the front of its own queue (`action=front`) or withdrawn
+/// (`action=withdraw`).  Max, 27-Dec-2026.
+async fn queue_batch(State(s): State<Shared>, Path(id): Path<u64>, h: HeaderMap, body: Bytes) -> Response<Body> {
+    let (u, f) = match gate(&s, &h, &body, false) {
+        Gate::Ok(u, f) => (u, f),
+        Gate::Answer(r) => return r,
+    };
+    let front = match f.get("action").map(String::as_str) {
+        Some("front") => true,
+        Some("withdraw") => false,
+        _ => return json_response(StatusCode::BAD_REQUEST, serde_json::json!({"status": "bad-request"})),
+    };
+    let Some(w) = &s.writer else { return busy(WriteError::Unsupported) };
+    let tasks = s.site.batch_waiting(&u.username, id);
+    let done = match w.queue(&u.username, QueueWrite::Batch { tasks, front }) {
+        Ok(QueueAnswer::Front(n)) => format!("?front={n}"),
+        Ok(QueueAnswer::Cleared { withdrawn, handed, left: 0, .. }) => format!("?cleared={withdrawn}&handed={handed}"),
+        Ok(QueueAnswer::Cleared { withdrawn, handed, left, .. }) => format!("?cleared={withdrawn}&handed={handed}&left={left}"),
+        Ok(_) => String::new(),
+        Err(e) if front => return busy(e),
+        Err(_) => "?clear_failed=1".into(),
+    };
+    redirect(StatusCode::FOUND, &crate::write::own_queue_page(f.get("back").map(String::as_str), &u.username, &done))
+}
+
 /// v1 `api_queue_cancel` (and its undo): back with `?<status>=<id>`.
 async fn queue_cancel(State(s): State<Shared>, Path(id): Path<u64>, h: HeaderMap, body: Bytes) -> Response<Body> {
     let (u, f) = match gate(&s, &h, &body, false) {
@@ -798,6 +850,9 @@ fn backlog_gate(s: &AppState, h: &HeaderMap, body: &Bytes) -> Result<BacklogCall
     }
 }
 
+/// How long one click keeps adopting.
+const ADOPT_TIME: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// v1 `backlog.api_adopt`: the box's Adopt buttons.  Back to the queue page
 /// with the outcome in the query (`?adopt=&backlog=&n=&dropped=#backlog`),
 /// or JSON with `format=json`.
@@ -809,11 +864,38 @@ async fn queue_adopt(State(s): State<Shared>, h: HeaderMap, body: Bytes) -> Resp
     let Some(w) = &s.writer else { return busy(WriteError::Unsupported) };
     let backlog = f.get("backlog").cloned().unwrap_or_default();
     let size = f.get("size").and_then(|v| py_int(v)).unwrap_or(0);
-    let (status, adopted, dropped) = match w.queue(&u.username, QueueWrite::Adopt { backlog: backlog.clone(), size }) {
-        Ok(QueueAnswer::Adopted { status, adopted, dropped }) => (status, adopted, dropped),
-        Ok(other) => (status_word(&other), 0, 0),
-        Err(e) => return busy(e),
-    };
+    // Any amount (seaside_cliff, 27-Dec-2026), at most 100 per step of the
+    // writer, so that other work gets its turn in between.
+    let (mut status, mut adopted, mut dropped) = ("bad-request".to_string(), 0, 0);
+    let mut left = if size > i64::from(crate::pages::backlog::ADOPT_OWN_MAX) { 0 } else { size };
+    // Thousands take longer than a page may: the receipt says how many it took.
+    let until = std::time::Instant::now() + ADOPT_TIME;
+    while left > 0 && (adopted == 0 || std::time::Instant::now() < until) {
+        let step = left.min(100);
+        left -= step;
+        match w.queue(&u.username, QueueWrite::Adopt { backlog: backlog.clone(), size: step }) {
+            Ok(QueueAnswer::Adopted { status: s, adopted: a, dropped: d }) => {
+                dropped += d;
+                if s != "adopted" {
+                    // What came before stands; the refusal only ends it.
+                    if adopted == 0 {
+                        status = s;
+                    }
+                    break;
+                }
+                status = s;
+                adopted += a;
+            }
+            Ok(other) => {
+                if adopted == 0 {
+                    status = status_word(&other);
+                }
+                break;
+            }
+            Err(e) if adopted == 0 => return busy(e),
+            Err(_) => break,
+        }
+    }
     if wants_json {
         let code = match status.as_str() {
             "bad-request" => StatusCode::BAD_REQUEST,
@@ -898,7 +980,7 @@ async fn account_settings_post(State(s): State<Shared>, h: HeaderMap, body: Byte
         Gate::Answer(r) => return r,
     };
     let Some(w) = &s.writer else { return busy(WriteError::Unsupported) };
-    // `ready` comes twice (hidden 0, checkbox 1): the last value wins, as in
+    // A checkbox comes twice (hidden 0, checkbox 1): the last value wins, as in
     // Django's QueryDict.get.
     let multi = form_multi(&body);
     let last = |k: &str| multi.iter().rev().find(|(n, _)| n == k).map(|(_, v)| v.clone());
@@ -912,11 +994,23 @@ async fn account_settings_post(State(s): State<Shared>, h: HeaderMap, body: Byte
     prefs.serve_for = last("serve_for").map(|v| crate::pages::settings::parse_serve_for(&v));
     prefs.lifo = last("lifo").map(|v| v == "1");
     prefs.serve_campaign = last("serve_campaign").map(|v| crate::pages::settings::parse_pick(&v, false).filter(|&c| c > 0));
-    let notify_ready = last("ready").is_some_and(|v| v == "1");
-    if let Err(e) = w.meta(MetaWrite::NotifyPref { account: u.username.clone(), notify_ready }) {
-        return busy(e);
+    if let Some(mate) = last("n_mate") {
+        let on = |k: &str| last(k).is_some_and(|v| v == "1");
+        let prefs = crate::read::NoticePrefs {
+            mate: mate == "1",
+            eval: on("n_eval"),
+            eval_cp: crate::pages::settings::parse_pawns(&last("n_eval_by").unwrap_or_default()),
+            batch: on("n_batch"),
+            single: on("n_single"),
+            // A page opened before the choice existed does not send it.
+            workers: last("n_workers").is_none_or(|v| v == "1"),
+            mate_min: crate::pages::settings::parse_moves(&last("n_mate_min").unwrap_or_default()),
+        };
+        if let Err(e) = w.meta(MetaWrite::NoticePref { account: u.username.clone(), prefs }) {
+            return busy(e);
+        }
     }
-    // jean_heibig, 21-Dec-2026.  Hidden 0 + checkbox 1, like `ready`; a form
+    // jean_heibig, 21-Dec-2026.  Hidden 0 + checkbox 1, as above; a form
     // without the field leaves it alone.
     if let Some(v) = last("discreet")
         && let Err(e) = w.meta(MetaWrite::Discreet { account: u.username.clone(), discreet: v == "1" })
@@ -994,10 +1088,7 @@ async fn campaign_vote(State(s): State<Shared>, Path(id): Path<u64>, h: HeaderMa
     };
     let votes = if status == "unknown-campaign" { 0 } else { w.campaign_votes(id).unwrap_or(0) };
     let mut r = match f.get("back").filter(|b| !b.is_empty()) {
-        Some(b) => {
-            let page = if b == "campaigns" { "/atomicdb/campaigns/" } else { "/atomicdb/" };
-            redirect(StatusCode::FOUND, &format!("{page}?campaign={status}#campaigns"))
-        }
+        Some(_) => redirect(StatusCode::FOUND, &format!("/atomicdb/campaigns/?campaign={status}#campaigns")),
         None => json_response(code, serde_json::json!({"status": status, "votes": votes})),
     };
     if minted
@@ -1050,32 +1141,95 @@ async fn queue(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>
 /// `docs/` and `docs/<slug>/`: static per deploy (version 0).
 async fn docs(State(s): State<Shared>, slug: Option<Path<String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
     fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
-        match pages::docs::render(r.param(0), &s.assets.v(), s.site.plain_evals()) {
+        let engine = pages::explore::search_here();
+        match pages::docs::render(r.param(0), &s.assets.v(), s.site.plain_evals(), s.site.small_first(), engine) {
             Some(p) => (p, StatusCode::OK),
             None => (pages::missing(None), StatusCode::NOT_FOUND),
         }
     }
     let slug = slug.map(|Path(p)| p).unwrap_or_default();
+    // "Run a worker" in the browser: the engine's threads need it.
+    let threads = slug == "contributing" && pages::explore::search_here().is_some();
     let route = Route { kind: PageKind::Static, render, output: Output::Html, policy: Policy::Fresh };
-    serve(&s, &h, &uri, route, req(&uri, HashMap::new(), vec![slug]))
+    let page = serve(&s, &h, &uri, route, req(&uri, HashMap::new(), vec![slug]));
+    if threads { isolated(page) } else { page }
 }
 
-async fn contributors(State(s): State<Shared>, h: HeaderMap, uri: Uri) -> Response<Body> {
-    fn render(s: &AppState, _: &Req) -> (Page, StatusCode) {
-        (pages::contributors::render(s.site.leaderboard()), StatusCode::OK)
+async fn contributors(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
+    fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
+        let get = |name: &str| r.query.get(name).map(String::as_str).unwrap_or("");
+        // The page everybody shares is kept ready and measures the totals.
+        let boards = if r.user.is_some() { s.site.leaderboard_at_hand() } else { s.site.leaderboard() };
+        (pages::contributors::render(boards, s.site.solved(get("since")), get("since"), get("sort"), r.user.as_ref()), StatusCode::OK)
     }
-    let route = Route { kind: PageKind::Contributors, render, output: Output::Html, policy: Policy::Fresh };
+    // The reader's own row is always on the page: one copy per account.
+    let mut r = req(&uri, q, vec![]);
+    r.user = account(&s, &h);
+    let route = Route { kind: PageKind::Contributors, render, output: Output::Html, policy: Policy::StaleWhileRevalidate };
+    serve(&s, &h, &uri, route, r)
+}
+
+/// The name people guess for `roots/` (Max, 30-Dec-2026).
+async fn openings() -> Response<Body> {
+    redirect(StatusCode::MOVED_PERMANENTLY, "/atomicdb/roots/")
+}
+
+async fn map(State(s): State<Shared>, h: HeaderMap) -> Response<Body> {
+    fn render(_: &AppState, _: &Req) -> (Page, StatusCode) {
+        (pages::map::render(), StatusCode::OK)
+    }
+    // `?play=` is the script's: one page for every line.
+    let uri = Uri::from_static("/atomicdb/map/");
+    let route = Route { kind: PageKind::Static, render, output: Output::Html, policy: Policy::Fresh };
     serve(&s, &h, &uri, route, req(&uri, HashMap::new(), vec![]))
 }
 
-async fn map(State(s): State<Shared>, h: HeaderMap, uri: Uri) -> Response<Body> {
-    fn render(s: &AppState, _: &Req) -> (Page, StatusCode) {
-        let root = s.site.root_key();
-        let fen = s.site.explorer(&root, &[]).map(|e| e.pos.fen).unwrap_or_default();
-        (pages::map::render(&root, &fen), StatusCode::OK)
+/// The two plies below a position, for the conquest map: `?play=` names the
+/// line that leads to it.
+async fn map_data(State(s): State<Shared>, Path(key): Path<String>, Query(q): Query<HashMap<String, String>>) -> Response<Body> {
+    let mut r = match s.site.conquest(&key, &route_of(&q)) {
+        Some(v) => json_response(StatusCode::OK, v),
+        None => json_response(StatusCode::NOT_FOUND, serde_json::json!({"error": "unknown position"})),
+    };
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=15"));
+    r
+}
+
+/// The moves to mate from a solved position as links, for the phone app;
+/// `?play=` names the line that leads to it.
+async fn mate_line(State(s): State<Shared>, Path(key): Path<String>, Query(q): Query<HashMap<String, String>>) -> Response<Body> {
+    let line = s.site.mate_line(&key, q.get("play").map_or("", String::as_str));
+    let mut r = json_response(StatusCode::OK, serde_json::json!({"line": line}));
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=60"));
+    r
+}
+
+/// `endgames/` and `endgames/<ending>/`: the finished tables of endings.
+async fn endgames(State(s): State<Shared>, ending: Option<Path<String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
+    fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
+        let all = s.site.endings();
+        if r.param(0).is_empty() {
+            return (pages::endgames::list(all, &s.site.note_flags()), StatusCode::OK);
+        }
+        match all.and_then(|a| Some((a, a.by_slug(r.param(0))?))) {
+            Some((a, e)) => (pages::endgames::one(a, e, r.query.contains_key("mirror")), StatusCode::OK),
+            None => (pages::missing(Some("There is no table of this ending yet.")), StatusCode::NOT_FOUND),
+        }
     }
-    let route = Route { kind: PageKind::Map, render, output: Output::Html, policy: Policy::Fresh };
-    serve(&s, &h, &uri, route, req(&uri, HashMap::new(), vec![]))
+    let route = Route { kind: PageKind::Endgames, render, output: Output::Html, policy: Policy::Fresh };
+    serve(&s, &h, &uri, route, req(&uri, HashMap::new(), vec![ending.map(|Path(e)| e).unwrap_or_default()]))
+}
+
+/// What the tables say of `?fen=`.
+async fn endgames_look(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>) -> Response<Body> {
+    let look = || {
+        let fen = q.get("fen")?;
+        Some(pages::endgames::look_json(fen, &s.site.endings()?.look(fen)?))
+    };
+    match look() {
+        Some(v) => json_response(StatusCode::OK, v),
+        None => json_response(StatusCode::NOT_FOUND, serde_json::json!({"error": "no table for this position"})),
+    }
 }
 
 /// v1 `api/live-request/<key>/`: `{"live": false}` when nothing is in
@@ -1090,22 +1244,21 @@ async fn live_request(State(s): State<Shared>, Path(key): Path<String>) -> impl 
 }
 
 async fn not_ported(State(s): State<Shared>, h: HeaderMap, uri: Uri) -> Response<Body> {
+    // math_god, 27-Dec-2026: every page ends in a slash, and an address
+    // typed without it opens the page all the same.
+    let path = uri.path();
+    if path.starts_with("/atomicdb") && !path.ends_with('/') && !path.starts_with("/atomicdb/api/") {
+        let query = uri.query().map(|q| format!("?{q}")).unwrap_or_default();
+        return redirect(StatusCode::FOUND, &format!("{path}/{query}"));
+    }
     let started = Instant::now();
-    let p = pages::missing(Some("This page is not part of the v2 site yet."));
+    let p = pages::missing(Some("There is no page at this address."));
     let path = uri.path_and_query().map(|p| p.as_str().to_string()).unwrap_or_default();
     let c = build(&s, p, 0, StatusCode::NOT_FOUND, &path, Output::Html);
     respond(&s, &h, &uri, &c, started)
 }
-fn render_home(s: &AppState, r: &Req) -> (Page, StatusCode) {
-    let root = s.site.root_key();
-    match s.site.explorer(&root, &[]) {
-        Some(e) => {
-            let campaign = r.query.get("campaign").map(String::as_str);
-            let owner = r.user.as_ref().is_some_and(|u| u.is_staff);
-            (pages::home::render_as(e, s.site.home(), s.site.leaderboard(), campaign, owner), StatusCode::OK)
-        }
-        None => (pages::missing(None), StatusCode::NOT_FOUND),
-    }
+fn render_home(s: &AppState, _: &Req) -> (Page, StatusCode) {
+    (pages::home::render(s.site.home()), StatusCode::OK)
 }
 
 /// The visitor when it is staff (v1 `campaign_owner`): the pages with the
@@ -1118,40 +1271,46 @@ fn staff_visitor(s: &AppState, h: &HeaderMap) -> Option<User> {
 
 async fn home(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
     let root = s.site.root_key();
-    let mut r = req(&uri, q, vec![root]);
-    r.user = staff_visitor(&s, &h);
-    let policy = if r.user.is_some() { Policy::PerAccount } else { Policy::StaleWhileRevalidate };
-    let route = Route { kind: PageKind::Home, render: render_home, output: Output::Html, policy };
-    serve(&s, &h, &uri, route, r)
+    let route = Route { kind: PageKind::Home, render: render_home, output: Output::Html, policy: Policy::StaleWhileRevalidate };
+    serve(&s, &h, &uri, route, req(&uri, q, vec![root]))
 }
 
-async fn milestones(State(s): State<Shared>, h: HeaderMap, uri: Uri) -> Response<Body> {
-    fn render(s: &AppState, _: &Req) -> (Page, StatusCode) {
-        (pages::feeds::milestones(s.site.milestones()), StatusCode::OK)
+async fn milestones(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
+    fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
+        let sort = r.query.get("sort").map(String::as_str).unwrap_or("");
+        (pages::milestones::render(s.site.roots(), s.site.milestones(), sort), StatusCode::OK)
     }
-    let route = Route { kind: PageKind::Milestones, render, output: Output::Html, policy: Policy::Fresh };
-    serve(&s, &h, &uri, route, req(&uri, HashMap::new(), vec![]))
+    let route = Route { kind: PageKind::Milestones, render, output: Output::Html, policy: Policy::StaleWhileRevalidate };
+    serve(&s, &h, &uri, route, req(&uri, q, vec![]))
 }
 
 /// `proofs/` and `proofs/<user>/`: the uploaded proofs, everybody's or one
 /// account's.  The page of an account with "Discreet requests" on is for the
 /// account itself.
-async fn proofs(State(s): State<Shared>, user: Option<Path<String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
+async fn proofs(
+    State(s): State<Shared>,
+    user: Option<Path<String>>,
+    Query(q): Query<HashMap<String, String>>,
+    h: HeaderMap,
+    uri: Uri,
+) -> Response<Body> {
     fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
         let user = Some(r.param(0)).filter(|u| !u.is_empty());
-        let rows = s.site.proofs(user);
+        let sort = r.query.get("sort").map(String::as_str).filter(|q| pages::feeds::PROOF_ORDERS.contains(q)).unwrap_or("");
+        let page = r.query.get("page").and_then(|p| p.parse::<usize>().ok()).unwrap_or(1).clamp(1, 1000);
+        let rows = s.site.proofs(user, sort, page - 1);
         let is_self = r.user.is_some();
         if let Some(u) = user.filter(|_| !is_self)
-            && (rows.is_empty() || s.site.keeps_requests_private(u))
+            && (rows.is_empty() && page == 1 || s.site.keeps_requests_private(u))
         {
             return (pages::missing(Some("No proofs from this account to show.")), StatusCode::NOT_FOUND);
         }
-        (pages::feeds::proofs(rows, user), StatusCode::OK)
+        (pages::feeds::proofs(rows, user, sort, page), StatusCode::OK)
     }
     let user = user.map(|Path(u)| username_param(&u)).unwrap_or_default();
     let viewer = account(&s, &h).filter(|v| !user.is_empty() && v.username == user);
     let policy = if viewer.is_some() { Policy::PerAccount } else { Policy::Fresh };
-    let mut r = req(&uri, HashMap::new(), vec![user]);
+    let mut r = req(&uri, q, vec![user]);
     r.user = viewer;
     serve(&s, &h, &uri, Route { kind: PageKind::Proofs, render, output: Output::Html, policy }, r)
 }
@@ -1159,7 +1318,9 @@ async fn proofs(State(s): State<Shared>, user: Option<Path<String>>, h: HeaderMa
 async fn campaigns(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
     fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
         let owner = r.user.as_ref().is_some_and(|u| u.is_staff);
-        (pages::feeds::campaigns_as(s.site.campaigns(), r.query.get("campaign").map(String::as_str), owner), StatusCode::OK)
+        let status = r.query.get("campaign").map(String::as_str);
+        let sort = r.query.get("sort").map(String::as_str).unwrap_or("");
+        (pages::feeds::campaigns_as(s.site.campaigns(), s.site.running_campaigns(), status, sort, owner), StatusCode::OK)
     }
     let mut r = req(&uri, q, vec![]);
     r.user = staff_visitor(&s, &h);
@@ -1186,6 +1347,130 @@ async fn notifications(State(s): State<Shared>, h: HeaderMap, uri: Uri) -> Respo
     respond(&s, &h, &uri, &c, started)
 }
 
+/// `following/`: one account's page, as `notifications/`.
+async fn following(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
+    let started = Instant::now();
+    let Some(user) = identity(&s, &h, &uri).user else {
+        return redirect(StatusCode::FOUND, "/login/?next=/atomicdb/following/");
+    };
+    let page = pages::feeds::following(s.site.follows(&user.username), q.contains_key("full"));
+    let path = uri.path_and_query().map(|p| p.as_str().to_string()).unwrap_or_default();
+    let c = build(&s, page, 0, StatusCode::OK, &path, Output::Html);
+    respond(&s, &h, &uri, &c, started)
+}
+
+/// `follow/<key>/`: `on=1` follows the position, `on=0` stops; back to `back`.
+async fn follow_post(State(s): State<Shared>, Path(key): Path<String>, h: HeaderMap, body: Bytes) -> Response<Body> {
+    let (u, f) = match gate_login(&s, &h, &body, "/atomicdb/following/") {
+        Gate::Ok(u, f) => (u, f),
+        Gate::Answer(r) => return r,
+    };
+    let Some(w) = &s.writer else { return busy(WriteError::Unsupported) };
+    let Some((value, status)) = s.site.shown_value(&key) else {
+        return redirect(StatusCode::FOUND, "/atomicdb/following/");
+    };
+    let on = f.get("on").is_some_and(|v| v == "1");
+    if on && s.site.follows(&u.username).len() >= crate::read::FOLLOW_MAX {
+        return redirect(StatusCode::FOUND, "/atomicdb/following/?full=1");
+    }
+    let play = f.get("play").map(String::as_str).unwrap_or_default();
+    let route = s.site.validated_play(&key, play).map(|_| play.to_string()).unwrap_or_default();
+    let status = status.v1().to_string();
+    if let Err(e) = w.meta(MetaWrite::Follow { account: u.username, key, route, value, status, on }) {
+        return busy(e);
+    }
+    let back = f.get("back").filter(|b| b.starts_with("/atomicdb/")).map_or("/atomicdb/following/", String::as_str);
+    redirect(StatusCode::FOUND, back)
+}
+
+/// The most notes from one address without an account in an hour.
+const VISITOR_NOTES: usize = 60;
+
+/// Whether a visitor at `ip` may write one more note now.
+fn visitor_may(ip: String, now: Instant) -> bool {
+    static SEEN: std::sync::Mutex<Option<HashMap<String, Vec<Instant>>>> = std::sync::Mutex::new(None);
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let seen = seen.get_or_insert_default();
+    let fresh = |t: &Instant| now.saturating_duration_since(*t) < Duration::from_secs(3600);
+    if seen.len() > 10_000 {
+        seen.retain(|_, v| v.last().is_some_and(fresh));
+    }
+    let mine = seen.entry(ip).or_default();
+    mine.retain(fresh);
+    let ok = mine.len() < VISITOR_NOTES;
+    if ok {
+        mine.push(now);
+    }
+    ok
+}
+
+/// `note/<key>/`: what a player says of an endgame, with an account or
+/// without one (jean_heibig, 30-Dec-2026: "anyone can make the click");
+/// `gone=1` takes the note back, and `account` names somebody else's for a
+/// moderator.  `quick=1` (notes.js, the first click) answers without a page.
+async fn note_post(State(s): State<Shared>, Path(key): Path<String>, h: HeaderMap, body: Bytes) -> Response<Body> {
+    use pages::notes::{SURE, TAGS, VISITOR, WHY_MAX};
+    let f = match csrf_form(&s, &h, &body) {
+        Ok(f) => f,
+        Err(r) => return *r,
+    };
+    let user = account(&s, &h);
+    let (token, minted) = voter_token(&h);
+    let visitor = format!("{VISITOR}{token}");
+    if user.is_none() && !visitor_may(crate::people_doors::client_ip(&h), Instant::now()) {
+        return Response::builder()
+            .status(StatusCode::TOO_MANY_REQUESTS)
+            .body(Body::from("Too many notes, try later."))
+            .unwrap_or_default();
+    }
+    let (me, is_staff) = user.as_ref().map_or((visitor.clone(), false), |u| (u.username.clone(), u.is_staff));
+    let Some(w) = &s.writer else { return busy(WriteError::Unsupported) };
+    let field = |n: &str| f.get(n).map(String::as_str).unwrap_or_default();
+    let gone = field("gone") == "1";
+    let result = field("result");
+    // A note on a position solved since can still be taken back.
+    let known = if gone { s.site.shown_value(&key).is_some() } else { s.site.takes_note(&key) };
+    if !known || !(gone || ["WHITE_WIN", "DRAW", "BLACK_WIN"].contains(&result)) {
+        return redirect(StatusCode::FOUND, "/atomicdb/");
+    }
+    let op = if gone {
+        let account = Some(field("account")).filter(|a| is_staff && !a.is_empty()).map_or(me, str::to_string);
+        MetaWrite::NoteGone { account, key }
+    } else {
+        let sure = field("sure").parse().ok().filter(|v| SURE.iter().any(|s| s.0 == *v)).unwrap_or(1);
+        let tags = TAGS.iter().enumerate().filter(|(i, _)| field(&format!("tag{i}")) == "1").map(|(_, t)| t.to_string()).collect();
+        // A reason needs an account.
+        let why = Some(field("why")).filter(|_| user.is_some()).unwrap_or_default();
+        let why: String = why.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(WHY_MAX).collect();
+        // The click from before signing in is this same player's.
+        if user.is_some()
+            && !minted
+            && s.site.noted(&key, &visitor)
+            && let Err(e) = w.meta(MetaWrite::NoteGone { account: visitor, key: key.clone() })
+        {
+            return busy(e);
+        }
+        MetaWrite::Note { account: me, key, result: result.to_string(), sure, tags, why }
+    };
+    if let Err(e) = w.meta(op) {
+        return busy(e);
+    }
+    let back = Some(field("back")).filter(|b| b.starts_with("/atomicdb/")).unwrap_or("/atomicdb/");
+    let r = if field("quick") == "1" {
+        Response::builder().status(StatusCode::NO_CONTENT).body(Body::empty()).unwrap_or_default()
+    } else {
+        redirect(StatusCode::FOUND, back)
+    };
+    crate::people_doors::with_voter_cookie(r, &token, minted && user.is_none())
+}
+
+/// `note/next/`: a position where the player's note helps most.
+async fn note_next(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>, h: HeaderMap) -> Response<Body> {
+    let me = account(&s, &h).map_or_else(|| format!("{}{}", pages::notes::VISITOR, voter_token(&h).0), |u| u.username);
+    let next = s.site.next_note(q.get("after").map_or("", String::as_str), &me);
+    redirect(StatusCode::FOUND, &next.map_or("/atomicdb/endgames/".into(), |k| format!("/atomicdb/explore/{k}/")))
+}
+
 /// `sitemap.xml` (v1 `views.sitemap`): the overview pages, the docs and every
 /// named opening present in the tree.
 async fn sitemap(State(s): State<Shared>) -> Response<Body> {
@@ -1210,22 +1495,35 @@ async fn sitemap(State(s): State<Shared>) -> Response<Body> {
         .unwrap_or_default()
 }
 /// `queue/anonymous/` and `queue/<user>/`: one account's requests.
-async fn account_queue(State(s): State<Shared>, user: Option<Path<String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
+async fn account_queue(
+    State(s): State<Shared>,
+    user: Option<Path<String>>,
+    Query(q): Query<HashMap<String, String>>,
+    h: HeaderMap,
+    uri: Uri,
+) -> Response<Body> {
     fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
         let is_self = r.user.is_some();
         match s.site.account_queue(r.param(0)) {
             // jean_heibig, 21-Dec-2026: only the account itself.
             Some(q) if q.discreet && !is_self => (pages::missing(Some(pages::contributor::DISCREET_QUEUE)), StatusCode::NOT_FOUND),
-            Some(q) => (pages::account_queue::render(q), StatusCode::OK),
+            Some(q) => {
+                let receipt = pages::contributor::queue_receipt(&r.query, is_self).map(|(text, _)| text);
+                (pages::account_queue::render(q, is_self, receipt), StatusCode::OK)
+            }
             None => (pages::missing(Some("No requests from this account.")), StatusCode::NOT_FOUND),
         }
     }
     let user = user.map(|Path(u)| u).unwrap_or_default();
     // The account's own copy is cached apart from everyone else's.
     let viewer = account(&s, &h).filter(|v| !user.is_empty() && v.username == user);
+    // The page a "batch is ready" notice leads to: those have no position.
+    if let Some(u) = &viewer {
+        mark_visit(&s, u, "");
+    }
     let policy = if viewer.is_some() { Policy::PerAccount } else { Policy::Fresh };
     let route = Route { kind: PageKind::AccountQueue, render, output: Output::Html, policy };
-    let mut r = req(&uri, HashMap::new(), vec![user]);
+    let mut r = req(&uri, if viewer.is_some() { q } else { HashMap::new() }, vec![user]);
     r.user = viewer;
     serve(&s, &h, &uri, route, r)
 }
@@ -1240,6 +1538,19 @@ async fn method() -> Response<Body> {
 }
 
 /// v1 `me/`: the signed-in account's profile, or sign in first.
+/// `explore/` alone (Max, 27-Dec-2026): the start position.
+async fn explore_start(State(s): State<Shared>) -> Response<Body> {
+    redirect(StatusCode::FOUND, &format!("/atomicdb/explore/{}/", s.site.root_key()))
+}
+
+/// `me/queue/`: the visitor's own queue page.
+async fn my_queue(State(s): State<Shared>, h: HeaderMap) -> Response<Body> {
+    match account(&s, &h) {
+        Some(u) => redirect(StatusCode::FOUND, &format!("/atomicdb/queue/{}/", crate::format::query_value(&u.username))),
+        None => redirect(StatusCode::FOUND, "/login/?next=/atomicdb/me/queue/"),
+    }
+}
+
 async fn me(State(s): State<Shared>, h: HeaderMap) -> Response<Body> {
     match account(&s, &h) {
         Some(u) => redirect(StatusCode::FOUND, &format!("/atomicdb/user/{}/", crate::format::query_value(&u.username))),
@@ -1401,11 +1712,17 @@ async fn suggestions(State(s): State<Shared>, Query(q): Query<HashMap<String, St
     }
 }
 
-/// `fun/`, `fun/alice-atomic/`, `fun/tictactoedb/`: static per deploy.
+/// `fun/`, `fun/alice-atomic/`, `fun/tictactoedb/`, `new/` and `app/`: static
+/// per deploy.
 async fn fun(State(s): State<Shared>, h: HeaderMap, uri: Uri) -> Response<Body> {
     fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
         let v = s.assets.v();
         let page = match r.path.as_str() {
+            "/atomicdb/new/" => pages::whats_new::render(&v),
+            "/atomicdb/app/" if pages::shell::phone_app() == pages::shell::PhoneApp::Off => {
+                return (pages::missing(None), StatusCode::NOT_FOUND);
+            }
+            "/atomicdb/app/" => pages::app::render(&v),
             "/atomicdb/fun/alice-atomic/" => pages::fun::alice(&v),
             "/atomicdb/fun/tictactoedb/" => pages::fun::tictactoedb(&v),
             _ => pages::fun::index(&v),
@@ -1478,17 +1795,37 @@ async fn static_file(State(s): State<Shared>, Path(path): Path<String>, h: Heade
     b.body(Body::from(bytes)).unwrap_or_default()
 }
 
+/// Pages that take seconds to make when nobody asked for them lately.
+const KEPT_READY: [&str; 5] = ["/atomicdb/", "/atomicdb/contributors/", "/atomicdb/milestones/", "/atomicdb/roots/", "/atomicdb/workers/"];
+
+/// Asks for the slow pages every two minutes, so that no visitor is the one
+/// who waits for them (Max, 28-Dec-2026).  Runs as long as the site.
+pub async fn keep_ready(site: Router) {
+    use tower::ServiceExt;
+    loop {
+        for page in KEPT_READY {
+            if let Ok(r) = axum::http::Request::builder().uri(page).body(Body::empty()) {
+                let _ = site.clone().oneshot(r).await;
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(120)).await;
+    }
+}
+
 pub fn router(state: Shared) -> Router {
     let router: Router<Shared> = Router::new()
         .route("/atomicdb/", get(home))
         .route("/atomicdb/explore/{key}/", get(explore))
         .route("/atomicdb/nav/explore/{key}/", get(nav_explore))
         .route("/atomicdb/roots/", get(roots))
+        .route("/atomicdb/openings/", get(openings))
         .route("/atomicdb/queue/", get(queue))
         .route("/atomicdb/queue/anonymous/", get(account_queue))
         .route("/atomicdb/queue/{user}/", get(account_queue))
         .route("/atomicdb/method/", get(method))
         .route("/atomicdb/me/", get(me))
+        .route("/atomicdb/me/queue/", get(my_queue))
+        .route("/atomicdb/explore/", get(explore_start))
         .route("/atomicdb/user/{user}/queue/", get(user_queue_redirect))
         .route("/atomicdb/user/", get(user_search))
         .route("/atomicdb/user/{user}/", get(contributor))
@@ -1499,16 +1836,24 @@ pub fn router(state: Shared) -> Router {
         .route("/atomicdb/notifications/settings/", get(account_settings))
         .route("/atomicdb/suggestions/", get(suggestions))
         .route("/atomicdb/fun/", get(fun))
+        .route("/atomicdb/new/", get(fun))
+        .route("/atomicdb/app/", get(fun))
         .route("/atomicdb/fun/alice-atomic/", get(fun))
         .route("/atomicdb/fun/tictactoedb/", get(fun))
         .route("/atomicdb/contributors/", get(contributors))
         .route("/atomicdb/map/", get(map))
+        .route("/atomicdb/map/{key}/", get(map_data))
+        .route("/atomicdb/mate-line/{key}/", get(mate_line))
+        .route("/atomicdb/endgames/", get(endgames))
+        .route("/atomicdb/endgames/look/", get(endgames_look))
+        .route("/atomicdb/endgames/{ending}/", get(endgames))
         .route("/atomicdb/lite/", get(lite))
         .route("/atomicdb/milestones/", get(milestones))
         .route("/atomicdb/proofs/", get(proofs))
         .route("/atomicdb/proofs/{user}/", get(proofs))
         .route("/atomicdb/campaigns/", get(campaigns))
         .route("/atomicdb/notifications/", get(notifications))
+        .route("/atomicdb/following/", get(following))
         .route("/atomicdb/sitemap.xml", get(sitemap))
         .route("/atomicdb/docs/", get(docs))
         .route("/atomicdb/docs/{slug}/", get(docs))
@@ -1526,6 +1871,10 @@ pub fn router(state: Shared) -> Router {
             .route("/atomicdb/queue/adopt/", post(queue_adopt).get(post_only))
             .route("/atomicdb/queue/subscribe/", post(queue_subscribe).get(post_only))
             .route("/atomicdb/notifications/", post(notifications_post))
+            .route("/atomicdb/follow/{key}/", post(follow_post).get(post_only))
+            .route("/atomicdb/note/next/", get(note_next))
+            .route("/atomicdb/note/{key}/", post(note_post).get(post_only))
+            .route("/atomicdb/queue/batch/{id}/", post(queue_batch).get(post_only))
             .route("/atomicdb/notifications/settings/", post(account_settings_post))
             .route("/atomicdb/campaign/{id}/vote/", post(campaign_vote).get(post_only))
     } else {
@@ -1545,6 +1894,7 @@ pub fn content_type(path: &str) -> &'static str {
         "js" | "mjs" => "text/javascript; charset=utf-8",
         "json" => "application/json",
         "svg" => "image/svg+xml",
+        "webmanifest" => "application/manifest+json",
         "wasm" => "application/wasm",
         "webp" => "image/webp",
         "png" => "image/png",
@@ -1767,8 +2117,8 @@ mod tests {
     fn shell_page_wraps_a_body() {
         let site = Arc::new(FixtureSite::load().unwrap());
         let st = state(site, Arc::new(NoSessions), FsPath::new("does-not-exist"), "https://example.org");
-        let body =
-            "<p class=\"dim\">That FEN was not accepted:\n<strong>x</strong>\n<a href=\"/atomicdb/\">Back to the map</a></p>".to_string();
+        let body = "<p class=\"dim\">That FEN was not accepted:\n<strong>x</strong>\n<a href=\"/atomicdb/\">Back to the home page</a></p>"
+            .to_string();
         let html = shell_page(&st, "AtomicDB", body.clone(), None, "/atomicdb/fen/");
         assert!(html.starts_with("<!DOCTYPE html>") || html.starts_with("<!doctype html>"), "{}", &html[..80.min(html.len())]);
         assert!(html.contains(&body) && html.contains("<title>AtomicDB"));
@@ -1784,7 +2134,9 @@ mod tests {
         for needle in [
             "<h2 id=\"opening-name\"",
             "Starting position",
-            "class=\"crumb pos-eval\"",
+            "class=\"pos-eval\"",
+            "class=\"evalbar\"",
+            "<span class=\"dim\">No moves yet</span>",
             "data-orig=\"+1184cp\"",
             "id=\"board\"",
             "class=\"atomic-board cg-wrap brown cburnett\"",
@@ -1893,12 +2245,15 @@ mod tests {
     async fn other_pages_render() {
         let (app, _) = app();
         for (uri, needle) in [
-            ("/atomicdb/roots/", "Start position and first moves"),
+            ("/atomicdb/roots/", "id=\"moves-plot\""),
             ("/atomicdb/roots/?sort=-now", "Named openings"),
             ("/atomicdb/queue/", "nodes searched in the last hour"),
-            ("/atomicdb/contributors/", "lb-medal first"),
-            ("/atomicdb/map/", "id=\"conquest-map\""),
-            ("/atomicdb/", "Now analyzing"),
+            ("/atomicdb/contributors/", "lead-row lead-head"),
+            ("/atomicdb/contributors/?since=all&sort=solved", "<b>M25</b>"),
+            ("/atomicdb/map/", "id=\"conquest\""),
+            ("/atomicdb/endgames/", "<h1>Endgames</h1>"),
+            ("/atomicdb/", "Other openings"),
+            ("/atomicdb/campaigns/", "campaign-cards"),
         ] {
             let r = get(&app, uri, &[]).await;
             assert_eq!(r.status(), StatusCode::OK, "{uri}");
@@ -1973,7 +2328,8 @@ mod tests {
         let html = text(r).await;
         for needle in [
             "Account settings",
-            "id=\"notify-ready\" checked",
+            "name=\"n_mate\" value=\"1\" checked",
+            "name=\"n_eval_by\"",
             "value=\"Torom, anonymous\"",
             "<option value=\"7\" selected",
             ">desk<",
@@ -1983,6 +2339,13 @@ mod tests {
             "class=\"acct-saved\"",
         ] {
             assert!(html.contains(needle), "settings: {needle}");
+        }
+        // The moderators' link stands on every page (math_god, 30-Dec-2026).
+        for page in ["", "queue/", "docs/", "docs/queue/", "fun/", "roots/", "endgames/", "new/", "map/", "milestones/"] {
+            for (who, seen) in [("sessionid=mod", true), ("sessionid=plain", false), ("", false)] {
+                let html = text(get(&app, &format!("/atomicdb/{page}"), &[("cookie", who)]).await).await;
+                assert_eq!(html.contains("href=\"/atomicdb/suggestions/\""), seen, "{page} {who}");
+            }
         }
         // Moderation: approvers only.
         assert_eq!(get(&app, "/atomicdb/suggestions/", &[]).await.headers()[header::LOCATION], "/login/");
@@ -1996,7 +2359,7 @@ mod tests {
             "Saved: links to that name now take this line.",
             "Restore catalogue name",
             "now reads 'Reti Opening'",
-            "move order: 1. Nf3",
+            ">1. Nf3</a>",
             "<span class=\"dim\">HIDE NAME:</span>",
             "SHOW NAME AGAIN",
             "action=\"/atomicdb/suggestions/\"",
@@ -2005,6 +2368,7 @@ mod tests {
         }
         for (uri, needle) in [
             ("/atomicdb/fun/", "href=\"/atomicdb/fun/tictactoedb/\""),
+            ("/atomicdb/new/", "class=\"news\""),
             ("/atomicdb/fun/alice-atomic/", "data-csrf=\"\""),
             ("/atomicdb/fun/alice-atomic/", "/static/atomicdb/funquests/alice_atomic_ui.js"),
             ("/atomicdb/fun/tictactoedb/", "/static/atomicdb/funquests/tictactoedb.js"),
@@ -2013,6 +2377,8 @@ mod tests {
             assert_eq!(r.status(), StatusCode::OK, "{uri}");
             assert!(text(r).await.contains(needle), "{uri}: {needle}");
         }
+        // Its switch is off.
+        assert_eq!(get(&app, "/atomicdb/app/", &[]).await.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
@@ -2025,12 +2391,12 @@ mod tests {
         for needle in [
             "Your request here is ",
             "#3",
-            "est. wait ~2 min",
+            "12 of your requests started in the last hour, 38 wait",
             "action=\"/atomicdb/queue/bump/4242/\"",
             "action=\"/atomicdb/queue/cancel/4242/\"",
             "Other people asked for the same position",
             "class=\"depthrow\"",
-            ">78\u{d7}128M<",
+            ">78\u{d7}64M<",
             "already searched to 128.0M",
             "id=\"msbar\"",
             "class=\"ms-box",
@@ -2081,6 +2447,11 @@ mod tests {
             ("explore.js", include_str!("../assets/explore.js")),
             ("multiselect.js", include_str!("../assets/multiselect.js")),
             ("proof-upload.js", include_str!("../assets/proof-upload.js")),
+            ("line-sweep.js", include_str!("../assets/line-sweep.js")),
+            ("conquest.js", include_str!("../assets/conquest.js")),
+            ("prove-here.js", include_str!("../assets/prove-here.js")),
+            ("notes.js", include_str!("../assets/notes.js")),
+            ("phone.js", include_str!("../assets/phone.js")),
         ] {
             let last = src.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap();
             let name =
@@ -2146,6 +2517,8 @@ mod tests {
             let clear_mode = *self.clear_mode.lock().unwrap();
             Ok(match w {
                 QueueWrite::Bump(_) => QueueAnswer::Status("moved".into()),
+                QueueWrite::Batch { tasks, front: true } => QueueAnswer::Front(tasks.len() as u64),
+                QueueWrite::Batch { tasks, .. } => QueueAnswer::Cleared { withdrawn: tasks.len() as u64, handed: 0, left: 0, error: None },
                 QueueWrite::Withdraw(_) => QueueAnswer::Status("cancelled".into()),
                 QueueWrite::Undo(_) => QueueAnswer::Status("restored".into()),
                 QueueWrite::Clear if clear_mode == 2 => return Err(WriteError::Busy("frame too large".into())),
@@ -2193,6 +2566,17 @@ mod tests {
         let r = post_form(&app, "/atomicdb/queue/adopt/", &format!("csrfmiddlewaretoken={tok}&backlog=x&size=ten&format=json"), &ok).await;
         assert_eq!(r.status(), StatusCode::BAD_REQUEST);
         assert_eq!(text(r).await, r#"{"adopted":0,"dropped":0,"status":"bad-request"}"#);
+        // A large amount goes to the writer in steps of at most 100.
+        let before = w.log.lock().unwrap().len();
+        let r = post_form(&app, "/atomicdb/queue/adopt/", &format!("csrfmiddlewaretoken={tok}&backlog=shallow&size=250"), &ok).await;
+        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/queue/?adopt=adopted&backlog=shallow&n=75&dropped=6#backlog");
+        let steps: Vec<String> = w.log.lock().unwrap()[before..].to_vec();
+        assert_eq!(steps.len(), 3, "{steps:?}");
+        assert!(steps[0].contains("size: 100 }") && steps[2].contains("size: 50 }"), "{steps:?}");
+        let r =
+            post_form(&app, "/atomicdb/queue/adopt/", &format!("csrfmiddlewaretoken={tok}&backlog=shallow&size=10001&format=json"), &ok)
+                .await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
         // Subscribe without a size: the backlog's middle size.
         let r = post_form(&app, "/atomicdb/queue/subscribe/", &format!("csrfmiddlewaretoken={tok}&backlog=deep-wins"), &ok).await;
         assert_eq!(r.headers()[header::LOCATION], "/atomicdb/queue/?sub=subscribed&backlog=deep-wins#backlog");
@@ -2214,12 +2598,148 @@ mod tests {
         assert!(page.contains("Adopted <strong>25</strong> positions from Deep wins"), "receipt");
         let page = text(get(&app, "/atomicdb/queue/?adopt=adopted&backlog=deep-wins&n=25&dropped=2", &[]).await).await;
         assert!(!page.contains("queue-receipt"), "no receipt for anonymous visitors");
-        // The approvers' moderation link: on the home for the approver only,
-        // never on the queue page (v1 passes it on six pages).
-        let link = "<a href=\"/atomicdb/suggestions/\"\n      >Suggestions";
-        assert!(text(get(&app, "/atomicdb/", &[("cookie", "sessionid=mod")]).await).await.contains(link));
-        assert!(!text(get(&app, "/atomicdb/", &[]).await).await.contains(link));
-        assert!(!text(get(&app, "/atomicdb/queue/", &[("cookie", "sessionid=mod")]).await).await.contains(link));
+    }
+
+    /// The explorer loads the best move before anybody clicks it: that marks
+    /// no notice as seen, the click does.
+    #[tokio::test]
+    async fn an_early_load_is_not_a_visit() {
+        let site = Arc::new(FixtureSite::load().unwrap());
+        let user = Approver.user("mod").unwrap();
+        let key = site.notices(user.id, &user.username, 50).rows.iter().find(|n| !n.seen).expect("an unseen notice").key.clone();
+        let w = Arc::new(FakeWriter::default());
+        let app =
+            router(state_with_writer(site, Arc::new(Approver), Some(w.clone()), FsPath::new("does-not-exist"), "https://example.org"));
+        let uri = format!("/atomicdb/nav/explore/{key}/");
+        get(&app, &uri, &[("cookie", "sessionid=mod"), ("x-early", "1")]).await;
+        assert!(w.log.lock().unwrap().is_empty(), "{:?}", w.log.lock().unwrap());
+        get(&app, &uri, &[("cookie", "sessionid=mod")]).await;
+        assert!(w.log.lock().unwrap().last().unwrap().contains("NoticesSeen"));
+    }
+
+    /// Max, 27-Dec-2026: a batch to the front, or out of the queue.
+    #[tokio::test]
+    async fn batch_doors() {
+        let site = Arc::new(FixtureSite::load().unwrap());
+        let w = Arc::new(FakeWriter::default());
+        let app =
+            router(state_with_writer(site, Arc::new(Approver), Some(w.clone()), FsPath::new("does-not-exist"), "https://example.org"));
+        let tok = "abcdefghijklmnopqrstuvwxyzABCDEF";
+        let cookie = format!("sessionid=mod; csrftoken={tok}");
+        let ok = [("cookie", cookie.as_str()), ("origin", "https://example.org")];
+        let form = |action: &str| format!("csrfmiddlewaretoken={tok}&action={action}&back=%2Fatomicdb%2Fqueue%2Fbelzedar%2F");
+        let r = post_form(&app, "/atomicdb/queue/batch/7/", &form("front"), &ok).await;
+        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/queue/belzedar/?front=3");
+        assert!(w.log.lock().unwrap().last().unwrap().contains("belzedar Batch { tasks: [70, 71, 72], front: true }"));
+        let r = post_form(&app, "/atomicdb/queue/batch/7/", &form("withdraw"), &ok).await;
+        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/queue/belzedar/?cleared=3&handed=0");
+        assert_eq!(post_form(&app, "/atomicdb/queue/batch/7/", &form("burn"), &ok).await.status(), StatusCode::BAD_REQUEST);
+        // The page: the buttons for the account only.
+        let mine = text(get(&app, "/atomicdb/queue/belzedar/?front=3", &[("cookie", "sessionid=mod")]).await).await;
+        assert!(mine.contains("Moved 3 requests to the front of your queue.") && mine.contains("Move to front"), "{mine}");
+        assert!(mine.contains("<strong>15</strong> of 38 done"), "{mine}");
+        let other = text(get(&app, "/atomicdb/queue/belzedar/?front=3", &[]).await).await;
+        assert!(!other.contains("Move to front") && !other.contains("Moved 3"), "{other}");
+    }
+
+    /// Max, 27-Dec-2026: follow a position from its page, and stop.
+    /// A note on an endgame: the first click, the whole form, taking it back,
+    /// and what is not one.
+    #[tokio::test]
+    async fn note_doors() {
+        let site = Arc::new(FixtureSite::load().unwrap());
+        let key = site.next_note("", "x").expect("the sample has an endgame");
+        let w = Arc::new(FakeWriter::default());
+        let app =
+            router(state_with_writer(site, Arc::new(Approver), Some(w.clone()), FsPath::new("does-not-exist"), "https://example.org"));
+        let tok = "abcdefghijklmnopqrstuvwxyzABCDEF";
+        let cookie = format!("sessionid=mod; csrftoken={tok}");
+        let ok = [("cookie", cookie.as_str()), ("origin", "https://example.org")];
+        let door = format!("/atomicdb/note/{key}/");
+        let last = || w.log.lock().unwrap().last().cloned().unwrap_or_default();
+        let r = post_form(&app, &door, &format!("csrfmiddlewaretoken={tok}&result=DRAW&quick=1"), &ok).await;
+        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+        assert!(last().contains("result: \"DRAW\", sure: 1, tags: [], why: \"\""), "{}", last());
+        let back = format!("%2Fatomicdb%2Fexplore%2F{key}%2F");
+        let body = format!("csrfmiddlewaretoken={tok}&result=WHITE_WIN&sure=3&tag0=1&tag2=1&why=+a%0Ab+&back={back}");
+        let r = post_form(&app, &door, &body, &ok).await;
+        assert_eq!(r.headers()[header::LOCATION], format!("/atomicdb/explore/{key}/"));
+        assert!(last().contains("sure: 3, tags: [\"Pawn race\", \"Zugzwang\"], why: \"a b\""), "{}", last());
+        post_form(&app, &door, &format!("csrfmiddlewaretoken={tok}&gone=1"), &ok).await;
+        assert!(last().starts_with("NoteGone { account: \"belzedar\""), "{}", last());
+        // The click from before signing in goes away.
+        let both = format!("{cookie}; atomicdb_voter=oldvisitor-0123456789");
+        let signed = [("cookie", both.as_str()), ("origin", "https://example.org")];
+        post_form(&app, &door, &format!("csrfmiddlewaretoken={tok}&result=DRAW"), &signed).await;
+        let two = w.log.lock().unwrap().iter().rev().take(2).cloned().collect::<Vec<_>>();
+        assert!(two[0].starts_with("Note { account: \"belzedar\""), "{two:?}");
+        assert!(two[1].starts_with("NoteGone { account: \"t:oldvisitor-0123456789\""), "{two:?}");
+        // A visitor: the click without the reason, a cookie to know them by.
+        let anon_cookie = format!("csrftoken={tok}");
+        let anon = [("cookie", anon_cookie.as_str()), ("origin", "https://example.org"), ("x-forwarded-for", "192.0.2.7")];
+        let r = post_form(&app, &door, &format!("csrfmiddlewaretoken={tok}&result=DRAW&why=spam&account=bob"), &anon).await;
+        assert!(r.headers()[header::SET_COOKIE].to_str().unwrap().starts_with("atomicdb_voter="));
+        assert!(last().starts_with("Note { account: \"t:") && last().contains("why: \"\""), "{}", last());
+        post_form(&app, &door, &format!("csrfmiddlewaretoken={tok}&gone=1&account=bob"), &anon).await;
+        assert!(last().starts_with("NoteGone { account: \"t:"), "{}", last());
+        for _ in 0..VISITOR_NOTES {
+            post_form(&app, &door, &format!("csrfmiddlewaretoken={tok}&result=DRAW"), &anon).await;
+        }
+        let r = post_form(&app, &door, &format!("csrfmiddlewaretoken={tok}&result=DRAW"), &anon).await;
+        assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+        // Not a result, a position with too many men, no token.
+        let before = w.log.lock().unwrap().len();
+        post_form(&app, &door, &format!("csrfmiddlewaretoken={tok}&result=MAYBE"), &ok).await;
+        let start = "/atomicdb/note/b1791d7fc9ae3d38966568c257ffb3a02cbf8394cdb4805bc70f64fc3c0b6879/";
+        post_form(&app, start, &format!("csrfmiddlewaretoken={tok}&result=DRAW"), &ok).await;
+        assert_eq!(post_form(&app, &door, "result=DRAW", &ok).await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(w.log.lock().unwrap().len(), before);
+        // "Next one", and the page, with an account and without.
+        let r = get(&app, "/atomicdb/note/next/", &[("cookie", "sessionid=mod")]).await;
+        assert_eq!(r.headers()[header::LOCATION], format!("/atomicdb/explore/{key}/"));
+        let r = get(&app, "/atomicdb/note/next/", &[]).await;
+        assert_eq!(r.headers()[header::LOCATION], format!("/atomicdb/explore/{key}/"));
+        let page = text(get(&app, &format!("/atomicdb/explore/{key}/"), &[("cookie", "sessionid=mod")]).await).await;
+        assert!(page.contains("Who wins here?") && page.contains("With the notes") && page.contains("KPPPP v KPPP"), "{page}");
+        let page = text(get(&app, &format!("/atomicdb/explore/{key}/"), &[]).await).await;
+        assert!(page.contains("Who wins here?") && page.contains("to say why.") && page.contains("right in 12 of 14"));
+    }
+
+    #[tokio::test]
+    async fn follow_doors() {
+        let site = Arc::new(FixtureSite::load().unwrap());
+        let key = site.follows("x")[0].key.clone();
+        let w = Arc::new(FakeWriter::default());
+        let app =
+            router(state_with_writer(site, Arc::new(Approver), Some(w.clone()), FsPath::new("does-not-exist"), "https://example.org"));
+        let tok = "abcdefghijklmnopqrstuvwxyzABCDEF";
+        let cookie = format!("sessionid=mod; csrftoken={tok}");
+        let ok = [("cookie", cookie.as_str()), ("origin", "https://example.org")];
+        let door = format!("/atomicdb/follow/{key}/");
+        let r = post_form(&app, &door, &format!("csrfmiddlewaretoken={tok}&on=1&back=%2Fatomicdb%2Froots%2F"), &ok).await;
+        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/roots/");
+        let last = w.log.lock().unwrap().last().unwrap().clone();
+        assert!(last.contains("Follow { account: \"belzedar\"") && last.contains("on: true"), "{last}");
+        // Another site is no way back.
+        let r = post_form(&app, &door, &format!("csrfmiddlewaretoken={tok}&on=0&back=https%3A%2F%2Fexample.com"), &ok).await;
+        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/following/");
+        assert!(w.log.lock().unwrap().last().unwrap().contains("on: false"));
+        // A position that is not in the tree, and a visitor without a session.
+        let before = w.log.lock().unwrap().len();
+        post_form(&app, &format!("/atomicdb/follow/{}/", "0".repeat(64)), &format!("csrfmiddlewaretoken={tok}&on=1"), &ok).await;
+        let anon_cookie = format!("csrftoken={tok}");
+        let anon = [("cookie", anon_cookie.as_str()), ("origin", "https://example.org")];
+        let r = post_form(&app, &door, &format!("csrfmiddlewaretoken={tok}&on=1"), &anon).await;
+        assert!(r.headers()[header::LOCATION].to_str().unwrap().starts_with("/login/"));
+        assert_eq!(w.log.lock().unwrap().len(), before);
+        // The page: for the account only.
+        let r = get(&app, "/atomicdb/following/", &[]).await;
+        assert_eq!(r.headers()[header::LOCATION], "/login/?next=/atomicdb/following/");
+        let page = text(get(&app, "/atomicdb/following/", &[("cookie", "sessionid=mod")]).await).await;
+        assert!(page.contains("+1.21 since you followed it") && page.contains("Unfollow"), "{page}");
+        assert!(page.contains(">+M12<"), "{page}");
+        let page = text(get(&app, &format!("/atomicdb/explore/{key}/"), &[("cookie", "sessionid=mod")]).await).await;
+        assert!(page.contains(&format!("action=\"{door}\"")), "the button");
     }
 
     #[tokio::test]
@@ -2237,7 +2757,7 @@ mod tests {
         assert!(w.log.lock().unwrap().last().unwrap().contains("NoticesSeen { username: \"belzedar\", key: None }"));
         // Settings: the checkbox wins over its hidden twin; only known machines.
         let body = format!(
-            "csrfmiddlewaretoken={tok}&ready=0&ready=1&lifo=0&serve_order=others&serve_for=Torom%2C+torom+anon&serve_campaign=9\
+            "csrfmiddlewaretoken={tok}&n_mate=0&n_mate=1&n_mate_min=10&n_eval=0&n_eval=1&n_eval_by=0.8&n_batch=0&n_single=0&lifo=0&serve_order=others&serve_for=Torom%2C+torom+anon&serve_campaign=9\
              &worker=belzedar-desk-atomicdb&mode%3Abelzedar-desk-atomicdb=personal&campaign%3Abelzedar-desk-atomicdb=0\
              &share%3Abelzedar-desk-atomicdb=Friend%2C+ally\
              &worker=someone-else&mode%3Asomeone-else=server"
@@ -2245,13 +2765,16 @@ mod tests {
         let r = post_form(&app, "/atomicdb/notifications/settings/", &body, &ok).await;
         assert_eq!(r.headers()[header::LOCATION], "/atomicdb/notifications/settings/?saved=1");
         let log = w.log.lock().unwrap().join("\n");
-        assert!(log.contains("NotifyPref { account: \"belzedar\", notify_ready: true }"), "{log}");
+        assert!(
+            log.contains("NoticePrefs { mate: true, eval: true, eval_cp: 80, batch: false, single: false, workers: true, mate_min: 10 }"),
+            "{log}"
+        );
         assert!(log.contains("serve_order: Some(\"others\")") && log.contains("serve_for: Some([\"Torom\", \"anon\"])"), "{log}");
         assert!(log.contains("lifo: Some(false)") && log.contains("serve_campaign: Some(Some(9))"), "{log}");
         assert!(log.contains("Serving { machine: \"belzedar-desk-atomicdb\", mode: \"personal\", campaign: Some(0), serve_for: Some(Some([\"Friend\", \"ally\"])) }"), "{log}");
         assert!(!log.contains("someone-else"), "{log}");
         // jean_heibig, 21-Dec-2026: a form without "discreet" leaves it alone;
-        // the checkbox wins over its hidden twin, as "ready" does.
+        // the checkbox wins over its hidden twin, as the others do.
         assert!(!log.contains("Discreet"), "{log}");
         let r =
             post_form(&app, "/atomicdb/notifications/settings/", &format!("csrfmiddlewaretoken={tok}&discreet=0&discreet=1"), &ok).await;
@@ -2464,9 +2987,11 @@ mod tests {
     async fn more_pages_render() {
         let (app, _) = app();
         for (uri, needle) in [
-            ("/atomicdb/milestones/", "Solved: WHITE_WIN via MINIMAX"),
+            ("/atomicdb/milestones/", "<h3>Solved just now"),
             ("/atomicdb/campaigns/", "positions to prove a White win"),
-            ("/atomicdb/proofs/", "No proofs yet."),
+            ("/atomicdb/proofs/", "<a href=\"?sort=size\""),
+            ("/atomicdb/proofs/?sort=size", "aria-sort=\"descending\""),
+            ("/atomicdb/proofs/?page=2", "No more proofs."),
             ("/atomicdb/queue/anonymous/", "Requests made without an account"),
             ("/atomicdb/lite/", "<h1>AtomicDB lite</h1>"),
             ("/atomicdb/lite/?key=b1791d7fc9ae3d38966568c257ffb3a02cbf8394cdb4805bc70f64fc3c0b6879&letters=1", "class=\"letters\""),
@@ -2477,7 +3002,7 @@ mod tests {
             ("/atomicdb/roots/", "root-chart-svg"),
             ("/atomicdb/roots/", "Main line by day"),
             ("/atomicdb/queue/", "Community backlog"),
-            ("/atomicdb/", "Proposed campaigns"),
+            ("/atomicdb/campaigns/", "<h3>Proposed</h3>"),
         ] {
             let r = get(&app, uri, &[]).await;
             assert_eq!(r.status(), StatusCode::OK, "{uri}");
@@ -2485,6 +3010,16 @@ mod tests {
         }
         let r = get(&app, "/atomicdb/docs/nope/", &[]).await;
         assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        // Max and math_god, 27-Dec-2026.
+        for (from, to) in [
+            ("/atomicdb/explore/", format!("/atomicdb/explore/{ROOT}/")),
+            ("/atomicdb/user/wolfie?all=1", "/atomicdb/user/wolfie/?all=1".into()),
+            ("/atomicdb/me/queue/", "/login/?next=/atomicdb/me/queue/".into()),
+        ] {
+            let r = get(&app, from, &[]).await;
+            assert_eq!((r.status(), r.headers()[header::LOCATION].to_str().unwrap()), (StatusCode::FOUND, to.as_str()), "{from}");
+        }
+        assert_eq!(get(&app, "/atomicdb/nope/", &[]).await.status(), StatusCode::NOT_FOUND);
         let r = get(&app, "/atomicdb/proofs/nobody/", &[]).await;
         assert_eq!(r.status(), StatusCode::NOT_FOUND);
         let r = get(&app, "/atomicdb/notifications/", &[]).await;
@@ -2505,7 +3040,10 @@ mod tests {
         let cookie = [("cookie", "sessionid=s1")];
         let home = text(get(&app, "/atomicdb/", &cookie).await).await;
         assert!(home.contains("identity-user") && home.contains("belzedar"));
-        assert!(home.contains("class=\"bell-badge\"") && home.contains("Your analysis of <b>1. Nf3</b> is ready"));
+        assert!(
+            home.contains("class=\"bell-badge\"")
+                && home.contains("<b>White wins</b> \u{b7} Zukertort Opening, \u{2026}\u{a0}2.\u{a0}e3 d5 3.\u{a0}Bb5+ c6")
+        );
         let anon = text(get(&app, "/atomicdb/", &[]).await).await;
         assert!(anon.contains("Sign in") && !anon.contains("bell-badge"), "the anonymous copy is untouched");
         let queue = text(get(&app, "/atomicdb/queue/", &cookie).await).await;

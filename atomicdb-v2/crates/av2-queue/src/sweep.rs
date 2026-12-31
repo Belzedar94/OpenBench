@@ -1,5 +1,5 @@
 //! The +16 sweep (Q-10.1 .. Q-10.11): search again, once, the open positions
-//! searched once at about 128M whose value favours the side to move by +16 to
+//! searched once at 64M or 128M whose value favours the side to move by +16 to
 //! +90 pawns, White's strategy tree first.
 //!
 //! - **Plan** (Q-10.2..Q-10.4): a read of the graph, [`build_plan`], over
@@ -26,12 +26,12 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// `sweep.SWEEP_NODES`: 128M plus the repair overbid (128,640,000).
-pub const SWEEP_NODES: u64 = REQUEST_BUDGET_LADDER[0] * (1000 + crate::repair::REPAIR_OVERBID_PER_MILLE) / 1000;
+pub const SWEEP_NODES: u64 = crate::repair::REPAIR_MIN_NODES * (1000 + crate::repair::REPAIR_OVERBID_PER_MILLE) / 1000;
 pub const SWEEP_MULTIPV: u32 = 1;
 pub const SWEEP_LOW_CP: i32 = 1600;
 /// `MATE_BAND`, excluded.
 pub const SWEEP_HIGH_CP: i32 = 9000;
-pub const SEARCHED_MIN_NODES: u64 = 100_000_000;
+pub const SEARCHED_MIN_NODES: u64 = 60_000_000;
 pub const SEARCHED_MAX_NODES: u64 = 141_000_000;
 pub const SWEEP_PENDING_CAP: usize = 256;
 pub const SWEEP_USER_BACKLOG_MAX: i64 = 500;

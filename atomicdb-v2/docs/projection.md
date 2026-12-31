@@ -49,11 +49,11 @@ may derive it.
 | `TrustedAccount` | writer state (trust gate) + mirror | meta `trust_add`, `trust_remove` | |
 | settings `ATOMICDB_CLOSURE_TRUST_GATE`, `ATOMICDB_TB_TRUSTED`, `User.is_staff` | writer state (`PeopleState::trust_set`) + mirror `trust_setting` | meta `trust_gate`, `tb_trusted`, `staff_flag` | |
 | `PendingClaim` | projection | meta `claim_stored`, `claim_refuted`; `Closure` facts | `CONFIRMED`/`CONTRADICTED` are derived from the closure (v1 `_resolve_pending_claims`). |
-| `ClosureProvenance` | projection | `Closure` facts | One row per key; the latest closure wins (v1 `_record_provenance`). |
+| `ClosureProvenance` | projection | `Closure` facts | In the row of the closing (section 3). One row per key in `closure_provenance` until 31-Dec-2026. The latest closure wins (v1 `_record_provenance`). |
 | `PlannerShadowCycle`, `PlannerShadowPick` | **dropped** | | v1's planner shadow tooling. Nothing reads them, and v2 has no shadow planner. |
 | `RequestLog` | projection, **reduced** to `request_first(key, first)` | queue `Delta::Receipt` `req:<ip>:<pos>` | The hour dedup (Q-6.25) is writer state (queue `Receipt`). The only reader of the table, `metrics.human_close_latency`, asks for the first request of a position: the projection keeps that (`MIN`), imported as `MIN(created)` per position. The log keeps every request input with its address. |
 | `ApiRequestLog` | **dropped** | | Write-only since the cap was removed (17-Aug). The log keeps every request input. A cap that comes back will be writer state. |
-| `RequestNotification` | projection | derived on landing; meta `notices_seen` | Section 4. |
+| `RequestNotification` | projection | meta `analysis_news`, `notice_pref`, `notices_seen`; the queue's requests (batches) | Section 4. |
 | `OpeningNameSuggestion` | writer state (moderation) + mirror | meta `name_suggest`, `name_suggest_edit`, `name_resolve` | The moderation decides from the rows (`moderation.rs`). |
 | `OpeningRoute` | writer state (moderation) + mirror | meta `route_set`, `route_clear` | |
 | `OpeningNameVote` | writer state (moderation) + mirror | meta `name_vote`, `name_unvote` | Tallies, caps and the review flag are decided from the rows. |
@@ -90,7 +90,8 @@ An op this build does not know parses as `Unknown`: it is skipped, counted in
 
 - campaigns: `campaign_propose`, `campaign_state`, `campaign_vote`, `campaign_unvote`
 - names: `name_suggest`, `name_resolve`, `route_set`, `route_clear`, `name_vote`, `name_unvote`, `name_flag`, `name_flag_update`
-- notifications: `notices_seen`, `notify_pref`, `request_default`, `discreet`
+- descriptions of openings: `description_suggest`, `description_resolve` (table `opening_description`)
+- notifications: `analysis_news`, `notice_pref`, `notices_seen`, `notify_pref`, `request_default`, `discreet`
 - trust and claims: `trust_add`, `trust_remove`, `trust_gate`, `tb_trusted`, `staff_flag`, `claim_stored`, `claim_refuted`
 - snapshots: `progress`, `main_line`, `root_extreme`, `root_record`, `watch_key`
 - other: `proof_campaign`, `alice_game`
@@ -167,7 +168,7 @@ Writer-owned ops are validated against `PeopleState` (`SharedPeople`, also
 | `trust_gate`, `tb_trusted`, `staff_flag` | always | |
 | `Alice` (the Alice Atomic game API, `alice.rs`) | the request changed a game: the whole row as `alice_game` | `unchanged`; the answer is in `data` |
 
-Every other op is logged as given: `notices_seen`, `notify_pref`, `request_default`, `discreet`, the
+Every other op is logged as given: `notices_seen`, `notice_pref`, `notify_pref`, `request_default`, `discreet`, the
 `name_*` and `route_*` ops, flags and hides (`name_flag`,
 `name_flag_update`, and `name_suggest` with kind `HIDE` or `DEL`),
 `progress`, `main_line`, `root_extreme`, `root_record` and the claims. The
@@ -187,6 +188,8 @@ outcome word (and v1's JSON where the door has one):
 |---|---|---|
 | `Suggest` | `suggest/<key>/` | `ok`, `hide-ok`, `updated`, `duplicate`, `rate-limited`, `invalid`, `unchanged`, `hide-why`, `hide-unnamed`, `line-invalid`, `missing` (404); words in `moderation::suggestion_message` |
 | `Moderate` | `suggestions/` POST | `APPROVED` / `REJECTED` (a NEW over a visible catalogue name is rejected; over a hidden one it becomes an EDIT), `ignored` |
+| `Describe` | `describe/<key>/` | `ok`, `updated`, `invalid`, `bad-link`, `unnamed`, `unchanged`, `duplicate`, `rate-limited`, `missing` (404) (`descriptions.rs`) |
+| `ModerateDescription` | `suggestions/description/` | `APPROVED` (the one shown before becomes `REPLACED`), `REJECTED`, `REMOVED`, `ignored` |
 | `ReviewFlag` | `suggestions/flags/` | `kept`, `restored`, `removed`, `renamed`, `hidden`, `invalid`, `moved`, `done` |
 | `HideName` | `suggestions/hide/` | `hidden`, `shown`, `unnamed`, `not-hidden`, `invalid` |
 | `DeclareLine` | `suggestions/line/` | `set`, `cleared`, `unchanged`, `invalid`, `elsewhere`, `unnamed`, `missing` |
@@ -237,33 +240,57 @@ tables included). Facts logged after that are applied with
 feed reads `key`; the attribution counts read `source`. v1 extracts both with
 `KT()` at query time.
 
+**The closings are packed** (`closing.rs`). Five events of six are
+`NODE_CLOSED`, 7 million a day. Each was two rows of text, in `db_event` and in
+`closure_provenance`, with the 64 letters of the key in both and in two
+indexes: 110 of the file's 126 GB on 29-Dec-2026. Now a closing and its
+provenance are one row of `closing`, about 100 bytes with its indexes:
+
+| Column | |
+|---|---|
+| `id`, `ts` | one numbering with `db_event` |
+| `key` | the 32 bytes; the index has the first 8 |
+| `kind` | the row of `closing_kind`: status, closure, proof, source, account, engine |
+| `mate_in`, `task_id` | |
+| `extra` | the payload's other fields (tablebases, certificates), as JSON |
+
+The projector writes only there. `MetaReader` gives the same events as before,
+and asks the old tables too, for the closings that `compact` (section 6) has
+not moved. A query by hand needs both tables.
+
 ## 4. Notifications
 
-v1 creates them when the ingest job is applied (`_notify_requester`). The
-projection creates them when it reads the landing: the queue's `landed`
-input or a `SearchLanded` fact. Each account that asked for the task gets
-one notice:
+The bell tells an account what is worth a look (Max and math_god,
+27-Dec-2026), one table (`news`), four kinds:
 
-- the order is the author, then `also_requested_by`, de-duplicated, empty
-  names skipped;
-- only when `notification_deserved(source, budget)` holds;
-- not when the account set `notify_ready` off;
-- the route is the task's route;
-- `UNIQUE (task, username)` makes a second landing fact harmless.
+| Kind | When | On without a choice |
+|---|---|---|
+| `mate` | a search the account asked for solved the position | yes |
+| `eval` | that search moved the eval by `eval_cp` or more | yes, 100 |
+| `batch` | the last request of a batch is done (two results or more) | yes |
+| `single` | any other finished search it asked for | no |
+
+- The writer logs `MetaOp::AnalysisNews {task, before, after, status}` for
+  each landed USER search on a position that was open. The projection makes
+  at most one notice per account that asked (the author, then
+  `also_requested_by`), of the first kind it wants: `mate`, `eval`, `single`.
+- A low-priority request of the API (`background`) tells its author nothing.
+- A batch is the account's requests on the site made at most ten minutes
+  after one another (`BATCH_GAP`). Tables `batch` and `batch_task` hold the
+  unfinished ones, with the position of the first request and the moves that
+  all of them start with, to name the line. A batch that ends adds to the
+  account's unread `batch` notice: the bell never holds two.
+- The choices are `MetaOp::NoticePref`, table `notice_pref`. An account that
+  had turned notices off (`notify_ready`) keeps them all off until it
+  chooses.
+- Older builds skip both ops, so going back to one is safe.
 
 Visiting a position marks its notices seen, and so does the button: both are
 `notices_seen` ops. These are page views that write, so they become log
 inputs, as decided.
 
-Two deviations from v1, both invisible on a page. The owner accepted both on
-28-Nov-2026:
-
-- v1 checks that the account exists in `auth_user`. The projection cannot
-  read Django's database. Every name came from a signed-in session, so the
-  only difference is a deleted account, whose notices nobody can see.
-- v1 reads the task as it was at submit. The projection reads it as it is at
-  landing. An account that joins between the submit and the landing is also
-  notified.
+The table `notification` holds v1's notices and v2's until this change. It
+is history: nothing writes or reads it.
 
 ## 5. The read API (`MetaReader`) for `web` and `api`
 
@@ -301,6 +328,7 @@ supplies:
 | `community_names()` | `community_names._load` (names in force, hidden; latest approval wins) |
 | `name_tally(key, name)`, `name_tallies()`, `name_vote_of(key, voter)`, `open_flags()` | name votes and review flags |
 | `suggestions(status, limit, oldest_first)`, `pending_suggestions_count()`, `routes()` | moderation page |
+| `description(key)`, `waiting_description(key, account)`, `all_descriptions()`, `pending_descriptions_count()` | the description an opening shows, the account's own that waits, the approvers' lists |
 | `moderation_suggestions(pending, history)`, `open_flag_rows()`, `name_votes_of(voter)`, `names_epoch()` | the moderation page's rows (`views.suggestions`, `flags_context`): suggestions with their address, open flags with their poll and post fields, one voter's votes (`names/votes/`), the epoch of the names in force (the page versions, v1 `invalidate_names`) |
 | `backlogs()`, `backlog_open(backlog, n)`, `subscriptions(user)` | backlog box (the top-up itself is queue state) |
 | `alice_games()` | every `AliceGame` row, for `PeopleState::load` |
@@ -343,19 +371,28 @@ FILE`.
 resolve through `PositionCreated` facts, the rows the import loaded and, when
 `DIR/graph` exists, its files (mapped read-only).
 
-**Dropping the old `pos_key` rows.** `av2-projection compact --store DIR --db
-meta.sqlite --out NEW` copies every other table and its indexes from one read
-snapshot of the live file, after comparing 20,000 keys (`--sample`), spread
-over the ids, with the graph's. Any difference stops it before it copies
-anything. The copy stands at the snapshot's `applied_seq`. To use it: stop the service, move
-`meta.sqlite` and its `-wal` and `-shm` aside, move the copy in with the same
-owner, start. The projector carries on from there out of `log/` and
-`archive/`. To go back, put the old file back the same way: it catches up too.
+**Making the file smaller.** `av2-projection compact --store DIR --db
+meta.sqlite --out NEW` copies the live file, from one read snapshot of it,
+without the rows of `pos_key` and with the old closings packed (section 3):
 
-Not worth it on production today: on 22-Dec-2026 the copy's tables alone came
-to 73 GB, with every index still to build, against 104 GB for the live file.
-It was stopped there. Its long read snapshot also keeps the live WAL from
-being reset (2 to 5.6 GB in an hour).
+- It compares 20,000 keys (`--sample`), spread over the ids, with the graph's
+  before it copies anything.
+- A closing whose packed form does not give the same payload back stays in
+  `db_event`, and a provenance that no closing matches (same position, same
+  result, within a second) stays in `closure_provenance`. Of v1's, one or two
+  milliseconds between the event and its provenance are lost.
+- At the end it reads 20,000 packed closings back and compares them with the
+  rows they came from. Any difference is an error.
+- It writes at most 40 MB a second (`--mb-per-sec`) and keeps the closures'
+  provenance in memory: 25 bytes a closed position, 4 GB with 160 million.
+- Its read snapshot keeps the live WAL from being reset (2 to 5.6 GB in an
+  hour).
+
+The copy stands at the snapshot's `applied_seq`. To use it: let
+`av2-projection catch-up --store DIR --db NEW` bring it up to date beside the
+service, stop the service, run `catch-up` once more, move `meta.sqlite` and its
+`-wal` and `-shm` aside, move the copy in with the same owner, start. To go
+back, put the old file back the same way: it catches up too.
 
 **Restart.** The projector continues from `applied_seq`, which is written in
 the same transaction as the rows. A crash loses only the open transaction,
@@ -414,98 +451,10 @@ the last digits (summation order).
   its extremes row started then.
 ## 7. Migration import
 
-1. On a **restored backup** (never the live box), run
-   `psql -d atomicdb -f atomicdb-v2/sql/export.sql`. This PR adds every
-   AnalysisTask (without lease tokens), DBEvent, the first request of each position (RequestLog), RequestNotification, the
-   name tables, backlog, snapshots, root tables and AliceGame.
-2. `av2-projection import --csv DIR --db meta.sqlite --seq N`, where `N` is
-   the sequence number of the v2 log's genesis frame. The import:
-   - finds columns by name;
-   - parses Postgres booleans and `timestamptz` text;
-   - recomputes the per-account totals from the tasks;
-   - copies event keys and sources out of the payloads;
-   - sets `applied_seq = N`.
-3. The projector continues from `N + 1`.
-
-That path suits a rebuild. At the cut-over the store is not loaded from a
-backup: it follows v1 (plan 7.4) up to the pause. The projection's tables
-then come from the live v1 in two parts, section 7.1.
-
-## 7.1 The cut-over import (bulk before the pause, delta in it)
-
-`deploy/scripts/projection-import.sh`, wired into `cutover.sh`. None of its
-queries reads `atomicdb_position` or `atomicdb_edge`.
-
-| When | Command | What |
-|---|---|---|
-| hours before (manual) | `projection-import.sh bulk` | `sql/projection_bulk.sql` on the **live** v1: one `REPEATABLE READ READ ONLY` snapshot, backend at nice 10 / ionice 7. The whole of the five large tables, the small tables, the snapshot's **watermarks** and its open tasks go into `$AV2_V1_EXPORT/bulk`. Then `av2-projection import --seq 0` writes the staged file `$AV2_HOME/meta.import.sqlite`, not `AV2_META`. |
-| preflight / dry run | `projection-import.sh status` | Checks that the bulk and the staged file exist and that the snapshot is at most `AV2_PROJ_MAX_AGE_H` (12) hours old. Prints what the delta would carry now. |
-| `cutover.sh` step 0, before the pause | `projection-import.sh refresh-until` | `refresh` runs the delta SQL below on the live v1 and commits it with seq 0, which moves the watermarks to its own snapshot. It repeats, up to 3 times, until one export takes at most 60 s. |
-| step 5b, in the pause | `projection-import.sh delta --seq N` then `install` | Runs after v1 has drained and its writers have stopped, once the follower has reached v1's marks. `sql/projection_delta.sql` exports the rows changed since the watermarks plus v1's exact counts. Then `av2-projection import-delta` applies them to the staged file in **one SQLite transaction**. It checks the counts inside that transaction and sets `applied_seq = N`, the follower's last frame. `install` moves the staged file to `AV2_META`; any existing file goes to `cutover/meta-before-*`. This happens **before the writer starts**, so `PeopleState::load` reads v1's campaigns, trust, names and Alice games. |
-| after step 8 | `projection-import.sh check` | Once v1 is frozen, compares its exact counts with `AV2_META`: events up to v1's last id must be equal; provenance and first requests, which the projector keeps adding to by key, must be at least v1's. It logs only; nothing waits for it. |
-
-In a rehearsal, step 5b runs the same delta with `--dry-run`: everything,
-including the count checks, then a rollback. `--no-projection` skips the
-steps above.
-
-**What the delta carries.** Per table, where `margin_ts` is two minutes
-before the previous snapshot, or before the oldest transaction that was
-writing then (`pg_stat_activity.backend_xid`), whichever is earlier:
-
-| v1 table | Delta | Why it is exact |
-|---|---|---|
-| `analysistask` | ids from the last one created before `margin_ts`, plus rows open now, rows finished (`completed`) since `margin_ts`, and rows open in the previous snapshot (by id) | A task changes while open; finishing stamps `completed` (cancel too; undo reopens it). An open row of the previous snapshot that is absent was deleted (`withdraw_pending`), and the import deletes it. |
-| `dbevent` | ids from the watermark | Insert-only; no v1 code deletes events. |
-| `closureprovenance` | the rows of the keys of the new `NODE_CLOSED` events (one primary-key probe each, `LATERAL`) | Its only writer, `_record_provenance`, runs right after the closure's `NODE_CLOSED` in the same transaction (`_emit_closure_events`). It has no id and no index on `closed_at`. |
-| `requestnotification` | ids from the watermark; below it, the blocks of 65,536 ids whose unseen count per account differs from the staged file's (`av2-projection meta-unseen`), and the ids still unseen in them | Below the watermark rows are never added and `seen` only goes from false to true. |
-| `requestlog` -> `request_first` | `MIN(created)` per position over ids from the watermark | Insert-only; the import keeps the earlier time. |
-| the 21 small tables | whole; the import empties and reloads each one | Deletions are carried too. |
-
-Rows of a transaction that commits after the snapshot are stamped after
-it began, so they lie past the watermark. The two minutes cover a stamp
-taken in Python before the transaction's first statement. A row already
-finished when the snapshot was taken changes again without touching
-`completed` in only two places: `views.py` sets `route` on a task that had
-none, and the offline command `rekey_en_passant` moves rows. Neither runs
-during the cut-over.
-
-**Idempotent.** Every step is an upsert, a reload of a whole table, or a set
-computed from v1's current state (open tasks, unseen counts). Applying a
-second delta, as a second cut-over attempt would, converges to v1's later
-state (tested). After `install` the staged file is gone, so a new attempt
-starts with `bulk`.
-
-**Sizes on production** (30-Nov-2026 ~08:20 UTC, `pg_class` estimates, read
-during the nightly `pg_dump`):
-
-| v1 table | Rows | Heap | With indexes | Growth |
-|---|---:|---:|---:|---|
-| `atomicdb_dbevent` | 25.6M | 6.0 GB | 10.0 GB | +3.35M a day (3.06M `NODE_CLOSED`) |
-| `atomicdb_closureprovenance` | 27.7M | 6.1 GB | 9.5 GB | one upsert per closure (~2,100 a minute) |
-| `atomicdb_analysistask` | 7.0M | 3.5 GB | 8.0 GB | ~200k created, 377k finished a day; 1.8k-6.5k open |
-| `atomicdb_requestnotification` | 4.6M | 0.87 GB | 2.1 GB | +293k a day; 2.56M unseen in 45 accounts |
-| `atomicdb_requestlog` | 3.9M | 0.97 GB | 1.8 GB | +362k a day (exported as 0.6-0.7M first requests) |
-| `atomicdb_backlogitem` | 454k | 75 MB | 204 MB | whole in every delta (70 MB of CSV) |
-| the other 20 small tables | < 30k each | | | |
-
-**Durations.**
-
-| Part | Where | Measured | Expected at the cut-over |
-|---|---|---|---|
-| bulk export (`projection_bulk.sql`) | live v1, before the pause | not timed whole yet. Samples taken during the dump ran at ~19 MB/s (tasks 60k rows/s, events 109k rows/s), so ~12 min. A run started at 10:25, with the dump still running past its 09:45 slot (load 44 on 12 cores, backend at nice 10 / ionice 7), wrote 273 MB in about 2 min (~2.3 MB/s) and was stopped. | 12-20 min on a quiet box; up to ~90 min if it overlaps the dump or a load like that one: start it well outside 04:30-07:15 and check `pgrep pg_dump` first | the same; ~12 GB of CSV in `$AV2_V1_EXPORT/bulk` |
-| bulk import (`av2-projection import`, ~68M rows) | the box, before the pause | 9.8M rows (1/7 of production, synthetic, production's row shapes) in 244-546 s on the tower, whose disks other builds were saturating: 18-40k rows/s | 30-60 min; staged file ~18 GB (2.6 GB at 1/7) |
-| delta export, ~5 min of changes | in the pause | **11.4 s** on production, read-only, 30-Nov 08:51: 9.7k tasks, 10.8k events, 9.1k provenance probes (1.1 s warm), unseen blocks 4.4 s (1 block changed, 19k ids), 0.5k notifications, 3.1k first requests, small tables 3 s (`backlogitem` 70 MB), counts 2.2 s | ~10-20 s |
-| delta import (`import-delta`) | in the pause | 18-19 s on the 1/7 file, mostly reloading `backlogitem` (454k rows) | ~20-40 s |
-| `refresh` | live v1, before the pause | one provenance probe per position closed since the watermark: 1.7 ms each cold (100k probes = 170 s during the dump), plus 4 s for the unseen blocks | the first refresh after a bulk N hours old costs ~N x 3.5 min; the next one, a minute or less |
-
-The first test, with a 30-minute margin and every unseen id exported,
-took 332 s during the nightly dump. That led to the refresh step, the
-two-minute margin and the unseen blocks.
-
-So the pause gains **~30-60 s** for the projection, between the follower
-catching up (step 5) and the writer's start (step 6). Run `bulk` a few
-hours before. `cutover.sh` refreshes on its own before the pause, and a
-manual `refresh` shortly before shortens that step.
+The tables of v1 came in on 30-Nov-2026, in two parts: a bulk before the pause and
+a delta in it. Commit dfd6781f is the last one with the import
+(`av2-projection import`, `sql/export.sql`), commit 9293d343 the last one with the
+delta's scripts.
 
 ## 8. Numbers
 

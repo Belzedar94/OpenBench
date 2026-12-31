@@ -14,7 +14,7 @@ pub const RECENT_DAYS: u32 = 30;
 /// "Discreet requests" (jean_heibig, 21-Dec-2026).
 pub const DISCREET_TITLE: &str =
     "Your requests are not listed on your profile, and the public pages do not tie them to your name or to the machine searching them";
-pub const DISCREET_HINT: &str = "Results still go into the tree for everyone. Your profile shows your counts but not your queue, and the workers and home pages show your searches as a private request. It applies to your past requests too.";
+pub const DISCREET_HINT: &str = "Your profile shows your counts but not your queue. The Workers page shows your searches as a private request, past ones too. Results still go into the tree for everyone.";
 
 /// v1 `preferences.SERVE_ORDER_NAMES`.
 pub fn serve_order_name(order: &str) -> &'static str {
@@ -163,6 +163,23 @@ fn worker_row(w: &SettingsWorker, s: &AccountSettings) -> AnyView {
     .into_any()
 }
 
+/// Centipawns as the settings form shows them: `100 -> "1"`, `120 -> "1.2"`.
+fn pawns(cp: u32) -> String {
+    format!("{}", f64::from(cp) / 100.0)
+}
+
+/// The form's pawns in centipawns, 0.1 to 50; anything unreadable is 1.
+pub fn parse_pawns(v: &str) -> u32 {
+    let p: f64 = v.trim().replace(',', ".").parse().unwrap_or(1.0);
+    if p.is_finite() { (p.clamp(0.1, 50.0) * 100.0).round() as u32 } else { 100 }
+}
+
+/// The shortest mate worth a notice, in moves: blank, or anything that is not
+/// a whole number above 1, is every mate.
+pub fn parse_moves(v: &str) -> u32 {
+    v.trim().parse::<u32>().ok().filter(|&n| n > 1).map_or(0, |n| n.min(999))
+}
+
 pub fn render(s: AccountSettings, saved: bool) -> Page {
     let mut names = s.names.clone();
     if !names.iter().any(|n| n == "anonymous") {
@@ -218,23 +235,45 @@ pub fn render(s: AccountSettings, saved: bool) -> Page {
             <h2 style="margin-top:0">"Account settings"</h2>
             <form class="notif-settings acct-settings" method="post" action="/atomicdb/notifications/settings/">
                 <input type="hidden" name="csrfmiddlewaretoken" value=""/>
+                <fieldset class="acct-group" title="About the positions you request. Low-priority requests made through the API never notify">
+                    <legend>"Notify me when"</legend>
+                    <input type="hidden" name="n_mate" value="0"/>
+                    <div class="acct-unanalysed"><label class="acct-check" style="display:inline-flex" title="A position you requested is solved: a mate, or a draw"><input type="checkbox" name="n_mate" value="1" checked=s.notices.mate/>
+                        " A mate is found, of at least"</label>" "
+                        <input type="number" name="n_mate_min" min="1" max="999" step="1" inputmode="numeric" aria-label="Moves"
+                            title="Shorter mates are not told. Blank is every mate. Draws, and the lines you follow, are always told"
+                            value=Some(s.notices.mate_min).filter(|&n| n > 0).map(|n| n.to_string()).unwrap_or_default() placeholder="1" style="width:5em"/>" moves"</div>
+                    <input type="hidden" name="n_eval" value="0"/>
+                    <div class="acct-unanalysed"><label class="acct-check" style="display:inline-flex" title="The eval of a position you requested, before and after the search. The same number of pawns counts for the lines you follow"><input type="checkbox" name="n_eval" value="1" checked=s.notices.eval/>
+                        " The eval moves by at least"</label>" "
+                        <input type="number" name="n_eval_by" min="0.1" max="50" step="0.1" inputmode="decimal" aria-label="Pawns"
+                            value=pawns(s.notices.eval_cp) style="width:5em"/>" pawns"</div>
+                    <input type="hidden" name="n_batch" value="0"/>
+                    <label class="acct-check" title="All the positions you requested one after another are done, or a sweep of yours ended"><input type="checkbox" name="n_batch" value="1" checked=s.notices.batch/>
+                        " A batch of requests or a sweep is done"</label>
+                    <input type="hidden" name="n_single" value="0"/>
+                    <label class="acct-check"><input type="checkbox" name="n_single" value="1" checked=s.notices.single/>
+                        " Any single analysis is done"</label>
+                    <input type="hidden" name="n_workers" value="0"/>
+                    <label class="acct-check" title="A worker of yours has sent nothing for 30 minutes. One notice for all of them"><input type="checkbox" name="n_workers" value="1" checked=s.notices.workers/>
+                        " The workers on one of my computers stop"</label>
+                </fieldset>
                 <fieldset class="acct-group">
                     <legend>"My requests"</legend>
-                    <input type="hidden" name="ready" value="0"/>
-                    <label class="acct-check" title="A notice under the bell each time a position you asked for has been analysed"><input type="checkbox" name="ready" value="1" id="notify-ready" checked=s.notify_ready/>
-                        " Notify me when my analyses are ready"</label>
                     <input type="hidden" name="lifo" value="0"/>
                     <label class="acct-check" title="Each new request goes ahead of your older ones. Other people's requests keep their turn"><input type="checkbox" name="lifo" value="1" id="lifo-queue" checked=s.lifo/>
                         " Newest first in my queue"</label>
                     <input type="hidden" name="discreet" value="0"/>
+                    <div class="with-help">
                     <label class="acct-check" title=DISCREET_TITLE><input type="checkbox" name="discreet" value="1" id="discreet" checked=s.discreet/>
                         " Discreet requests"</label>
-                    <p class="acct-hint">{DISCREET_HINT}</p>
-                    <p class="acct-unanalysed"><label for="unanalysed">"\"Request N unanalysed\" asks for"</label>" "
+                        {super::help("About discreet requests", DISCREET_HINT)}
+                    </div>
+                    <div class="with-help acct-unanalysed"><label for="unanalysed">"\"Request N unanalysed\" asks for"</label>" "
                         <input type="number" id="unanalysed" name="unanalysed" min="1" max=UNANALYSED_MAX.to_string() step="1" inputmode="numeric"
                             value=s.unanalysed.map(|n| n.to_string()).unwrap_or_default() placeholder="all" style="width:5em"/>
-                        " replies"</p>
-                    <p class="acct-hint">{format!("Blank: all of them, up to {UNANALYSED_MAX} a click. Replies already waiting are skipped, so the next click takes the next ones.")}</p>
+                        " replies"
+                        {super::help("About this number", format!("Blank asks for all of them, up to {UNANALYSED_MAX} a click. Replies already waiting are skipped."))}</div>
                 </fieldset>
                 <fieldset class="acct-group serve-order">
                     <legend>"What my workers take first"</legend>
@@ -245,10 +284,15 @@ pub fn render(s: AccountSettings, saved: bool) -> Page {
                         <label title="The shared queue as everyone sees it. Yours wait their turn and the share list is not used"><input type="radio" name="serve_order" value="queue" checked={order == "queue"}/><span>"Queue order"</span></label>" "
                         <label title="The accounts you share with, then everyone else's, yours last"><input type="radio" name="serve_order" value="others" checked={order == "others"}/><span>"Others first"</span></label>
                     </div>
-                    <p class="serve-for"><label for="serve-for">"Share my workers with"</label>" "
+                    <div class="serve-for">
+                        <div class="with-help"><label for="serve-for">"Share my workers with"</label>{super::help("About sharing", view! {
+                            <p><strong>"Mine first"</strong>": their requests count like yours."</p>
+                            <p><strong>"Mine, then shared"</strong>": they get a machine only when none of yours waits."</p>
+                            <p>"Write "<code>"anonymous"</code>" for requests made without an account."</p>
+                        })}</div>
                         <input id="serve-for" name="serve_for" value=s.serve_for.clone() maxlength="500" placeholder="Account names, comma separated"
-                            autocomplete="off" spellcheck="false" list="acct-names" data-names="" aria-describedby="serve-for-hint"/></p>
-                    <p class="acct-hint" id="serve-for-hint">"With Mine first their requests count like yours. With Mine, then shared they get a machine only when none of yours waits. "<code>"anonymous"</code>": requests made without an account."</p>
+                            autocomplete="off" spellcheck="false" list="acct-names" data-names=""/>
+                    </div>
                     <p class="serve-campaign" title="When none of the requests above is waiting, your workers take this campaign's positions before the server's other exploration work"><label for="serve-campaign">"With no request to take, explore"</label>" "
                         <select id="serve-campaign" name="serve_campaign">
                             <option value="0">"No campaign"</option>
@@ -275,6 +319,21 @@ pub fn render(s: AccountSettings, saved: bool) -> Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pawns_and_back() {
+        assert_eq!((pawns(100), pawns(120), pawns(50)), ("1".into(), "1.2".into(), "0.5".into()));
+        for (v, cp) in [("1", 100), ("1.2", 120), (" 0,5 ", 50), ("0", 10), ("999", 5_000), ("x", 100), ("NaN", 100)] {
+            assert_eq!(parse_pawns(v), cp, "{v}");
+        }
+    }
+
+    #[test]
+    fn the_shortest_mate_to_tell() {
+        for (v, n) in [("10", 10), (" 7 ", 7), ("", 0), ("1", 0), ("0", 0), ("-3", 0), ("x", 0), ("5000", 999)] {
+            assert_eq!(parse_moves(v), n, "{v}");
+        }
+    }
 
     #[test]
     fn labels_like_v1() {

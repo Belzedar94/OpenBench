@@ -10,6 +10,10 @@
 //! | `atomicdb_backlog tier-clear-wins`, `load-clear-wins`, `scan-shallow`, `load-deep-wins` (Q-10) | by hand | [`backlog`], hourly with `--maint-backlog`, off by default |
 //! | (v2 only) the positions of the accepted provari proofs (jean, 23-Dec-2026) | every minute | [`proof_positions`], off with `AV2_PROOF_POSITIONS=0` |
 //! | (v2 only) the losing side's own mate on the searches stored before the rule (jean, 20-Dec-2026) | once, by hand | [`own_mate`], `POST /admin/own-mate-pass` |
+//! | (v2 only) the mate lengths of the positions the tables closed before the length tables (jean, 27-Dec-2026) | once, by hand | [`table_lengths`], `POST /admin/table-lengths` |
+//! | (v2 only) the mates that the quick looks saw (jean, 29-Dec-2026) | always, `AV2_LOOK_MATES` a second | [`look_mates`] |
+//! | (v2 only) the open positions of our own tables of endings (Max, 29-Dec-2026) | by hand | [`own_tables`], `POST /admin/own-tables` |
+//! | (v2 only) the mate lengths of the positions provari proofs closed, where a shorter mate is known (seaside_cliff, 29-Dec-2026) | once, by hand | [`proof_lengths`], `POST /admin/proof-lengths` |
 //!
 //! Each job runs on its own thread, as each v1 job was its own process: the
 //! expensive reading (checks, candidate scans, the mate prover) happens on
@@ -30,12 +34,16 @@
 //! what it committed.
 
 pub mod backlog;
+pub mod look_mates;
 pub mod own_mate;
+pub mod own_tables;
+pub mod proof_lengths;
 pub mod proof_positions;
 pub mod reachable;
 pub mod recascade;
 pub mod recertify;
 pub mod sweep;
+pub mod table_lengths;
 #[cfg(test)]
 mod tests;
 
@@ -44,7 +52,7 @@ use crate::pipeline::{Ms, PipelineRules};
 use av2_facts::Fact;
 use av2_model::{GraphRead, GraphWrite, Key, PosId};
 use av2_rules::RulesError;
-use av2_rules::ascent::{AscentEnv, AscentOpts, backup_backed_evals};
+use av2_rules::ascent::{AscentEnv, AscentOpts, AscentPause, Climb, climb};
 use av2_rules::effects::{Attribution, GuardReason, Recorder};
 use av2_rules::proofs::ProofCalls;
 use serde_json::Value;
@@ -62,6 +70,9 @@ pub enum MaintInput {
     /// generation)`): a sweep repair, a sweep continuation of a cut ascent,
     /// a recascade chunk.
     Ascent { now: Ms, seeds: Vec<PosId>, open_only: bool, generation: u32 },
+    /// An ascent from where it paused (or not begun yet), for about `slice`
+    /// rows ([`Ctx::ascent`]).
+    AscentSlice { now: Ms, at: Box<AscentPause>, open_only: bool, generation: u32, slice: u64 },
     /// `backfill_reachable`'s clearing: the ids among these whose mark is set
     /// lose it.
     ClearReachable { now: Ms, ids: Vec<PosId> },
@@ -84,12 +95,22 @@ pub enum MaintInput {
     OwnMate { now: Ms, pos: PosId, child: PosId, line: Vec<String>, winner_white: bool, analysis: av2_model::BlobRef },
     /// Some positions of an accepted provari proof ([`proof_positions`]).
     ProofRows { now: Ms, part: proof_positions::Part },
+    /// The mate lengths of positions the tables closed ([`table_lengths`]).
+    TableLengths { now: Ms, rows: Vec<(PosId, u16)> },
+    /// Open positions that our own tables decide ([`own_tables`]).
+    OwnTables { now: Ms, rows: Vec<(PosId, av2_prepare::tb::PreparedTb)> },
+    /// Positions with a mate that a quick look saw, proven ([`look_mates`]).
+    LookMates { now: Ms, rows: Vec<look_mates::Proven> },
+    /// Positions of provari proofs with a shorter mate below them, and
+    /// whether they have all their moves unsaid ([`proof_lengths`]).
+    ProofLengths { now: Ms, rows: Vec<(PosId, bool)> },
 }
 
 impl MaintInput {
     pub fn now(&self) -> Ms {
         match self {
             MaintInput::Ascent { now, .. }
+            | MaintInput::AscentSlice { now, .. }
             | MaintInput::ClearReachable { now, .. }
             | MaintInput::MarkReachable { now, .. }
             | MaintInput::Regrade { now, .. }
@@ -97,7 +118,11 @@ impl MaintInput {
             | MaintInput::FleetOwned { now }
             | MaintInput::Record { now, .. }
             | MaintInput::OwnMate { now, .. }
-            | MaintInput::ProofRows { now, .. } => *now,
+            | MaintInput::ProofRows { now, .. }
+            | MaintInput::TableLengths { now, .. }
+            | MaintInput::OwnTables { now, .. }
+            | MaintInput::LookMates { now, .. }
+            | MaintInput::ProofLengths { now, .. } => *now,
         }
     }
 }
@@ -109,6 +134,8 @@ pub enum MaintOutput {
         processed: u64,
         guard: Option<&'static str>,
     },
+    /// An [`MaintInput::AscentSlice`] that has more to do.
+    Paused(Box<AscentPause>),
     Cleared(u64),
     Marked(Vec<PosId>),
     Regraded(av2_closure::regrade::RegradeOutcome),
@@ -120,6 +147,12 @@ pub enum MaintOutput {
     /// or the rule is off).
     OwnMate(bool),
     ProofRows(av2_closure::proof_rows::RowsOut),
+    /// How many positions got a new length.
+    Lengths(u64),
+    /// How many positions our own tables closed.
+    OwnTables(u64),
+    /// How many positions the quick looks' mates closed.
+    LookMates(u64),
 }
 
 fn key_of(g: &dyn GraphRead) -> impl Fn(PosId) -> String + '_ {
@@ -141,16 +174,25 @@ impl PipelineRules {
     ) -> Result<MaintOutput, RulesError> {
         let n = g.len();
         match input {
-            MaintInput::Ascent { now, seeds, open_only, generation } => {
-                let seeds: Vec<PosId> = seeds.iter().copied().filter(|p| p.0 < n).collect();
+            MaintInput::Ascent { .. } | MaintInput::AscentSlice { .. } => {
+                let (now, at, open_only, generation, slice) = match input {
+                    MaintInput::Ascent { now, seeds, open_only, generation } => {
+                        let seeds: Vec<PosId> = seeds.iter().copied().filter(|p| p.0 < n).collect();
+                        (now, AscentPause::start(&seeds), open_only, generation, u64::MAX)
+                    }
+                    MaintInput::AscentSlice { now, at, open_only, generation, slice } => {
+                        (now, (**at).clone(), open_only, generation, *slice)
+                    }
+                    _ => unreachable!(),
+                };
                 let mut rec = Recorder::default();
-                let (report, purchases) = {
+                let (end, purchases) = {
                     let mut pc = ProofCalls::new(&mut rec);
                     let mut buyer = self.queue.quality_buyer(*now);
                     let r = {
                         let mut env = AscentEnv { cfg: &self.cfg, effects: &mut pc, tasks: &mut buyer, loops: &mut self.loops };
                         let opts = AscentOpts { max_plies: None, open_only: *open_only, generation: *generation };
-                        backup_backed_evals(g, &seeds, opts, &mut env)?
+                        climb(g, at, opts, &mut env, slice)?
                     };
                     calls.extend(pc.calls);
                     (r, buyer.finish_fact())
@@ -164,8 +206,12 @@ impl PipelineRules {
                     facts.extend(rec.events.iter().map(|e| e.to_fact(&key)));
                 }
                 self.closures(g, &rec, *now, facts);
-                let guard = report.guard.map(GuardReason::v1);
-                Ok(MaintOutput::Ascent { changed: report.changed, processed: report.processed, guard })
+                Ok(match end {
+                    Climb::Done(r) => {
+                        MaintOutput::Ascent { changed: r.changed, processed: r.processed, guard: r.guard.map(GuardReason::v1) }
+                    }
+                    Climb::Paused(p) => MaintOutput::Paused(p),
+                })
             }
             MaintInput::ClearReachable { ids, .. } => {
                 let mut cleared = 0;
@@ -260,6 +306,45 @@ impl PipelineRules {
                     av2_closure::proof_rows::write_rows(g, env, p.win, &p.rows.0, p.from, p.to, &known, &extra, p.climbs, p.root_margin)
                 })?;
                 Ok(MaintOutput::ProofRows(o))
+            }
+            MaintInput::TableLengths { now, rows } => {
+                let rows: Vec<(PosId, u16)> = rows.iter().copied().filter(|r| r.0.0 < n).collect();
+                let mut out = av2_closure::Out::default();
+                let k = self.with_door(g, *now, facts, calls, &mut out, |g, env, _| av2_closure::tb::write_lengths(g, env, &rows))?;
+                Ok(MaintOutput::Lengths(k))
+            }
+            MaintInput::ProofLengths { now, rows } => {
+                let rows: Vec<(PosId, bool)> = rows.iter().copied().filter(|r| r.0.0 < n).collect();
+                let mut out = av2_closure::Out::default();
+                let k = self.with_door(g, *now, facts, calls, &mut out, |g, env, _| av2_closure::provari::shorten(g, env, &rows))?;
+                Ok(MaintOutput::Lengths(k))
+            }
+            MaintInput::OwnTables { now, rows } => {
+                let mut out = av2_closure::Out::default();
+                let k = self.with_door(g, *now, facts, calls, &mut out, |g, env, out| {
+                    let mut k = 0;
+                    for (pos, p) in rows.iter().filter(|r| r.0.0 < n) {
+                        k += u64::from(av2_closure::tb::apply_prepared_tb(g, env, out, *pos, p)?.is_some());
+                    }
+                    Ok(k)
+                })?;
+                Ok(MaintOutput::OwnTables(k))
+            }
+            MaintInput::LookMates { now, rows } => {
+                let mut out = av2_closure::Out::default();
+                let k = self.with_door(g, *now, facts, calls, &mut out, |g, env, _| {
+                    let mut closed = Vec::new();
+                    for p in rows.iter().filter(|p| p.pos.0 < n) {
+                        if av2_closure::mate::close_by_proven_line(g, env, p.pos, &p.line, p.winner_white, p.worst_run)? {
+                            closed.push(p.pos);
+                        }
+                    }
+                    if !closed.is_empty() {
+                        av2_rules::climb::climb(g, &closed, &closed, env)?;
+                    }
+                    Ok(closed.len() as u64)
+                })?;
+                Ok(MaintOutput::LookMates(k))
             }
         }
     }
@@ -523,6 +608,11 @@ impl Host for ServiceHost {
 
 // ------------------------------------------------------------ pacing
 
+/// Rows one writer input of a maintenance ascent decides, about: it stops
+/// between two levels.  Up to 50,000 in one input held the writer for 9 to
+/// 24 s (27-Dec-2026).
+pub const ASCENT_SLICE: u64 = if cfg!(test) { 1 } else { 4_000 };
+
 /// What every job shares while it runs: the stop flag, the pacing of its
 /// writer inputs and its counters.
 pub struct Ctx<'a> {
@@ -541,6 +631,25 @@ impl Ctx<'_> {
     /// writer spends at most half its time on maintenance).
     pub fn submit(&self, input: MaintInput) -> Result<MaintOutput, String> {
         self.paced(|| self.host.submit(input))
+    }
+
+    /// One backed ascent in writer inputs of about [`ASCENT_SLICE`] rows, so
+    /// that the writer serves the rest of the site between two of them; the
+    /// rows changed and the guard that cut it.  Asked to stop, it writes what
+    /// is left in one input.  An error comes with the positions still to
+    /// decide.
+    pub fn ascent(&self, seeds: Vec<PosId>, open_only: bool, generation: u32) -> Result<(u64, Option<&'static str>), (Vec<PosId>, String)> {
+        let mut at = Box::new(AscentPause::start(&seeds));
+        loop {
+            let rest = at.frontier().to_vec();
+            let slice = if self.stopping() { u64::MAX } else { ASCENT_SLICE };
+            match self.submit(MaintInput::AscentSlice { now: self.host.now_ms(), at, open_only, generation, slice }) {
+                Ok(MaintOutput::Ascent { changed, guard, .. }) => return Ok((changed, guard)),
+                Ok(MaintOutput::Paused(p)) => at = p,
+                Ok(other) => return Err((rest, format!("unexpected output {other:?}"))),
+                Err(e) => return Err((rest, e)),
+            }
+        }
     }
 
     /// [`submit`](Self::submit) for a queue input (the backlog refill).

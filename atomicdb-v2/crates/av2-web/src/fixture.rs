@@ -8,6 +8,7 @@
 //! simplest faithful way and says so (request ladder, summaries).
 
 use crate::format::thousands;
+use crate::pages::notes::{MAX_MEN, ending, men, own_tags, takes};
 use crate::read::*;
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -43,6 +44,8 @@ struct FxMove {
 struct FxLine {
     raw: String,
     prior: bool,
+    #[serde(default)]
+    net: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -180,6 +183,33 @@ pub struct FixtureSite {
     epoch: AtomicU64,
     /// Times the notices were read (tests).
     notices_read: AtomicU64,
+    /// `AV2_ENDGAMES_DIR`, to look at the page.
+    endings: Option<av2_tb::endings::Endings>,
+}
+
+/// The endgame of the sample, with the notes of two players.
+fn sample_notes(fen: &str) -> Option<NotesView> {
+    let row = |account: &str, result, sure, right, why: &str| NoteRow {
+        account: account.into(),
+        result,
+        sure,
+        tags: vec!["Pawn race".into()],
+        why: why.into(),
+        right: Some(right),
+    };
+    (men(fen) <= MAX_MEN).then(|| NotesView {
+        ask: true,
+        next: true,
+        ending: ending(fen),
+        tags: own_tags(fen),
+        levels: Some([Status::Unknown, Status::Draw, Status::Draw]),
+        flag: false,
+        visitors: [3, 1, 0],
+        rows: vec![
+            row("Rookie", Status::Draw, 2, (14, 12), "Only ...h4 holds. Both sides get a queen, and every other move loses the race."),
+            row("Fusebox", Status::WhiteWin, 1, (5, 3), "White gets the queen one move earlier."),
+        ],
+    })
 }
 
 impl FixtureSite {
@@ -210,6 +240,7 @@ impl FixtureSite {
             account: serde_json::from_str(ACCOUNT_JSON)?,
             epoch: AtomicU64::new(1),
             notices_read: AtomicU64::new(0),
+            endings: av2_tb::endings::Endings::from_env(),
         })
     }
 
@@ -295,7 +326,32 @@ impl FixtureSite {
     }
 }
 
+/// A month of made-up values for the graphs, ending at each row's own.
+fn with_days(rows: &[RootRow]) -> Vec<RootRow> {
+    let mut rows = rows.to_vec();
+    for (i, r) in rows.iter_mut().enumerate().filter(|(i, _)| i % 5 != 4) {
+        let Some(v) = r.value else { continue };
+        let v = if r.status.is_some_and(Status::is_closed) { 900 } else { v };
+        let i = i as i32;
+        r.days = [
+            (30, -60),
+            (24, -45 + 9 * (i % 7)),
+            (17, 25 - 12 * (i % 4)),
+            (11, 35 - 19 * (i % 6)),
+            (6, 30 - 14 * (i % 5)),
+            (2, 8 * (i % 3) - 6),
+        ]
+        .map(|(day, d)| (day, v + d))
+        .to_vec();
+        r.days.push((0, r.value.unwrap_or(v)));
+    }
+    rows
+}
+
 impl SiteRead for FixtureSite {
+    fn endings(&self) -> Option<&av2_tb::endings::Endings> {
+        self.endings.as_ref()
+    }
     fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::Relaxed)
     }
@@ -334,7 +390,11 @@ impl SiteRead for FixtureSite {
             visits: p.visits,
             nodes_invested: p.nodes,
             time_invested: p.seconds.unwrap_or(0.0),
-            analysis: p.analysis.iter().map(|l| RawLine { raw: l.raw.clone(), prior: l.prior }).collect(),
+            analysis: p
+                .analysis
+                .iter()
+                .map(|l| RawLine { raw: l.raw.clone(), prior: l.prior, net: l.net.clone(), divided: None })
+                .collect(),
             moves_summary: summary.join(" \u{b7} "),
         };
         // The route counts only if it leads here from the start position.
@@ -357,7 +417,11 @@ impl SiteRead for FixtureSite {
             })
             .collect();
         Some(ExplorerView {
+            notes: sample_notes(&p.fen),
             proof_file: None,
+            proof_above: None,
+            best_line: vec![],
+            description: None,
             opening: p.opening.as_ref().map(|name| Opening { name: name.clone(), position_key: Some(p.key.clone()), ..Default::default() }),
             parents: self.parents.get(key).cloned().unwrap_or_default(),
             legal: if p.closure.as_deref() == Some("TERMINAL") {
@@ -386,8 +450,8 @@ impl SiteRead for FixtureSite {
     fn roots(&self) -> RootsView {
         RootsView {
             since: self.roots.since.clone(),
-            positions: self.roots.positions.clone(),
-            openings: self.roots.openings.clone(),
+            positions: with_days(&self.roots.positions),
+            openings: with_days(&self.roots.openings),
             main_line: self.roots_extra.main_line.as_ref().map(|m| MainLine {
                 value: m.value,
                 status: Some(Status::Unknown),
@@ -414,13 +478,22 @@ impl SiteRead for FixtureSite {
             ingest_oldest_seconds: None,
             propagation_backlog: 0,
             fleet_nodes_last_hour: self.site.queue.fleet_nodes_last_hour,
+            looked_mates: 332,
             pace: None,
         }
     }
 
     fn leaderboard(&self) -> Leaderboard {
         let pick = |w: &str| self.site.boards.iter().find(|b| b.window.starts_with(w)).map(|b| b.rows.clone()).unwrap_or_default();
-        Leaderboard { today: pick("Today"), last_24h: pick("Last 24"), all_time: pick("All time") }
+        Leaderboard { last_24h: pick("Last 24"), week: pick("Last 24"), all_time: pick("All time") }
+    }
+
+    fn solved(&self, _since: &str) -> SolvedBoard {
+        let row = |(i, r): (usize, &ContributorRow)| {
+            let best = BestSolve { key: self.root_key(), name: "Lesha Spam".into(), mate: 25u64.saturating_sub(i as u64).max(2) };
+            (r.user.clone(), SolvedRow { n: 11 * r.tasks, best: Some(best) })
+        };
+        SolvedBoard { by: self.leaderboard().all_time.iter().enumerate().map(row).collect(), note: None }
     }
 
     fn workers(&self) -> WorkersView {
@@ -440,7 +513,15 @@ impl SiteRead for FixtureSite {
     }
 
     fn home(&self) -> HomeView {
-        self.home.clone()
+        let mut h = self.home.clone();
+        h.set_solved(&self.roots.openings);
+        let r = self.roots();
+        h.today = TodayNews::pick(r.positions.iter().chain(&r.openings));
+        if let Some(t) = &mut h.today {
+            t.opening.fen = self.positions.get(&t.opening.key).map(|p| p.fen.clone()).unwrap_or_default();
+        }
+        h.top = self.leaderboard().last_24h.into_iter().take(HOME_TOP).collect();
+        h
     }
 
     fn milestones(&self) -> Vec<Milestone> {
@@ -451,6 +532,59 @@ impl SiteRead for FixtureSite {
         self.misc.campaigns.clone()
     }
 
+    /// Made-up proofs, to look at the page.
+    fn proofs(&self, user: Option<&str>, sort: &str, page: usize) -> Vec<ProofUpload> {
+        let key = self.positions.keys().next().cloned();
+        let mut rows: Vec<ProofUpload> = [
+            ("Zukertort Opening", "r1bqkbnr/pp1p2p1/2p4p/1B2pp2/1n1PP3/N1P2N2/PP3PPP/R1BQ1RK1 b kq - 0 1", 51, 3_659_741, "someone"),
+            ("Two Knights", "2k5/pp5p/2np2pB/5b2/1PPP4/8/P4PPP/2K5 w - - 0 1", 14, 118, "someone else"),
+            ("", "r4knr/1p4Np/3pppp1/8/P3P3/2PP4/5PPP/RNBKn2R b - - 0 1", 377, 48_210, "someone"),
+            ("Zukertort Opening, Leg Trap", "8/1p2k2p/1bp3p1/8/1P5P/3B1P2/P1P5/R3K2R w KQ - 0 1", 28, 1_168, ""),
+            ("Two Knights", "3kb3/pp6/3P2p1/1PP4p/P4P2/3n4/6PP/1K6 b - - 0 1", 0, 906, "someone"),
+        ]
+        .iter()
+        .cycle()
+        .take(23)
+        .enumerate()
+        .map(|(i, r)| ProofUpload {
+            id: i as u64 + 1,
+            now: Some(13).filter(|_| r.2 == 377 && i != 7),
+            more: (0..if i % 6 == 1 { 3 } else { 0 })
+                .map(|n| ProofUpload {
+                    id: 100 + n,
+                    ts: 1_798_300_000 - 90_000 * n as i64,
+                    user: r.4.into(),
+                    key: key.clone(),
+                    accepted: true,
+                    mate: Some(r.2 + 2 * n),
+                    size: Some(2 * r.3 + 911 * n),
+                    ..Default::default()
+                })
+                .collect(),
+            ts: 1_798_524_733 - 7_000 * i as i64,
+            user: r.4.into(),
+            key: key.clone(),
+            full: "1. Nf3 f6 2. e3 d5 3. Bb5+ c6 4. Ne5 Qa5".into(),
+            opening: r.0.into(),
+            fen: Some(r.1.into()),
+            accepted: i != 7,
+            mate: Some(r.2).filter(|m| *m > 0 && i != 7),
+            size: Some(r.3 + 13 * i as u64).filter(|_| i != 7),
+            text: if i == 7 {
+                "a move is not legal".into()
+            } else {
+                format!("The position closed: White wins, mate in at most {} moves.", r.2)
+            },
+        })
+        .filter(|p| user.is_none_or(|u| p.user == u))
+        .collect();
+        let number = |p: &ProofUpload| if sort.ends_with("size") { p.size } else { p.mate };
+        if !sort.is_empty() {
+            rows.sort_by_key(|p| (number(p).is_none(), if sort.starts_with('-') { number(p) } else { number(p).map(|n| u64::MAX - n) }));
+        }
+        rows.into_iter().skip(page * PROOFS_A_PAGE).take(PROOFS_A_PAGE).collect()
+    }
+
     /// The fixture has no accounts' notices: one sample, so the bell and
     /// the page have something to show.
     fn notices(&self, _user_id: i64, _username: &str, _limit: usize) -> Notices {
@@ -458,20 +592,119 @@ impl SiteRead for FixtureSite {
         let root = self.root.clone();
         let nf3 = self.positions.get(&root).and_then(|p| p.moves.first()).map(|m| m.key.clone()).unwrap_or_default();
         Notices {
-            unseen: 1,
-            rows: vec![Notice {
-                key: nf3,
-                play: "g1f3".into(),
-                san: "1. Nf3".into(),
-                full: "1. Nf3".into(),
-                ago: "3\u{a0}minutes ago".into(),
-                seen: false,
-            }],
+            unseen: 4,
+            rows: vec![
+                Notice {
+                    key: nf3.clone(),
+                    play: "g1f3".into(),
+                    san: "1. Nf3 f6 2. e3 d5".into(),
+                    full: "1. Nf3 f6 2. e3 d5".into(),
+                    opening: "Zukertort Opening".into(),
+                    what: "Sweep done: 480 searches, 163 solved".into(),
+                    ago: "1\u{a0}minute ago".into(),
+                    ..Default::default()
+                },
+                Notice {
+                    key: nf3.clone(),
+                    play: "g1f3".into(),
+                    san: "1. Nf3 f6 2. e3 d5 3. Bb5+ c6".into(),
+                    full: "1. Nf3 f6 2. e3 d5 3. Bb5+ c6".into(),
+                    opening: "Zukertort Opening".into(),
+                    what: "White wins".into(),
+                    ago: "3\u{a0}minutes ago".into(),
+                    ..Default::default()
+                },
+                Notice {
+                    key: nf3,
+                    play: "g1f3".into(),
+                    san: "1. Nf3 f6 2. Nd4".into(),
+                    full: "1. Nf3 f6 2. Nd4".into(),
+                    opening: "Zukertort Opening".into(),
+                    what: "+1.20 \u{2192} +3.45".into(),
+                    ago: "20\u{a0}minutes ago".into(),
+                    ..Default::default()
+                },
+                Notice {
+                    what: "38 analyses are ready".into(),
+                    full: "1. Nf3 f6 2. e3".into(),
+                    opening: "Zukertort Opening".into(),
+                    ago: "1\u{a0}hour ago".into(),
+                    ..Default::default()
+                },
+            ],
         }
     }
 
     fn account_queue(&self, user: &str) -> Option<AccountQueue> {
-        self.queues.queues.iter().find(|q| q.user.eq_ignore_ascii_case(user)).cloned()
+        let mut q = self
+            .queues
+            .queues
+            .iter()
+            .find(|q| q.user.eq_ignore_ascii_case(user))
+            // The accounts of the tests and of the local preview.
+            .or_else(|| self.queues.queues.iter().find(|q| !q.user.is_empty() && matches!(user, "belzedar" | "someone")))?
+            .clone();
+        if !q.user.is_empty() {
+            q.user = user.into();
+            let of = |rows: &mut Vec<QueueItem>, lines: [(u64, &str); 4]| {
+                rows.truncate(lines.len());
+                for (r, (batch, line)) in rows.iter_mut().zip(lines) {
+                    (r.batch, r.full, r.san, r.opening) = (batch, line.into(), line.into(), String::new());
+                }
+            };
+            of(
+                &mut q.leased,
+                [
+                    (7, "1. Nf3 f6 2. e3 d5 3. Bb5+ c6"),
+                    (7, "1. Nf3 f6 2. e3 d5 3. Nd4 e5"),
+                    (7, "1. Nf3 f6 2. e3 d5 3. d4 Bg4"),
+                    (8, "1. Nf3 e5 2. e4 Nc6"),
+                ],
+            );
+            of(
+                &mut q.pending,
+                [
+                    (7, "1. Nf3 f6 2. e3 d5 3. c4 e6"),
+                    (7, "1. Nf3 f6 2. e3 d5 3. Nc3 c6"),
+                    (8, "1. Nf3 e5 2. Nc3 Nf6"),
+                    (8, "1. Nf3 e5 2. d4 e4"),
+                ],
+            );
+            (q.running, q.waiting) = (Some("4".into()), Some("29".into()));
+            let one = |id, opening: &str, (full, fen): (&str, &str), (done, running, waiting), when: &str| QueueBatch {
+                id,
+                key: self.root.clone(),
+                opening: opening.into(),
+                full: full.into(),
+                fen: Some(fen.into()),
+                done,
+                running,
+                waiting,
+                when: when.into(),
+                ..Default::default()
+            };
+            q.batches = vec![
+                one(
+                    7,
+                    "Zukertort Opening",
+                    ("1. Nf3 f6 2. e3 d5", "rnbqkbnr/ppp1p1pp/5p2/3p4/8/4PN2/PPPP1PPP/RNBQKB1R w KQkq - 0 3"),
+                    (15, 3, 20),
+                    "12\u{a0}minutes ago",
+                ),
+                one(
+                    8,
+                    "King's Knight Opening",
+                    ("1. Nf3 e5", "rnbqkbnr/pppp1ppp/8/4p3/8/5N2/PPPPPPPP/RNBQKB1R w KQkq - 0 2"),
+                    (2, 1, 9),
+                    "1\u{a0}hour ago",
+                ),
+            ];
+        }
+        Some(q)
+    }
+
+    fn batch_waiting(&self, _user: &str, _batch: u64) -> Vec<u64> {
+        vec![70, 71, 72]
     }
 
     fn live_request(&self, _key: &str) -> Option<LiveRequest> {
@@ -521,18 +754,82 @@ impl SiteRead for FixtureSite {
         ViewerExplorer {
             may_choose: is_staff,
             due: 512_000_000,
+            improve: 512_000_000,
             completed_max: Some(128_000_000),
+            small: false,
             own: mine.then_some(OwnRequest {
                 task_id: 4242,
                 can_move: true,
                 place: Some(3),
                 backers: 1,
                 joined: false,
-                wait_secs: Some(90),
+                pace: Some((12, 38)),
             }),
             suggestion: mine.then(|| ("Starting position".to_string(), "the usual name".to_string(), String::new())),
+            description: None,
             unanalysed: None,
+            following: false,
         }
+    }
+
+    fn follows(&self, _user: &str) -> Vec<Followed> {
+        let start = &self.positions[&self.root];
+        let one = |i: usize, full: &str, opening: &str| -> Option<Followed> {
+            let m = start.moves.get(i)?;
+            let p = self.positions.get(&m.key)?;
+            Some(Followed {
+                key: m.key.clone(),
+                play: m.uci.clone(),
+                full: full.into(),
+                opening: opening.into(),
+                fen: p.fen.clone(),
+                value: Some(241),
+                was: (Some(120), Status::Unknown),
+                since: "3\u{a0}days ago".into(),
+                ..Default::default()
+            })
+        };
+        let mut rows: Vec<Followed> = one(0, "1. Nf3 f6 2. e3 d5 3. Bb5+ c6", "Zukertort Opening").into_iter().collect();
+        let fens = [
+            "rnbqkbnr/pp2p1pp/2p2p2/1B1p4/8/4PN2/PPPP1PPP/RNBQK2R w KQkq - 0 4",
+            "rnbqkbnr/ppppp1pp/5p2/8/3N4/8/PPPPPPPP/RNBQKB1R b KQkq - 1 2",
+            "rnbqkbnr/pppp1ppp/8/4p3/8/5N2/PPPPPPPP/RNBQKB1R w KQkq - 0 2",
+        ];
+        if let Some(r) = rows.first().cloned() {
+            rows.push(Followed {
+                status: Status::WhiteWin,
+                value: Some(10_000),
+                mate: Some(23),
+                full: "1. Nf3 f6 2. Nd4".into(),
+                ..r.clone()
+            });
+            rows.push(Followed { value: Some(-35), was: (Some(20), Status::Unknown), full: "1. Nf3 e5".into(), ..r });
+        }
+        for (r, f) in rows.iter_mut().zip(fens) {
+            r.fen = f.into();
+        }
+        rows
+    }
+
+    fn takes_note(&self, key: &str) -> bool {
+        self.positions.get(key).is_some_and(|p| !p.status.is_closed() && takes(&p.fen))
+    }
+
+    fn noted(&self, _key: &str, account: &str) -> bool {
+        account == "t:oldvisitor-0123456789"
+    }
+
+    fn next_note(&self, after: &str, _user: &str) -> Option<String> {
+        self.positions.iter().find(|(k, p)| *k != after && self.takes_note(k) && men(&p.fen) <= MAX_MEN).map(|(k, _)| k.clone())
+    }
+
+    fn note_flags(&self) -> Vec<(String, String)> {
+        let shown = self.positions.iter().filter(|(k, p)| crate::pages::notes::on() && self.takes_note(k) && men(&p.fen) <= MAX_MEN);
+        shown.take(1).map(|(k, p)| (k.clone(), ending(&p.fen))).collect()
+    }
+
+    fn shown_value(&self, key: &str) -> Option<(Option<i32>, Status)> {
+        self.positions.get(key).map(|p| (p.score, p.status))
     }
 }
 

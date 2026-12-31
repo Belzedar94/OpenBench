@@ -24,6 +24,9 @@ pub enum QueueWrite {
     Undo(u64),
     /// `queue/clear/` with `confirm=1` (`ClearQueue`).
     Clear,
+    /// `queue/batch/<id>/`: these requests, in this order, to the front of
+    /// the account's own queue, or withdrawn (Max, 27-Dec-2026).
+    Batch { tasks: Vec<u64>, front: bool },
     /// `queue/lifo/`: newest first in the account's queue (`SetPref`).
     Lifo(bool),
     /// `notifications/settings/`: the account's preferences; `None` keeps a
@@ -78,6 +81,8 @@ pub enum QueueAnswer {
         left: u64,
         error: Option<String>,
     },
+    /// How many requests of a batch are at the front now.
+    Front(u64),
     /// v1 `backlog.Adoption`: `adopted`, `empty`, `adopted-full`,
     /// `queue-full`, `bad-request`, `sign-in`.
     Adopted {
@@ -95,14 +100,21 @@ pub enum MetaWrite {
     /// v1 `notifications.mark_position_seen` (a signed-in visit to `key`) or
     /// `mark_seen` (every notice, `key` = `None`).
     NoticesSeen { username: String, key: Option<String> },
-    /// `notifications/settings/`: `ContributorPref.notify_ready`.
-    NotifyPref { account: String, notify_ready: bool },
+    /// `notifications/settings/`: what the bell tells the account.
+    NoticePref { account: String, prefs: crate::read::NoticePrefs },
     /// `notifications/settings/`: the default of "Request N unanalysed"
     /// (seaside_cliff, 9-Dec-2026); `None`: every reply.
     RequestDefault { account: String, unanalysed: Option<u32> },
     /// `notifications/settings/`: "Discreet requests" (jean_heibig,
     /// 21-Dec-2026).
     Discreet { account: String, discreet: bool },
+    /// `follow/<key>/`: follow the position, or stop (Max, 27-Dec-2026);
+    /// `value` and `status` are the ones shown now.
+    Follow { account: String, key: String, route: String, value: Option<i32>, status: String, on: bool },
+    /// `note/<key>/`: what the player says of an endgame (jean_heibig,
+    /// 29-Dec-2026); see `MetaOp::Note`.
+    Note { account: String, key: String, result: String, sure: u8, tags: Vec<String>, why: String },
+    NoteGone { account: String, key: String },
     /// `campaign/<id>/vote/`: one vote per campaign and voter cookie.
     CampaignVote { campaign: u64, token: String, name: String },
 }
@@ -119,6 +131,10 @@ pub enum PeopleWrite {
     Suggest { key: String, name: String, comment: String, line: String, account: String, ip: String },
     /// `suggestions/` POST: `approve` / `reject`.
     Moderate { approver: String, suggestion: Option<u64>, action: String },
+    /// `describe/<key>/`: a description of the opening and its link.
+    Describe { key: String, text: String, link: String, account: String, ip: String },
+    /// `suggestions/description/`: `approve`, `reject` or `remove`.
+    ModerateDescription { approver: String, id: Option<u64>, action: String },
     /// `suggestions/flags/`.
     ReviewFlag { approver: String, ip: String, flag: Option<u64>, action: String, name: String },
     /// `suggestions/hide/` (`hide`, `show`); `position` as typed (a key or

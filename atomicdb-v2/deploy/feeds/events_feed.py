@@ -33,46 +33,122 @@ EVENT_BUDGET_PER_RUN = 3       # at most, per 15-minute pass
 SURGE_COOLDOWN_H = 12
 SURGE_FACTOR = 2.0
 DIGEST_HOUR_UTC = 18
+# The requests of the accounts that ended since a time, one account after the
+# other: the index starts with the name.  (Until 27-Dec-2026 it counted the
+# rows of the old bell.)
+SERVED_SINCE = """
+WITH RECURSIVE a(name) AS (
+    SELECT MIN(requested_by) FROM task WHERE requested_by > ''
+    UNION ALL
+    SELECT (SELECT MIN(requested_by) FROM task WHERE requested_by > a.name)
+    FROM a WHERE a.name IS NOT NULL)
+SELECT SUM((SELECT COUNT(*) FROM task WHERE requested_by = a.name
+            AND source = 'USER' AND state = 'COMPLETED' AND completed >= ?))
+FROM a WHERE a.name IS NOT NULL"""
 STALE_HOURS = 2                # an older unread backlog is skipped
 EVENTS_PER_RUN = 20000
 NODE_GOAL_STEP = 100 * 10 ** 12
 CLUB_FLOOR = 10 ** 12
 
 # Openings whose records are announced (seaside_cliff, 24-Dec-2026).  A
-# record is the best eval for White and counts from
-# the first run on: the evals before the rules of 23-Dec-2026 do not compare.
+# record is the best eval for the side that stands better: the highest one
+# above 0, the lowest one below it (27-Dec-2026).  It counts from
+# the first run on.  1.Nf3, 1.Nh3 and 1.e3 are left out: the start position's
+# record (section 1b) and the replies followed here cover them.
+# The evals before the rules of 23-Dec-2026 do not compare.
 API = os.environ.get('EVENTS_API', 'http://127.0.0.1:8090/atomicdb/api/query')
 OPENING_STEP = 25              # centipawns above the last announced record
 OPENINGS = (
-    ('1.Nf3 f6 2.e4',
+    ('Nf3 e4',
      'rnbqkbnr/ppppp1pp/5p2/8/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 0 1'),
-    ('1.Nf3 f6 2.e3',
+    ('Nf3 e3',
      'rnbqkbnr/ppppp1pp/5p2/8/8/4PN2/PPPP1PPP/RNBQKB1R b KQkq - 0 1'),
-    ('1.Nf3 f6 2.d4',
+    ('Nf3 d4',
      'rnbqkbnr/ppppp1pp/5p2/8/3P4/5N2/PPP1PPPP/RNBQKB1R b KQkq - 0 1'),
-    ('1.Nh3 h6 2.d4',
+    ('Nh3 d4',
      'rnbqkbnr/ppppppp1/7p/8/3P4/7N/PPP1PPPP/RNBQKB1R b KQkq - 0 1'),
-    ('1.Nh3 h6 2.e4',
+    ('Nh3 e4',
      'rnbqkbnr/ppppppp1/7p/8/4P3/7N/PPPP1PPP/RNBQKB1R b KQkq - 0 1'),
-    ('1.Nf3 e5 2.d4',
+    ('Nf3 e5 d4',
      'rnbqkbnr/pppp1ppp/8/4p3/3P4/5N2/PPP1PPPP/RNBQKB1R b KQkq - 0 1'),
-    ('1.Nf3 e5 2.e4',
+    ('Nf3 e5 e4',
      'rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 0 1'),
-    ('1.Nf3 e5 2.Ng5',
+    ('Nf3 e5 Ng5',
      'rnbqkbnr/pppp1ppp/8/4p1N1/8/8/PPPPPPPP/RNBQKB1R b KQkq - 0 1'),
-    ('1.Nf3 d6',
+    ('Nf3 d6',
      'rnbqkbnr/ppp1pppp/3p4/8/8/5N2/PPPPPPPP/RNBQKB1R w KQkq - 0 1'),
     ('2N exf5',
      'rnbqkb1r/pp1p2pp/2p1p2n/8/3P2P1/2N2N2/PPP2P1P/R1BQKB1R b KQkq - 0 1'),
+    ('2N Nh4',
+     'rnbqkb1r/pp1p2pp/2p1p2n/5p2/3PP1PN/2N5/PPP2P1P/R1BQKB1R b KQkq - 0 1'),
     ('Lesha spam',
      'r1bqkbnr/pp1p2pp/2n1pp2/1B6/3PP3/5N2/PPP2PPP/R1BQK2R b KQkq - 0 1'),
     ('Castles spam',
      'r1bqkbnr/pp1p2pp/2n1pp2/1B6/4P3/5N2/PPPP1PPP/R1BQ1RK1 b kq - 0 1'),
-    ('1.e3 e6 2.Nf3',
+    ('e3 Nf3',
      'rnbqkbnr/pppp1ppp/4p3/8/8/4PN2/PPPP1PPP/RNBQKB1R b KQkq - 0 1'),
     ('1.d4', 'rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq - 0 1'),
     ('1.e4', 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1'),
+    ('2N d4',
+     'rnbqkbnr/pp1pp1pp/2p2p2/8/3P4/2N2N2/PPP1PPPP/R1BQKB1R b KQkq - 0 1'),
+    ('Nh3 Nc3',
+     'rnbqkbnr/ppppppp1/7p/8/8/2N4N/PPPPPPPP/R1BQKB1R b KQkq - 0 1'),
+    ('Nh3 e6',
+     'rnbqkbnr/pppp1ppp/4p3/8/8/7N/PPPPPPPP/RNBQKB1R w KQkq - 0 1'),
+    ('Nh3 f6',
+     'rnbqkbnr/ppppp1pp/5p2/8/8/7N/PPPPPPPP/RNBQKB1R w KQkq - 0 1'),
+    ('e3 Nf6',
+     'rnbqkb1r/pppppppp/5n2/8/8/4P3/PPPP1PPP/RNBQKBNR w KQkq - 0 1'),
+    ('1.Nc3',
+     'rnbqkbnr/pppppppp/8/8/8/2N5/PPPPPPPP/R1BQKBNR b KQkq - 0 1'),
+    ('1.c3',
+     'rnbqkbnr/pppppppp/8/8/8/2P5/PP1PPPPP/RNBQKBNR b KQkq - 0 1'),
+    ('1.g3',
+     'rnbqkbnr/pppppppp/8/8/8/6P1/PPPPPP1P/RNBQKBNR b KQkq - 0 1'),
+    ('1.Na3',
+     'rnbqkbnr/pppppppp/8/8/8/N7/PPPPPPPP/R1BQKBNR b KQkq - 0 1'),
+    ('1.b4',
+     'rnbqkbnr/pppppppp/8/8/1P6/8/P1PPPPPP/RNBQKBNR b KQkq - 0 1'),
+    ('1.h3',
+     'rnbqkbnr/pppppppp/8/8/8/7P/PPPPPPP1/RNBQKBNR b KQkq - 0 1'),
+    ('1.d3',
+     'rnbqkbnr/pppppppp/8/8/8/3P4/PPP1PPPP/RNBQKBNR b KQkq - 0 1'),
+    ('1.a3',
+     'rnbqkbnr/pppppppp/8/8/8/P7/1PPPPPPP/RNBQKBNR b KQkq - 0 1'),
+    ('1.f3',
+     'rnbqkbnr/pppppppp/8/8/8/5P2/PPPPP1PP/RNBQKBNR b KQkq - 0 1'),
+    ('1.b3',
+     'rnbqkbnr/pppppppp/8/8/8/1P6/P1PPPPPP/RNBQKBNR b KQkq - 0 1'),
+    ('1.f4',
+     'rnbqkbnr/pppppppp/8/8/5P2/8/PPPPP1PP/RNBQKBNR b KQkq - 0 1'),
+    ('1.h4',
+     'rnbqkbnr/pppppppp/8/8/7P/8/PPPPPPP1/RNBQKBNR b KQkq - 0 1'),
+    ('1.a4',
+     'rnbqkbnr/pppppppp/8/8/P7/8/1PPPPPPP/RNBQKBNR b KQkq - 0 1'),
+    ('1.g4',
+     'rnbqkbnr/pppppppp/8/8/6P1/8/PPPPPP1P/RNBQKBNR b KQkq - 0 1'),
+    ('1.c4',
+     'rnbqkbnr/pppppppp/8/8/2P5/8/PP1PPPPP/RNBQKBNR b KQkq - 0 1'),
 )
+
+# The names as players say them, without Black's usual reply (seaside_cliff,
+# 27-Dec-2026); the records saved under the old names move to the new ones.
+RENAMED = {
+    '1.Nf3 f6 2.e4': 'Nf3 e4',
+    '1.Nf3 f6 2.e3': 'Nf3 e3',
+    '1.Nf3 f6 2.d4': 'Nf3 d4',
+    '1.Nh3 h6 2.d4': 'Nh3 d4',
+    '1.Nh3 h6 2.e4': 'Nh3 e4',
+    '1.Nf3 e5 2.d4': 'Nf3 e5 d4',
+    '1.Nf3 e5 2.e4': 'Nf3 e5 e4',
+    '1.Nf3 e5 2.Ng5': 'Nf3 e5 Ng5',
+    '1.Nf3 d6': 'Nf3 d6',
+    '1.e3 e6 2.Nf3': 'e3 Nf3',
+    '1.Nh3 h6 2.Nc3': 'Nh3 Nc3',
+    '1.Nh3 e6': 'Nh3 e6',
+    '1.Nh3 f6': 'Nh3 f6',
+    '1.e3 Nf6': 'e3 Nf6',
+}
 
 COLOR = {'solve': 0xE8A33D, 'campaign': 0x7FA650, 'record': 0xB07FE8,
          'fleet': 0x4D91D9, 'milestone': 0x8F8A83, 'digest': 0x67615A,
@@ -196,29 +272,65 @@ def record_mate_in(body):
         return 0
     return mate_in
 
+
+def renamed(sealed):
+    """The saved records under the names of today."""
+    return {RENAMED.get(name, name): row for name, row in sealed.items()}
+
+
 def opening_records(values, sealed, today):
-    """``(sealed, rose)``: ``sealed`` is ``{name: {'best', 'at', 'last'}}``,
-    ``at`` the day of the best; ``rose`` is ``[(name, value, old best, its day,
-    key)]``.
+    """``(sealed, rose)``: ``sealed`` is ``{name: {'best', 'at', 'low',
+    'low_at', 'last'}}``, the highest and the lowest value with their days;
+    ``rose`` is ``[(name, value, old record, its day, key)]``.
 
     An opening is sealed at its value the first time it is seen.  After that a
     value counts once two runs in a row (15 minutes apart) are at least
-    OPENING_STEP above the best: the lower one of the two is the new best, so
-    an eval that jumps up and falls back is not a record.
+    OPENING_STEP past the record: the nearer one of the two is the new one, so
+    an eval that jumps and comes back is not a record.  A highest value is
+    announced above 0 only, and a lowest one below 0 only.
     """
     new, rose = dict(sealed), []
     for name, (value, key) in values.items():
         was = sealed.get(name)
         if was is None:
-            new[name] = {'best': value, 'at': today, 'last': value}
+            new[name] = {'best': value, 'at': today, 'low': value,
+                         'low_at': today, 'last': value}
             continue
-        held = min(value, was['last'])
-        best, at = was['best'], was.get('at', OPENINGS_FROM)
-        if held >= best + OPENING_STEP:
-            rose.append((name, held, best, at, key))
-            best, at = held, today
-        new[name] = {'best': best, 'at': at, 'last': value}
+        row, since = {'last': value}, was.get('at', OPENINGS_FROM)
+        # A record from before 27-Dec-2026 has no lowest value.
+        low = was.get('low', min(was['best'], was['last']))
+        for side, field, day, old, at in (
+                (1, 'best', 'at', was['best'], since),
+                (-1, 'low', 'low_at', low, was.get('low_at', since))):
+            held = min(side * value, side * was['last'])
+            if held >= side * old + OPENING_STEP:
+                if held > 0:
+                    rose.append((name, side * held, old, at, key))
+                old, at = side * held, today
+            row[field], row[day] = old, at
+        new[name] = row
     return new, rose
+
+
+def closings_after(conn, last, limit):
+    """The closings and revocations with a number above ``last``: rows
+    ``(id, kind, key, payload, ts)`` in order.  Since 31-Dec-2026 the closings
+    have a table of their own, with db_event's numbering; the older ones may
+    still be in db_event."""
+    # +kind keeps SQLite on the ids after the cursor.  With plain kind it
+    # took event_kind_ts and read every closure ever made, 5 minutes of
+    # disk in each run (24-Dec-2026).  One statement for both tables: between
+    # two, a commit could put a revocation behind the cursor unread.
+    return conn.execute(
+        "SELECT * FROM (SELECT id, kind, key, payload, ts FROM db_event "
+        "WHERE id > :last AND +kind IN ('NODE_CLOSED', 'CLOSURE_REVOKED') "
+        "ORDER BY id LIMIT :limit) "
+        "UNION ALL "
+        "SELECT * FROM (SELECT c.id, 'NODE_CLOSED', lower(hex(c.key)), json_object("
+        "'status', k.status, 'closure', k.closure, 'mate_in', c.mate_in), c.ts "
+        "FROM closing c CROSS JOIN closing_kind k ON k.id = c.kind "
+        "WHERE c.id > :last ORDER BY c.id LIMIT :limit) "
+        "ORDER BY 1 LIMIT :limit", {'last': last, 'limit': limit}).fetchall()
 
 
 def main():
@@ -231,27 +343,20 @@ def main():
 
     # ---------- 1) closures of NAMED positions, from the db_event stream
     last_ev = state.get('last_dbevent', 0)
-    newest = m.one(conn, "SELECT MAX(id) FROM db_event")
+    newest = m.one(conn, "SELECT max(ifnull((SELECT MAX(id) FROM db_event), 0), "
+                         "ifnull((SELECT MAX(id) FROM closing), 0))")
     if first_run:
-        state['last_dbevent'] = newest or 0
+        state['last_dbevent'] = newest
     else:
-        # +kind keeps SQLite on the ids after the cursor.  With plain kind it
-        # took event_kind_ts and read every closure ever made, 5 minutes of
-        # disk in each run (24-Dec-2026).
-        oldest = m.one(conn, "SELECT ts FROM db_event WHERE id > ? AND +kind IN "
-                             "('NODE_CLOSED', 'CLOSURE_REVOKED') "
-                             "ORDER BY id LIMIT 1", last_ev)
-        if oldest is not None and now - oldest > STALE_HOURS * 3600_000:
+        oldest = [row[4] for row in closings_after(conn, last_ev, 1)]
+        if oldest and now - oldest[0] > STALE_HOURS * 3600_000:
             print('saltado: sin leer desde %s, cursor %d -> %d' % (
-                utc(oldest).strftime('%Y-%m-%d %H:%M'), last_ev, newest or 0))
+                utc(oldest[0]).strftime('%Y-%m-%d %H:%M'), last_ev, newest))
             last_ev = newest or last_ev
             state['last_dbevent'] = last_ev
-        evs = conn.execute(
-            "SELECT id, kind, key, payload FROM db_event WHERE id > ? AND +kind "
-            "IN ('NODE_CLOSED', 'CLOSURE_REVOKED') ORDER BY id LIMIT ?",
-            (last_ev, EVENTS_PER_RUN)).fetchall()
+        evs = closings_after(conn, last_ev, EVENTS_PER_RUN)
         record_mate = state.get('record_mate_plies', 0)
-        for ev_id, kind, key, payload in evs:
+        for ev_id, kind, key, payload, _ in evs:
             state['last_dbevent'] = ev_id
             try:
                 body = json.loads(payload or '{}')
@@ -333,7 +438,8 @@ def main():
     try:
         values, solved = opening_values()
         today = utc(now).strftime('%Y-%m-%d')
-        sealed, rose = opening_records(values, state.get('openings', {}), today)
+        sealed, rose = opening_records(
+            values, renamed(state.get('openings', {})), today)
         # A solved one leaves the list; section 1 announces it by its name
         # when the position has one.
         for name, (status, key) in solved.items():
@@ -356,8 +462,10 @@ def main():
                  '\n'.join(lines))
             budget -= 1
         else:
-            for name, _, old, at, _ in rose:   # the next run announces them
-                sealed[name].update(best=old, at=at)
+            for name, value, old, at, _ in rose:  # the next run announces them
+                field, day = (('best', 'at') if value > 0
+                              else ('low', 'low_at'))
+                sealed[name].update({field: old, day: at})
         state['openings'] = sealed
     except Exception as exc:
         print('aperturas: error %r' % (exc,))
@@ -460,8 +568,7 @@ def main():
                        - (before.get('engine_nodes_total') or 0))
                 nodes_text = ' · %.1fT nodes searched (%.1fT in total)' % (
                     day / 1e12, (last.get('engine_nodes_total') or 0) / 1e12)
-        d_served = m.one(conn, "SELECT COUNT(*) FROM notification "
-                               "WHERE created >= ?", day_ago) or 0
+        d_served = m.one(conn, SERVED_SINCE, day_ago) or 0
         if d_analyses >= 50:
             send('digest', 'Today in AtomicDB',
                  '%s analyses served · %s positions proven · %s visitor '

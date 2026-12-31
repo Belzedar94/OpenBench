@@ -39,7 +39,7 @@ fn a_fresh_request_buys_the_first_rung() {
     let p = h.pos();
     assert_eq!(h.request("alice", p, |_| {}).status, "queued");
     let t = live(&h, p);
-    assert_eq!((t.source, t.budget, t.multipv, t.generation, t.requested_by.as_str()), (Source::User, B128, 5, 0, "alice"));
+    assert_eq!((t.source, t.budget, t.multipv, t.generation, t.requested_by.as_str()), (Source::User, B64, 5, 0, "alice"));
     assert_eq!(t.requested_at, Some(h.now));
 }
 
@@ -76,15 +76,73 @@ fn folded_rows_keep_the_ladder_in_the_ext_record() {
     h.advance(2 * HOUR);
     let a = h.apply(Input::Tick { now: h.now });
     assert_eq!(a.output, Output::Tick { recycled_solves: 0, pruned: 1 });
-    assert_eq!(a.ladder, vec![(p, av2_queue::Ladder { bought: Some(B128), searched: Some(B128) })]);
+    assert_eq!(a.ladder, vec![(p, av2_queue::Ladder { bought: Some(B64), searched: Some(B64) })]);
     assert!(h.q.task(id).is_none());
-    assert_eq!(h.q.completed_max_budget(p, &h.env), Some(B128));
+    assert_eq!(h.q.completed_max_budget(p, &h.env), Some(B64));
     assert_eq!(h.request("a", p, |_| {}).status, "queued");
-    assert_eq!(live(&h, p).budget, B512);
+    assert_eq!(live(&h, p).budget, B128);
     // The ext encoding floors to 1,000 nodes and gives the rungs back exactly.
     let mut e = av2_model::Ext::default();
     av2_queue::Ladder { bought: Some(128_000_999), searched: None }.store_in(&mut e);
     assert_eq!(av2_queue::Ladder::from_ext(&e), av2_queue::Ladder { bought: Some(128_000_000), searched: None });
+}
+
+/// The requests that a solved position ended without a search leave memory an
+/// hour later, the withdrawn ones after a week (29-Dec-2026: a million of
+/// the two, read from the disk one by one by the first `Tick` of a start).
+#[test]
+fn requests_that_ended_without_a_search_leave_memory() {
+    let mut h = H::new();
+    let (solved, open, back) = (h.pos(), h.pos(), h.pos());
+    for p in [solved, open, back] {
+        assert_eq!(h.request("a", p, |_| {}).status, "queued");
+    }
+    let ids = [solved, open, back].map(|p| live(&h, p).id);
+    let tick = |h: &mut H| match h.apply(Input::Tick { now: h.now }) {
+        Applied { output: Output::Tick { pruned, .. }, ladder, .. } => (pruned, ladder),
+        o => panic!("{o:?}"),
+    };
+    h.env.close(solved, Status::WhiteWin);
+    h.apply(Input::PositionClosed { now: h.now, pos: solved });
+    assert!(h.t(ids[0]).is_absorbed());
+    for id in &ids[1..] {
+        assert_eq!(h.status(Input::Withdraw { now: h.now, account: "a".into(), task: *id }), "cancelled");
+    }
+    assert_eq!(tick(&mut h), (0, vec![]), "less than an hour ago");
+    h.advance(2 * HOUR);
+    assert_eq!(tick(&mut h), (1, vec![]), "it never ran: no rung to keep");
+    assert!(h.q.task(ids[0]).is_none());
+    assert_eq!(h.status(Input::Undo { now: h.now, account: "a".into(), task: ids[2] }), "restored");
+    h.advance(7 * DAY);
+    assert_eq!(tick(&mut h).0, 1);
+    assert_eq!(h.status(Input::Undo { now: h.now, account: "a".into(), task: ids[1] }), "nothing-to-undo");
+    assert_eq!(h.request("a", open, |_| {}).status, "queued");
+    assert_eq!((live(&h, open).budget, live(&h, back).id), (B64, ids[2]));
+}
+
+/// One `Tick` looks at a bounded number of old rows and the next goes on
+/// from there, so the first one after a start does not hold the writer.
+#[test]
+fn a_tick_looks_at_a_bounded_number_of_old_rows() {
+    let mut h = H::new();
+    let old = h.now;
+    let n = PRUNE_STEP as u64 + 10;
+    for _ in 0..n {
+        let id = h.row(B64, |t| {
+            t.state = TState::Completed;
+            t.completed = Some(old);
+        });
+        let pos = h.t(id).pos;
+        h.env.info(pos).visits = 1;
+    }
+    let waiting = h.user("a", B64);
+    h.advance(2 * HOUR);
+    let mut tick = || match h.apply(Input::Tick { now: h.now }).output {
+        Output::Tick { pruned, .. } => pruned,
+        o => panic!("{o:?}"),
+    };
+    assert_eq!((tick(), tick(), tick()), (PRUNE_STEP, 10, 0));
+    assert_eq!((h.q.retained_count(), h.t(waiting).state), (1, TState::Pending));
 }
 
 /// test_frontier.py::LadderExhaustionTests::test_ladder_exhausted_reports_only_the_spent_top_rung
@@ -120,18 +178,31 @@ fn an_improve_request_searches_an_unmeasured_win_past_the_ladder() {
     let t = live(&h, p);
     assert!(t.improve && t.source == Source::User && t.requested_by == "alice");
     assert_eq!(t.budget, B2);
+    assert_eq!(h.q.improve_budget(p, &h.env), B2, "what the button says");
     // The lease serves it marked `improve` (5-Dec-2026), so the worker runs
     // the whole budget instead of stopping at the first mate.
     let mut r = h.lease_req("w", "a");
     r.max_budget = None;
     let LeaseOut::Task { grant } = h.lease_out(r) else { panic!("the lease serves it") };
     assert_eq!((grant.id, grant.improve), (t.id, true));
-    // A terminal win (distance 0) or a draw has nothing to improve.
+    // Three searches of up to 64M: the visits ask for more than the next rung,
+    // and the button says so.
     let mut h = H::new();
     let p = h.pos();
     h.env.close(p, Status::WhiteWin);
-    h.env.info(p).mate_in = Some(0);
-    assert_eq!(h.request("alice", p, |r| r.improve = true).status, "already-solved");
+    (h.env.info(p).mate_in, h.env.info(p).visits) = (Some(41), 3);
+    let says = h.q.improve_budget(p, &h.env);
+    assert_eq!(h.request("alice", p, |r| r.improve = true).status, "queued");
+    assert_eq!((live(&h, p).budget, says), (B512, B512));
+    // A terminal win (distance 0), a mate on the next move (1, or 2 with the
+    // loser to move) or a draw has nothing to improve.
+    let mut h = H::new();
+    let p = h.pos();
+    h.env.close(p, Status::WhiteWin);
+    for plies in 0..=2 {
+        h.env.info(p).mate_in = Some(plies);
+        assert_eq!(h.request("alice", p, |r| r.improve = true).status, "already-solved", "{plies}");
+    }
     h.env.close(p, Status::Draw);
     assert_eq!(h.request("alice", p, |r| r.improve = true).status, "already-solved");
 }
@@ -266,14 +337,14 @@ fn short_mate_clamp_on_requests() {
     h.advance(2 * HOUR);
     h.request("a", p, |_| {});
     let t = live(&h, p);
-    assert_eq!((t.budget, t.multipv), (B128, 5), "the ladder recovers control once the check ran");
+    assert_eq!((t.budget, t.multipv), (B64, 5), "the ladder recovers control once the check ran");
 
     let mut h = H::new();
     let p = h.pos();
     h.env.info(p).eval_cp = Some(9500);
     h.request("a", p, |_| {});
     let t = live(&h, p);
-    assert_eq!((t.budget, t.multipv), (B128, 5));
+    assert_eq!((t.budget, t.multipv), (B64, 5));
 }
 
 /// test_queue_control.py::AbsorptionStillWorksTests::test_a_delivered_search_still_to_be_applied_is_not_a_dead_row
@@ -315,10 +386,10 @@ fn only_if_missing() {
     h.advance(2 * HOUR);
     let o = h.request("a", p, |r| r.only_if_missing = true);
     assert_eq!(o.status, "already-analyzed");
-    assert_eq!(o.detail["completed_budget"], serde_json::json!(B128));
+    assert_eq!(o.detail["completed_budget"], serde_json::json!(B64));
     // The plain call climbs.
     assert_eq!(h.request("a", p, |_| {}).status, "queued");
-    assert_eq!(live(&h, p).budget, B512);
+    assert_eq!(live(&h, p).budget, B128);
 
     // A rung bought but never searched: the floor, not above it.
     let mut h = H::new();
@@ -328,7 +399,7 @@ fn only_if_missing() {
     });
     let p = h.t(id).pos;
     assert_eq!(h.request("a", p, |r| r.only_if_missing = true).status, "queued");
-    assert_eq!(h.t(id).budget, B128);
+    assert_eq!(h.t(id).budget, B64);
     // ...and a target above what ran brings it back at the target.
     let mut h = H::new();
     let id = h.row(B128, |t| {
@@ -365,7 +436,7 @@ fn requests_on_a_leased_row() {
     h.lease("w", "m");
     assert_eq!(h.request("a", p, |_| {}).status, "queued");
     let f = h.q.live_tasks_of(p).into_iter().find(|t| t.state == TState::Pending).unwrap().clone();
-    assert_eq!((f.generation, f.budget, f.source), (1, B128, Source::User));
+    assert_eq!((f.generation, f.budget, f.source), (1, B64, Source::User));
     assert_eq!(h.t(id).state, TState::Leased);
     // A second, deeper click raises the follow-up.
     h.request("a", p, |r| {
@@ -438,14 +509,14 @@ fn withdraw_and_undo() {
     assert_eq!(h.t(id).state, TState::Cancelled);
     assert_eq!(h.lease("w", "m"), None, "a cancelled row is never served");
     assert_eq!(h.status(Input::Undo { now: h.now, account: "a".into(), task: id }), "restored");
-    assert_eq!((h.t(id).state, h.t(id).budget, h.t(id).completed), (TState::Pending, B128, None));
+    assert_eq!((h.t(id).state, h.t(id).budget, h.t(id).completed), (TState::Pending, B64, None));
     assert_eq!(h.status(Input::Undo { now: h.now, account: "a".into(), task: id }), "nothing-to-undo");
     // Withdraw then ask again: the same row comes back (the ladder does not advance).
     h.status(Input::Withdraw { now: h.now, account: "a".into(), task: id });
     h.advance(2 * HOUR);
     assert_eq!(h.request("c", p, |_| {}).status, "queued");
     let t = h.t(id);
-    assert_eq!((t.state, t.requested_by.as_str(), t.budget), (TState::Pending, "c", B128));
+    assert_eq!((t.state, t.requested_by.as_str(), t.budget), (TState::Pending, "c", B64));
     // Undo is refused once the position has a verdict.
     h.status(Input::Withdraw { now: h.now, account: "c".into(), task: id });
     h.env.close(p, Status::WhiteWin);
@@ -455,6 +526,24 @@ fn withdraw_and_undo() {
     let r = h.user("a", B128);
     h.lease("w", "m");
     assert_eq!(h.status(Input::Withdraw { now: h.now, account: "a".into(), task: r }), "not-yours");
+}
+
+/// A line sweep takes back only what is still in the background when the
+/// queue applies it: a request made by hand since then stays.
+#[test]
+fn a_sweep_takes_back_only_the_background() {
+    let mut h = H::new();
+    let (p, q) = (h.pos(), h.pos());
+    for pos in [p, q] {
+        h.request("a", pos, |r| r.background = true);
+    }
+    let (mine, by_hand) = (live(&h, p).id, live(&h, q).id);
+    assert!(h.t(mine).background && h.t(by_hand).background);
+    h.request("a", q, |_| {});
+    let take = |h: &mut H, account: &str, task| h.status(Input::TakeBack { now: h.now, account: account.into(), task });
+    assert_eq!(take(&mut h, "b", mine), "not-yours");
+    assert_eq!((take(&mut h, "a", mine).as_str(), h.t(mine).state), ("cancelled", TState::Cancelled));
+    assert_eq!((take(&mut h, "a", by_hand).as_str(), h.t(by_hand).state), ("by-hand", TState::Pending));
 }
 
 /// test_queue_control.py::WithdrawCostsNothingTests::test_asking_again_does_not_inherit_the_withdrawn_rung
@@ -491,7 +580,7 @@ fn a_revived_row_is_the_request_made_now() {
     h.advance(2 * HOUR);
     h.request("a", p, |_| {});
     let t = h.t(id);
-    assert_eq!((t.budget, t.background), (B128, false));
+    assert_eq!((t.budget, t.background), (B64, false));
     h.status(Input::Withdraw { now: h.now, account: "a".into(), task: id });
     h.advance(2 * HOUR);
     h.request("a", p, |r| r.budget_floor = Some(B512));
@@ -758,11 +847,35 @@ fn asking_again_for_your_own_waiting_request_moves_it_to_the_front() {
     // Again from the same address within the hour (Q-6.25): still moved.
     assert_eq!(h.request("a", ps[2], |_| {}).status, "moved-to-front");
     assert_eq!(h.t(ids[2]).queue_seq, -3);
-    // Already first: stays where it is, with the answers of before.
-    assert_eq!(h.request("a", ps[2], |_| {}).status, "already-requested");
+    // Already first: stays where it is, and the answer says why.
+    let again = h.request("a", ps[2], |_| {});
+    assert_eq!(
+        (again.status.as_str(), &again.detail["reason"]),
+        ("already-requested", &serde_json::json!("it is already the first of your waiting requests"))
+    );
     assert_eq!(h.request("a", ps[2], |r| r.ip = "3.3.3.3".into()).status, "already-queued");
     assert_eq!(h.t(ids[2]).queue_seq, -3);
     assert_eq!(h.serve("w", 3), vec![ids[2], ids[1], ids[0]]);
+}
+
+/// A script asks at the low level, where its request can be the first while
+/// all the normal ones go before it: the answer says so, and asking at the
+/// normal level moves it in front of them (math_god, 29-Dec-2026).
+#[test]
+fn a_low_request_that_is_first_says_how_to_go_before_the_normal_ones() {
+    let mut h = H::new();
+    let ps: Vec<u64> = (0..3).map(|_| h.pos()).collect();
+    for p in &ps[..2] {
+        h.request("a", *p, |_| {});
+    }
+    assert_eq!(h.request("a", ps[2], |r| r.background = true).status, "queued");
+    let again = h.request("a", ps[2], |r| r.background = true);
+    assert_eq!(again.status, "already-requested");
+    let why = again.detail["reason"].as_str().unwrap();
+    assert!(why.contains("low-priority") && why.contains("priority=normal"), "{why}");
+    assert_eq!(h.request("a", ps[2], |_| {}).status, "moved-to-front");
+    let ids: Vec<u64> = ps.iter().map(|p| live(&h, *p).id).collect();
+    assert_eq!(h.serve("w", 3), vec![ids[2], ids[0], ids[1]]);
 }
 
 /// Someone else's waiting request: you join it as before (`already-queued`).
@@ -1019,7 +1132,7 @@ fn unexplored_children_button() {
     };
     assert_eq!(bulk(&mut h), 2);
     let a = live(&h, 50);
-    assert_eq!((a.budget, a.multipv, a.route.as_str(), a.source), (B128, 5, "a2a3,e2e4", Source::User));
+    assert_eq!((a.budget, a.multipv, a.route.as_str(), a.source), (B64, 5, "a2a3,e2e4", Source::User));
     let b = live(&h, 51);
     assert_eq!((b.budget, b.multipv), (3 * MATE_CLAMP_NODES_PER_PLY, 1));
     assert!(h.q.live_tasks_of(52).is_empty());
@@ -1045,7 +1158,7 @@ fn bulk_children_withdrawn_and_demotion() {
         children: None,
     });
     let t = h.t(id);
-    assert_eq!((t.state, t.requested_by.as_str(), t.budget), (TState::Pending, "wolfram", B128));
+    assert_eq!((t.state, t.requested_by.as_str(), t.budget), (TState::Pending, "wolfram", B64));
     h.apply(Input::BulkChildren {
         now: h.now,
         account: String::new(),

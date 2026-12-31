@@ -13,6 +13,7 @@ use av2_rules::config::RulesConfig;
 use av2_rules::effects::{Attribution, ClosureSource, Recorder};
 use av2_rules::loops::NoLoops;
 use av2_rules::purchase::NoPurchases;
+use av2_rules::read::{proof_length, set_proof_length};
 use av2_store::mem::MemGraph;
 
 /// jean's M<=16 (white to move).
@@ -43,6 +44,8 @@ struct H {
     loops: NoLoops,
     attr: Attribution,
     out: Out,
+    account: &'static str,
+    worker: bool,
 }
 
 impl H {
@@ -55,6 +58,8 @@ impl H {
             loops: NoLoops,
             attr: Attribution { source: ClosureSource::Solve, provenance: None },
             out: Out::default(),
+            account: "jean",
+            worker: false,
         }
     }
 
@@ -67,7 +72,7 @@ impl H {
             loops: &mut self.loops,
             attribution: &self.attr,
         };
-        let p = ProvariProof { pos, report: r, blob: BlobRef(42), account: "jean" };
+        let p = ProvariProof { pos, report: r, blob: BlobRef(42), account: self.account, worker: self.worker };
         apply_provari(g, &mut env, &mut self.out, &p).unwrap()
     }
 
@@ -129,15 +134,30 @@ fn a_tablebase_assisted_proof_closes_without_a_distance() {
 }
 
 #[test]
-fn the_other_sides_proof_does_not_close_an_open_position() {
+fn a_proof_with_the_loser_to_move_closes_an_open_position() {
     let mut g = MemGraph::new();
     let p = position(&mut g);
     let mut h = H::new();
     let s = h.apply(&mut g, p, &report(false, 16, 0));
-    assert!(s.rejected.as_deref().unwrap().contains("not the side to move"));
-    assert!(g.core(p).is_open());
-    assert!(h.rec.closed.is_empty());
-    assert_eq!(h.events("PROVARI_REJECTED").len(), 1);
+    assert!(s.closed && s.rejected.is_none());
+    let c = g.core(p);
+    // The loser moves first: 2 x 16 plies.
+    assert_eq!((c.status(), c.closure(), c.proof(), c.mate()), (Status::BlackWin, Closure::Solve, Proof::Provari, Some(32)));
+    assert_eq!(h.events("PROVARI_ACCEPTED")[0]["outcome"], "closed");
+    // Its replies need not be in the tree.
+    assert!(!c.expanded());
+}
+
+/// Those of the operator and of the workers say so; an upload has no source.
+#[test]
+fn the_event_says_where_the_proof_came_from() {
+    for (account, worker, source) in [("jean", false, None), ("jean", true, Some("worker")), ("AtomicDB", false, Some("operator"))] {
+        let mut g = MemGraph::new();
+        let p = position(&mut g);
+        let mut h = H { account, worker, ..H::new() };
+        h.apply(&mut g, p, &report(true, 16, 0));
+        assert_eq!(h.events("PROVARI_ACCEPTED")[0].get("source").and_then(|s| s.as_str()), source);
+    }
 }
 
 #[test]
@@ -195,4 +215,26 @@ fn terminal_and_tablebase_closures_are_never_touched() {
         assert!(!s.improved && s.rejected.is_none());
         assert_eq!(g.core(p).closure(), closure);
     }
+}
+
+/// The position shows a mate shorter than its proof (seaside_cliff,
+/// 29-Dec-2026): a new proof counts against the length kept, and is shown
+/// when it is shorter than both.
+#[test]
+fn a_new_proof_shortens_the_length_kept() {
+    let mut g = MemGraph::new();
+    let p = position(&mut g);
+    H::new().apply(&mut g, p, &report(true, 16, 0));
+    let mut c = g.core(p);
+    c.mate_in = 17;
+    g.put_core(p, c).unwrap();
+    set_proof_length(&mut g, p, Some(31)).unwrap();
+    let both = |g: &MemGraph| (g.core(p).mate(), proof_length(g, p, &g.core(p)));
+    assert_eq!(both(&g), (Some(17), Some(31)));
+    for (moves, improved, now) in [(20, false, (17, 31)), (12, false, (17, 23)), (5, true, (9, 9))] {
+        let s = H::new().apply(&mut g, p, &report(true, moves, 0));
+        assert_eq!((s.improved, s.rejected.is_none()), (improved, true), "M<={moves}");
+        assert_eq!(both(&g), (Some(now.0), Some(now.1)), "M<={moves}");
+    }
+    assert_eq!(g.ext(p).unwrap_or_default().witness_word, 0, "nothing kept apart");
 }

@@ -6,10 +6,10 @@ crowd everyone else out.</p>
 
 <figure>
 <img src="/static/atomicdb/docs/queue-page.webp__V__"
-  width="1080" height="370" loading="lazy"
-  alt="The queue page: a table with one row per account and the columns account, waiting, running, queued nodes, served in the last 60 minutes, and oldest wait.">
-<figcaption>The <a href="/atomicdb/queue/">queue page</a>: one row per
-account.</figcaption>
+  width="1080" height="597" loading="lazy"
+  alt="The queue page: when your own requests will be done, a bar with who the workers searched for in the last hour, and a table with one row per account and the columns account, waiting, last hour and oldest wait.">
+<figcaption>The <a href="/atomicdb/queue/">queue page</a>: your own requests
+first, then one row per account.</figcaption>
 </figure>
 <p>The queue is public at <a href="/atomicdb/queue/">the queue page</a>. Its
 rows are read from the same rules the ordering uses, so the page and the queue
@@ -29,10 +29,13 @@ without an account are at <a href="/atomicdb/queue/anonymous/">/atomicdb/queue/a
 <li>Running a worker gives exactly <strong>one</strong> advantage: while it
   runs, your own worker serves your own requests first, and the ones you
   joined count as yours. It is affinity, not
-  priority, and it scales with the CPU you are plugging in right now. You
-  can give it up in <a href="/atomicdb/notifications/settings/">Account
-  settings</a>: your workers then serve everyone else's requests first, and
-  go back to yours when nobody else is waiting.</li>
+  priority, and it scales with the CPU you are plugging in right now. This
+  is the order that new accounts have (Mine first). You can choose another
+  one in <a href="/atomicdb/notifications/settings/">Account
+  settings</a>.</li>
+<li>What runs on your own workers does not count as yours in the turns on the
+  workers of others. You get the same turns there with one big worker, with
+  many small ones, or with none.</li>
 </ul>
 <figure class="docs-diagram">
 <svg viewBox="0 0 640 210" role="img" aria-labelledby="queue-svg-title">
@@ -99,14 +102,15 @@ anyone's second; B's second request waits behind its own 2B.</figcaption>
 
 <h3 id="ladder">Asking again: deeper searches</h3>
 <ul>
-<li>Repeated requests buy genuinely deeper searches, up the ladder of 128M, 512M and 2B nodes.</li>
-<li>Once the 2B search of a position has run, the next request queues up to __SUBTREE_CAP__ searches of 128M on the lines below it instead, the best lines first.</li>
+__SMALL_FIRST__
+<li>Repeated requests buy genuinely deeper searches, up the ladder of 64M, 128M, 512M and 2B nodes.</li>
+<li>Once the 2B search of a position has run, the next request queues up to __SUBTREE_CAP__ searches of 64M on the lines below it instead, the best lines first.</li>
 <li>The last stop of the depth slider buys the same searches without waiting
   for the ladder.</li>
 <li>The searches the server picks by itself follow the same rule: a position
   already searched at a depth is never bought that depth again. Its next
-  automatic search is the next rung up, and a position inside a line, held
-  at 128M, is left for others once it has its 128M.</li>
+  automatic search is the next rung up, and a position inside a line is
+  left for others once it has a search of 64M or more.</li>
 </ul>
 <details>
 <summary>Which lines below a position get searched</summary>
@@ -114,7 +118,7 @@ anyone's second; B's second request waits behind its own 2B.</figcaption>
 <li>Where the side the position favours is to move: its three best moves
   (eight when nothing ranks them yet).</li>
 <li>Where the other side is to move: every reply.</li>
-<li>A position that already has its 128M search is walked through, and its
+<li>A position that already has a search of 64M or more is walked through, and its
   own replies are asked next.</li>
 <li>Asking again while those searches are still waiting queues nothing
   new.</li>
@@ -128,7 +132,7 @@ request them all with one button, up to
 request, as if its own button had been clicked, with two differences:</p>
 <ul>
 <li>If you may pick a depth for that button, the bar offers a depth of its
-  own: any rung from 128M to 2B, whatever the depth of the position you are
+  own: any rung from 64M to 2B, whatever the depth of the position you are
   on. A depth picked there is a target. A move with no search that deep gets
   exactly that depth, and a move already searched that deep (as its depth
   column shows) is skipped.</li>
@@ -169,6 +173,54 @@ eval. To request them all:</p>
 position is left out too, because its eval is its own search. One click finds up
 to __LINE_REPLIES_MAX__ replies.</p>
 
+<h3 id="line-sweep">Sweeping a line</h3>
+<p><strong>Sweep line</strong> on a position goes down the best line from there
+and requests the searches that you tick. When results come in, it looks again
+and requests more. It stops when nothing is missing or when it has used the
+number in <strong>Most requests</strong>.</p>
+<ul>
+<li><strong>Search the Black replies nobody has searched</strong>: at each
+  position of the main line with Black to move, it requests the replies that no
+  engine has searched. With 5.5 in the box below it, it does the same after
+  every Black reply with an eval below +5.50.</li>
+<li><strong>Verify PV at leaves below</strong>: a leaf is a move with an eval
+  that nobody has searched yet. With 12, the sweep goes down every Black reply
+  with an eval below +12.00 and searches each leaf below +12.00. If the eval is
+  still below +12.00 after that, it goes one move deeper, and so on.
+  With White to move only the top move counts. With Black to move every reply
+  below your number counts.</li>
+</ul>
+<p>You can tick one of the two or both. The requests of a sweep wait behind the
+ones you make by hand, and each account can run one sweep at a time. If the line
+does not need a request any more, because a position before it is solved or its
+eval is above your number now, the sweep takes it out of your queue and can use
+it for another position.
+<strong>Stop</strong> leaves its requests in your queue and
+<strong>Clear</strong> takes them out. <strong>Resume</strong> goes on with a
+sweep that you stopped: what it used of its requests stays used, and it asks
+again for what you cleared. You find your sweeps on your queue page and on the
+position where each one started.</p>
+
+<h4 id="line-sweep-when">When to use it</h4>
+<p>A sweep is for a line that you think is winning for White, when you want the
+site to look for the holes. For example, a position is at +9.20:</p>
+<ol>
+<li><strong>Is the main line safe?</strong> Tick only the Black replies and
+  leave the box empty. The sweep searches every Black reply on the main line that
+  nobody has searched. If one is better for Black than the reply on the line, the main line
+  changes and the sweep follows the new one. This is the cheap one, so start
+  here, with about 200 requests.</li>
+<li><strong>Is there another good reply for Black?</strong> Type a number a
+  little above the eval, here 10. Now the sweep also does this after every Black
+  reply below +10.00. The buttons under the box show how many searches each
+  number needs, so you can choose one that your workers can do.</li>
+<li><strong>Is a low eval real?</strong> Tick <strong>Verify PV at leaves
+  below</strong> with the same number. It searches the ends of the weak lines,
+  where the evals are the least sure, and goes deeper while they stay low.</li>
+</ol>
+<p>For one single position, <strong>Search</strong> or <strong>Verify PV</strong>
+is enough.</p>
+
 <h3 id="add-replies">Adding every reply without a search</h3>
 <p>To prove a win, every reply of the other side must have an answer. On a
 position with Black to move, <strong>Add all replies</strong> puts every legal
@@ -189,7 +241,8 @@ need an account to take positions from a list.</p>
   that list is waiting in your queue, the site adds up to two more. It checks
   every five minutes, and stops when the list is empty.</li>
 <li>An account can have 500 places of adopted positions waiting. One place is
-  one search of 128M nodes, so a search of 512M takes four.</li>
+  one search of 128M nodes, so a search of 64M takes a half and one of 512M
+  takes four.</li>
 </ul>
 
 <h3 id="automatic">What the site searches by itself</h3>

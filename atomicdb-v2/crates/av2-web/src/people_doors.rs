@@ -14,6 +14,8 @@
 //! | URL | v1 view | `PeopleWrite` |
 //! |---|---|---|
 //! | `suggest/<key>/` | `views.suggest_opening_name` | `Suggest` |
+//! | `describe/<key>/` | new, 29-Dec-2026 | `Describe` |
+//! | `suggestions/description/` | new, 29-Dec-2026 | `ModerateDescription` |
 //! | `suggestions/` (POST) | `views.suggestions` | `Moderate` |
 //! | `suggestions/flags/` | `name_vote_views.flag_action` | `ReviewFlag` |
 //! | `suggestions/hide/` | `name_vote_views.hide_action` | `HideName` |
@@ -44,7 +46,9 @@ use std::time::Instant;
 pub fn mount(router: Router<Shared>) -> Router<Shared> {
     router
         .route("/atomicdb/suggest/{key}/", post(suggest).get(suggest_get))
+        .route("/atomicdb/describe/{key}/", post(describe).get(suggest_get))
         .route("/atomicdb/suggestions/", post(moderate))
+        .route("/atomicdb/suggestions/description/", post(moderate_description).get(description_get))
         .route("/atomicdb/suggestions/flags/", post(review_flag).get(flags_get))
         .route("/atomicdb/suggestions/hide/", post(hide_name).get(hide_get))
         .route("/atomicdb/suggestions/line/", post(declare_line).get(line_get))
@@ -120,7 +124,7 @@ fn people(s: &AppState, w: PeopleWrite) -> Result<PeopleAnswer, Response<Body>> 
     writer.people(w).map_err(busy)
 }
 
-fn with_voter_cookie(mut r: Response<Body>, token: &str, minted: bool) -> Response<Body> {
+pub(crate) fn with_voter_cookie(mut r: Response<Body>, token: &str, minted: bool) -> Response<Body> {
     if minted
         && let Ok(v) =
             HeaderValue::from_str(&format!("{VOTER_COOKIE}={token}; Max-Age={VOTER_COOKIE_SECONDS}; Path=/; HttpOnly; SameSite=Lax"))
@@ -161,11 +165,25 @@ async fn suggest(State(s): State<Shared>, Path(key): Path<String>, h: HeaderMap,
     if !is_key(&key) {
         return missing(&s, &h, &uri);
     }
+    let name = field(&f, "name");
+    let mut line = field(&f, "line");
+    let play = f.get("play").map(String::as_str).unwrap_or("");
+    let route = s.site.validated_play(&key, play);
+    // A first name keeps the moves its author came by, or the reviewer (and,
+    // once approved, every link to it) gets the order the tree met them in.
+    // A correction leaves the line the name already has.
+    if line.trim().is_empty()
+        && !name.trim().is_empty()
+        && let Some(l) = s.site.play_as_line(&key, play)
+        && s.site.explorer(&key, &[]).is_some_and(|e| e.opening.is_none_or(|o| o.url.is_some()))
+    {
+        line = l;
+    }
     let input = PeopleWrite::Suggest {
         key: key.clone(),
-        name: field(&f, "name"),
+        name,
         comment: field(&f, "comment"),
-        line: field(&f, "line"),
+        line,
         account: session_user(&s, &h).map(|u| u.username).unwrap_or_default(),
         ip: client_ip(&h),
     };
@@ -178,10 +196,39 @@ async fn suggest(State(s): State<Shared>, Path(key): Path<String>, h: HeaderMap,
     }
     // The signed opening anchor (`opening=`) is a v1 Django signature; the v2
     // explorer never sends one, so only the `play` route comes back.
-    let route = s.site.validated_play(&key, f.get("play").map(String::as_str).unwrap_or(""));
     let url = explore_url(&key, route.as_deref());
     let joiner = if url.contains('?') { '&' } else { '?' };
     redirect(StatusCode::FOUND, &format!("{url}{joiner}suggested={}", a.status))
+}
+
+/// `describe/<key>/`: a description of the opening, back to its page with
+/// `described=<outcome>`.
+async fn describe(State(s): State<Shared>, Path(key): Path<String>, h: HeaderMap, uri: Uri, body: Bytes) -> Response<Body> {
+    let f = match csrf_form(&s, &h, &body) {
+        Ok(f) => f,
+        Err(r) => return *r,
+    };
+    if !is_key(&key) {
+        return missing(&s, &h, &uri);
+    }
+    let route = s.site.validated_play(&key, f.get("play").map(String::as_str).unwrap_or(""));
+    let input = PeopleWrite::Describe {
+        key: key.clone(),
+        text: field(&f, "text"),
+        link: field(&f, "link"),
+        account: session_user(&s, &h).map(|u| u.username).unwrap_or_default(),
+        ip: client_ip(&h),
+    };
+    let a = match people(&s, input) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    if a.status == "missing" {
+        return missing(&s, &h, &uri);
+    }
+    let url = explore_url(&key, route.as_deref());
+    let joiner = if url.contains('?') { '&' } else { '?' };
+    redirect(StatusCode::FOUND, &format!("{url}{joiner}described={}", a.status))
 }
 
 // ---------------------------------------------------------------- moderation
@@ -204,7 +251,28 @@ async fn moderate(State(s): State<Shared>, h: HeaderMap, body: Bytes) -> Respons
     redirect(StatusCode::FOUND, "/atomicdb/suggestions/")
 }
 
-/// The GETs of the three review doors: the gate, then the section.
+/// An approver's decision on a description of an opening.
+async fn moderate_description(State(s): State<Shared>, h: HeaderMap, body: Bytes) -> Response<Body> {
+    let (u, f) = match approver_form(&s, &h, &body) {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let action = field(&f, "action");
+    let id = form_id(f.get("description"));
+    if matches!(action.as_str(), "approve" | "reject" | "remove")
+        && id.is_some()
+        && let Err(r) = people(&s, PeopleWrite::ModerateDescription { approver: u.username, id, action })
+    {
+        return r;
+    }
+    redirect(StatusCode::FOUND, "/atomicdb/suggestions/#descriptions")
+}
+
+async fn description_get(State(s): State<Shared>, h: HeaderMap) -> Response<Body> {
+    section_get(&s, &h, "descriptions")
+}
+
+/// The GETs of the review doors: the gate, then the section.
 fn section_get(s: &AppState, h: &HeaderMap, anchor: &str) -> Response<Body> {
     match approver(s, h) {
         Ok(_) => redirect(StatusCode::FOUND, &format!("/atomicdb/suggestions/#{anchor}")),
@@ -372,14 +440,13 @@ async fn name_votes_get(State(s): State<Shared>, h: HeaderMap) -> Response<Body>
 
 // ---------------------------------------------------------------- campaigns
 
-/// v1 `_campaign_reply`: JSON by default; with `back`, the home page (or the
-/// campaigns page for `back=campaigns`) with `?campaign=<status>`.
+/// v1 `_campaign_reply`: JSON by default; with `back`, the campaigns page
+/// with `?campaign=<status>`.
 fn campaign_reply(f: &HashMap<String, String>, data: serde_json::Value, code: StatusCode) -> Response<Body> {
     match f.get("back").filter(|b| !b.is_empty()) {
-        Some(b) => {
-            let page = if b == "campaigns" { "/atomicdb/campaigns/" } else { "/atomicdb/" };
+        Some(_) => {
             let status = data.get("status").and_then(|s| s.as_str()).unwrap_or("").to_string();
-            redirect(StatusCode::FOUND, &format!("{page}?campaign={}#campaigns", crate::format::query_value(&status)))
+            redirect(StatusCode::FOUND, &format!("/atomicdb/campaigns/?campaign={}#campaigns", crate::format::query_value(&status)))
         }
         None => json_response(code, data),
     }
@@ -612,6 +679,46 @@ mod tests {
         assert_eq!(w.count(), n, "nothing reached the writer");
     }
 
+    /// The description's box: its fields go to the writer as typed, and the
+    /// page says what became of them.
+    #[tokio::test]
+    async fn a_description_comes_back_to_the_explorer() {
+        let (app, w, _) = app();
+        let uri = format!("/atomicdb/describe/{ROOT}/");
+        let body = "text=+Where+it+all+starts.+&link=https%3A%2F%2Flichess.org%2Fabcd1234&play=";
+        let r = post(&app, &uri, body, &from_site(Some("plain"), "")).await;
+        assert_eq!(location(&r), format!("/atomicdb/explore/{ROOT}/?described=ok"));
+        let text_of = |w: Option<PeopleWrite>| match w {
+            Some(PeopleWrite::Describe { text, link, account, ip, .. }) => (text, link, account, ip),
+            other => panic!("{other:?}"),
+        };
+        let sent = text_of(w.last());
+        assert_eq!((sent.0.as_str(), sent.1.as_str()), (" Where it all starts. ", "https://lichess.org/abcd1234"));
+        assert_eq!((sent.2.as_str(), sent.3.as_str()), ("plain", "203.0.113.7"));
+        let page = text(send(&app, "GET", &format!("/atomicdb/explore/{ROOT}/?described=ok"), "", &[]).await).await;
+        assert!(page.contains("<p class=\"suggest-status ok\">Thanks: your description is queued for review.</p>"), "{page}");
+        // The gates are the name form's.
+        let n = w.count();
+        let r = send(&app, "POST", &uri, "text=x", &from_site(None, "")).await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN, "no token in the form");
+        assert_eq!(w.count(), n);
+        w.answer("missing", None);
+        let r = post(&app, &format!("/atomicdb/describe/{}/", "0".repeat(64)), body, &from_site(None, "")).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        // The approver's buttons.
+        let door = "/atomicdb/suggestions/description/";
+        for (action, id) in [("approve", 4), ("reject", 5), ("remove", 6)] {
+            let r = post(&app, door, &format!("action={action}&description={id}"), &from_site(Some("mod"), "")).await;
+            assert_eq!(location(&r), "/atomicdb/suggestions/#descriptions");
+            assert_eq!(w.last(), Some(PeopleWrite::ModerateDescription { approver: "lesha".into(), id: Some(id), action: action.into() }));
+        }
+        let n = w.count();
+        for bad in ["action=hide&description=4", "action=approve&description=four", "action=approve"] {
+            post(&app, door, bad, &from_site(Some("mod"), "")).await;
+        }
+        assert_eq!(w.count(), n);
+    }
+
     // ------------------------------------------------------------ moderation
 
     /// `test_name_votes.FlagActionTests.test_only_approvers_act`,
@@ -621,16 +728,17 @@ mod tests {
     #[tokio::test]
     async fn only_approvers_moderate() {
         let (app, w, _) = app();
-        for uri in ["/atomicdb/suggestions/", "/atomicdb/suggestions/flags/", "/atomicdb/suggestions/hide/", "/atomicdb/suggestions/line/"]
-        {
-            let r = post(&app, uri, "action=approve&suggestion=1&flag=1&position=x", &from_site(None, "")).await;
+        let doors = ["", "flags/", "hide/", "line/", "description/"].map(|d| format!("/atomicdb/suggestions/{d}"));
+        let body = "action=approve&suggestion=1&flag=1&position=x&description=1";
+        for uri in &doors {
+            let r = post(&app, uri, body, &from_site(None, "")).await;
             assert_eq!(location(&r), "/login/", "{uri}");
-            let r = post(&app, uri, "action=approve&suggestion=1&flag=1&position=x", &from_site(Some("plain"), "")).await;
+            let r = post(&app, uri, body, &from_site(Some("plain"), "")).await;
             assert_eq!(location(&r), "/index/", "{uri}");
         }
         assert_eq!(w.count(), 0);
         // The GETs: the gate, then the section of the moderation page.
-        for (uri, anchor) in [("flags", "review"), ("hide", "hidden"), ("line", "lines")] {
+        for (uri, anchor) in [("flags", "review"), ("hide", "hidden"), ("line", "lines"), ("description", "descriptions")] {
             let mod_ = from_site(Some("mod"), "");
             let r = send(&app, "GET", &format!("/atomicdb/suggestions/{uri}/"), "", &mod_).await;
             assert_eq!(location(&r), format!("/atomicdb/suggestions/#{anchor}"));
@@ -777,7 +885,7 @@ mod tests {
         // Signed in: the account signs, the free field is ignored.
         let r =
             post(&app, "/atomicdb/campaign/propose/", &format!("key={ROOT}&name=Someone+Else&back=1"), &from_site(Some("plain"), "")).await;
-        assert_eq!(location(&r), "/atomicdb/?campaign=ok#campaigns", "a button press lands back on the overview");
+        assert_eq!(location(&r), "/atomicdb/campaigns/?campaign=ok#campaigns", "a button press lands on the campaigns");
         assert!(matches!(w.last(), Some(PeopleWrite::ProposeCampaign { proposed_by, .. }) if proposed_by == "plain"));
         for (status, code) in [("unknown-position", 404), ("rate-limited", 429), ("name-taken", 409), ("exists", 200)] {
             w.answer(status, Some(serde_json::json!({"status": status, "id": null})));
@@ -805,7 +913,7 @@ mod tests {
         assert_eq!(w.last(), Some(PeopleWrite::CampaignAction { campaign: 3, action: " Activate ".into(), staff: true }));
         w.answer("paused", Some(serde_json::json!({"status": "paused", "id": 3})));
         let r = post(&app, "/atomicdb/campaign/3/state/", "action=pause&back=1", &boss).await;
-        assert_eq!(location(&r), "/atomicdb/?campaign=paused#campaigns");
+        assert_eq!(location(&r), "/atomicdb/campaigns/?campaign=paused#campaigns");
         for (status, code) in [("bad-action", 400), ("unknown-campaign", 404)] {
             w.answer(status, Some(serde_json::json!({"status": status})));
             let r = post(&app, "/atomicdb/campaign/3/state/", "action=x&back=1", &boss).await;
@@ -815,11 +923,11 @@ mod tests {
     }
 
     /// `test_campaigns.HomeCampaignTests`: the owner's buttons for staff only,
-    /// on the overview and the full list; everybody else shares one copy.
+    /// on the campaigns page; everybody else shares one copy.
     #[tokio::test]
     async fn the_owner_buttons() {
         let (app, _, _) = app();
-        for page in ["/atomicdb/", "/atomicdb/campaigns/"] {
+        for page in ["/atomicdb/campaigns/"] {
             let anon = text(send(&app, "GET", page, "", &[]).await).await;
             assert!(!anon.contains("/state/"), "{page}");
             let plain = text(send(&app, "GET", page, "", &from_site(Some("plain"), "")).await).await;
@@ -831,8 +939,8 @@ mod tests {
             let again = text(send(&app, "GET", page, "", &[]).await).await;
             assert_eq!(anon, again, "the anonymous copy is untouched");
         }
-        let home = text(send(&app, "GET", "/atomicdb/", "", &from_site(Some("boss"), "")).await).await;
-        assert!(home.contains("<input type=\"hidden\" name=\"action\" value=\"done\">"), "Close on the running card");
+        let boss = text(send(&app, "GET", "/atomicdb/campaigns/", "", &from_site(Some("boss"), "")).await).await;
+        assert!(boss.contains("<input type=\"hidden\" name=\"action\" value=\"done\">"), "Close on the running card");
     }
 
     /// `names/votes/`: served without a writer too, never cached, no cookie

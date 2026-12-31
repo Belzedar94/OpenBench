@@ -21,11 +21,10 @@ use av2_model::Status;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// `REPAIR_MIN_NODES = BUDGET_LADDER[2]`.
-pub const REPAIR_MIN_NODES: u64 = BUDGET_LADDER[2];
+/// 128M: a smaller first search with a low depth is no reason to repeat it.
+pub const REPAIR_MIN_NODES: u64 = 128_000_000;
 pub const REPAIR_SHALLOW_DEPTH: u64 = 18;
-/// `REPAIR_MAX_RUNG = BUDGET_LADDER[3]`.
-pub const REPAIR_MAX_RUNG: u64 = BUDGET_LADDER[3];
+pub const REPAIR_MAX_RUNG: u64 = 512_000_000;
 pub const REPAIR_OVERBID_PER_MILLE: u64 = 5;
 pub const REPAIR_MULTIPV: u32 = DEPTH_MULTIPV;
 pub const REPAIR_QUEUE_CAP: usize = 16;
@@ -64,7 +63,7 @@ pub fn repair_budget(searched: u64, interior: bool, interior_deep_rungs: bool) -
     if rung > REPAIR_MAX_RUNG {
         return None;
     }
-    if interior && rung > AUTO_INTERIOR_MAX_NODES && !interior_deep_rungs {
+    if interior && rung > REPAIR_MIN_NODES && !interior_deep_rungs {
         return None;
     }
     let budget = rung * (1000 + REPAIR_OVERBID_PER_MILLE) / 1000;
@@ -78,9 +77,9 @@ impl QueueState {
         p.exists && p.status == Status::Unknown && self.queue_rank(pos, env) > DEAD / 2.0
     }
 
-    /// `_connector_price()`: the server-picked floor at first-look width.
-    fn connector_price(&self) -> (u64, u32) {
-        let budget = server_picked_budget(REPAIR_MIN_NODES, None, None, self.config.interior_deep_rungs);
+    /// `_connector_price()`: a first search of `parent` at first-look width.
+    fn connector_price(&self, parent: u64, env: &dyn QueueEnv) -> (u64, u32) {
+        let budget = self.first_size(parent, env);
         (budget, multipv_for(0, Some(budget), false, None))
     }
 
@@ -225,8 +224,8 @@ impl QueueState {
             targets.push((pos, Kind::Shallow, budget, REPAIR_MULTIPV));
         }
         if !parents.is_empty() {
-            let (budget, mpv) = self.connector_price();
             for parent in self.connector_parents(parents, env) {
+                let (budget, mpv) = self.connector_price(parent, env);
                 targets.push((parent, Kind::Connector, budget, mpv));
             }
         }
@@ -254,7 +253,7 @@ impl QueueState {
         if room == 0 || !self.walk_current(step) {
             return 0;
         }
-        let walk = self.walk_rows(step, REPAIR_MIN_NODES);
+        let walk = self.walk_rows(step, FIRST_SEARCH_NODES);
         let mut resume = walk.resume;
         let mut keys: Vec<u64> = Vec::new();
         for &(_, key) in &walk.rows {
@@ -276,7 +275,6 @@ impl QueueState {
         let mut ask: BTreeSet<u64> = showcases.keys().copied().collect();
         ask.extend(connectors.values().flatten().copied());
         let mut seen = self.already_repaired(&ask);
-        let (cbudget, cmpv) = self.connector_price();
         let mut made: Vec<(u64, Kind)> = Vec::new();
         for &(task_id, key) in &walk.rows {
             let mut targets: Vec<Target> = Vec::new();
@@ -289,7 +287,8 @@ impl QueueState {
             }
             for &parent in connectors.get(&key).into_iter().flatten() {
                 if !seen.contains(&parent) {
-                    targets.push((parent, Kind::Connector, cbudget, cmpv));
+                    let (budget, mpv) = self.connector_price(parent, env);
+                    targets.push((parent, Kind::Connector, budget, mpv));
                 }
             }
             seen.extend(targets.iter().map(|t| t.0));

@@ -69,7 +69,7 @@ pub use crate::repair::{REPAIR_MIN_NODES, REPAIR_OVERBID_PER_MILLE};
 /// `backlog.ADOPT_BUDGET` = 128,640,000.
 pub const ADOPT_BUDGET: u64 = REPAIR_MIN_NODES * (1000 + REPAIR_OVERBID_PER_MILLE) / 1000;
 /// `backlog.DEEP_BUDGET` = 514,560,000.
-pub const DEEP_BUDGET: u64 = BUDGET_LADDER[3] * (1000 + REPAIR_OVERBID_PER_MILLE) / 1000;
+pub const DEEP_BUDGET: u64 = crate::repair::REPAIR_MAX_RUNG * (1000 + REPAIR_OVERBID_PER_MILLE) / 1000;
 pub const DEEP_MULTIPV: u32 = 1;
 pub const DEEP_LOW_CP: i32 = 2500;
 pub const DEEP_VISITS: i32 = 2;
@@ -79,6 +79,16 @@ pub const LOST_LINES_REBID_PER_MILLE: i128 = 2;
 pub const LOST_LINES_WANTED: usize = 5;
 /// `backlog.ADOPT_WAITING_MAX` (places).
 pub const ADOPT_WAITING_MAX: f64 = 500.0;
+/// An account whose workers search a lot may have more waiting (seaside_cliff,
+/// 27-Dec-2026): what they finish in this many hours at the pace of the last
+/// one, up to `ADOPT_OWN_MAX` places.  What is past `ADOPT_WAITING_MAX` runs
+/// on its own workers only.
+pub const ADOPT_OWN_HOURS: f64 = 6.0;
+pub const ADOPT_OWN_MAX: f64 = 10_000.0;
+/// With no worker of the account seen for this long, those searches go back
+/// to their list, at most `OWN_RELEASE_STEP` per account and top-up.
+pub const OWN_IDLE: Ms = HOUR;
+pub const OWN_RELEASE_STEP: usize = 100;
 pub const ADOPT_SLACK: i64 = 25;
 pub const ADOPT_SCAN_MAX: i64 = 600;
 pub const CLEAR_WINS_SCAN_MAX: i64 = 2_000;
@@ -127,6 +137,11 @@ pub fn sizes_of(backlog: &str) -> &'static [i64] {
     if backlog == DEEP_WINS { DEEP_SIZES } else { ADOPT_SIZES }
 }
 
+/// The most one adoption takes: it is one step of the writer, and reading 100
+/// positions took it up to 11 s on a busy disk (27-Dec-2026).  The page asks
+/// several times for more.  A subscription keeps to [`sizes_of`].
+pub const ADOPT_STEP_MAX: i64 = 100;
+
 /// `default_size_of(backlog)`: the middle size.
 pub fn default_size_of(backlog: &str) -> i64 {
     let s = sizes_of(backlog);
@@ -135,7 +150,11 @@ pub fn default_size_of(backlog: &str) -> i64 {
 
 /// `weight_of(backlog)`.
 pub fn weight_of(backlog: &str) -> f64 {
-    if backlog == DEEP_WINS { 4.0 } else { 1.0 }
+    match backlog {
+        DEEP_WINS => 4.0,
+        HELD_REPLIES => places_of(FIRST_SEARCH_NODES),
+        _ => 1.0,
+    }
 }
 
 /// `places_of(budget)`: the rung over 128M.
@@ -240,7 +259,7 @@ fn base_budget(backlog: &str) -> u64 {
     match backlog {
         DEEP_WINS => DEEP_BUDGET,
         // A first search: no shown one to bid over.
-        HELD_REPLIES => REPAIR_MIN_NODES,
+        HELD_REPLIES => FIRST_SEARCH_NODES,
         _ => ADOPT_BUDGET,
     }
 }
@@ -270,6 +289,17 @@ pub fn adopt_multipv(backlog: &str, visits: i32) -> u32 {
         DEEP_WINS => DEEP_MULTIPV,
         _ => multipv_for(visits, Some(ADOPT_BUDGET), false, None),
     }
+}
+
+/// White's value from which the search saw a mate or a win in the tables.
+const SHOWN_WIN_CP: i32 = 9_000;
+
+/// White is to move and wins by what the site shows, and one search has been
+/// there: a second one often finds the moves that prove it (Max, 30-Dec-2026:
+/// 11 of 60 such last replies closed with 16M nodes, 1 of the 140 others).
+/// `shown` is the backed value, or the position's own.
+pub fn second_look(white_to_move: bool, visits: i32, shown: Option<i32>) -> bool {
+    white_to_move && visits == 1 && shown.is_some_and(|e| e >= SHOWN_WIN_CP)
 }
 
 /// `ingest._still_reachable(pos)`: no parents, or an open one.
@@ -527,6 +557,69 @@ impl QueueState {
         self.places_waiting(user, &ARMS, env)
     }
 
+    /// The places an account has for adopted searches.
+    pub fn adopt_places(&self, user: &str, now: Ms) -> f64 {
+        let lim = &self.config.limits;
+        if user.is_empty() {
+            return lim.adopt_waiting_max;
+        }
+        let done: f64 = self
+            .idx
+            .served
+            .range((now - HOUR, 0)..)
+            .map(|(_, id)| &self.tasks[id])
+            .filter(|t| t.state == TState::Completed && t.nodes_searched > 0 && t.delivered_by == user)
+            .map(|t| places_of(t.budget))
+            .sum();
+        (done * ADOPT_OWN_HOURS).floor().min(lim.adopt_own_max).max(lim.adopt_waiting_max)
+    }
+
+    /// Places of the adopted searches that any worker may run.
+    fn common_waiting(&self, user: &str, env: &dyn QueueEnv) -> f64 {
+        let own = self.idx.own_extra.get(user).into_iter().flatten().map(|&(_, _, _, id)| &self.tasks[&id]);
+        let own: f64 =
+            own.filter(|t| ARMS.contains(&t.arm.as_str()) && env.status(t.pos) == Status::Unknown).map(|t| places_of(t.budget)).sum();
+        self.adopted_waiting(user, env) - own
+    }
+
+    /// Give back the searches kept for the workers of an account that has
+    /// none running: they leave the queue and are on their list again.
+    fn release_own_extra(&mut self, now: Ms) -> usize {
+        let idle: Vec<String> = self
+            .idx
+            .own_extra
+            .keys()
+            .filter(|user| !self.pings.iter().any(|((_, account), p)| account == *user && p.last_seen >= now - OWN_IDLE))
+            .cloned()
+            .collect();
+        let mut released = 0;
+        for user in idle {
+            let ids: Vec<u64> = self.idx.own_extra[&user].iter().take(OWN_RELEASE_STEP).map(|&(_, _, _, id)| id).collect();
+            for id in ids {
+                self.update_task(id, |t| {
+                    t.state = TState::Cancelled;
+                    t.completed = Some(now);
+                });
+                let (pos, arm) = (self.tasks[&id].pos, self.tasks[&id].arm.clone());
+                let item = ORDER
+                    .iter()
+                    .filter(|b| arm_of(b) == Some(arm.as_str()))
+                    .find_map(|b| self.backlog.by_key.get(&(b.to_string(), pos)))
+                    .map(|i| self.backlog.items[i].clone())
+                    .filter(|i| i.state == ItemState::Adopted && i.task == Some(id));
+                if let Some(mut item) = item {
+                    item.state = ItemState::Open;
+                    item.adopted_by.clear();
+                    item.adopted_at = None;
+                    item.task = None;
+                    self.put_backlog_item(item);
+                }
+                released += 1;
+            }
+        }
+        released
+    }
+
     /// `backlog_waiting(username, backlog)`: in the batch's unit, rounded to
     /// two decimals when not whole (Python `round`, half to even).
     pub fn backlog_waiting(&self, user: &str, backlog: &str, env: &dyn QueueEnv) -> f64 {
@@ -604,7 +697,8 @@ impl QueueState {
                 return None;
             }
             HELD_REPLIES => {
-                if row.info.visits > 0 {
+                let i = &row.info;
+                if i.visits > 0 && !second_look(i.white_to_move, i.visits, i.backed_eval.or(i.eval_cp)) {
                     return Some(DONE);
                 }
                 if !still_reachable(row.pos, env) {
@@ -670,7 +764,7 @@ impl QueueState {
         if user.is_empty() {
             return Adoption::new("sign-in");
         }
-        if !known(backlog) || !sizes_of(backlog).contains(&size) {
+        if !known(backlog) || !(1..=ADOPT_STEP_MAX).contains(&size) {
             return Adoption::new("bad-request");
         }
         let lim = self.config.limits.clone();
@@ -683,7 +777,8 @@ impl QueueState {
             self.lane_cap_receipt(user, cap, now);
             return Adoption::new("queue-full");
         }
-        let free = lim.adopt_waiting_max - self.adopted_waiting(user, env);
+        let free = self.adopt_places(user, now) - self.adopted_waiting(user, env);
+        let mut common = lim.adopt_waiting_max - self.common_waiting(user, env);
         let smallest = min_places_of(backlog);
         if free < smallest {
             return Adoption::new("adopted-full");
@@ -695,7 +790,9 @@ impl QueueState {
         let mut scanned: i64 = 0;
         let mut places: f64 = 0.0;
         let mut capped = false;
-        while places < want && (out.adopted as i64) < room && !capped && scanned < scan_max {
+        // First searches come in two sizes: no more of the small one than asked for.
+        let most = if backlog == HELD_REPLIES { size.min(room) } else { room };
+        while places < want && (out.adopted as i64) < most && !capped && scanned < scan_max {
             let ceil = -((-(want - places)) / smallest).floor();
             let take = (ceil as i64 + ADOPT_SLACK).min(room - out.adopted as i64 + ADOPT_SLACK).min(scan_max - scanned);
             let items: Vec<u64> =
@@ -720,7 +817,7 @@ impl QueueState {
                 _ => BTreeSet::new(),
             };
             for id in items {
-                if places >= want || out.adopted as i64 >= room {
+                if places >= want || out.adopted as i64 >= most {
                     break;
                 }
                 let pos = self.backlog.items[&id].pos;
@@ -729,7 +826,11 @@ impl QueueState {
                 let mut task = None;
                 if reason.is_none() {
                     let row = row.unwrap();
-                    let base = if backlog == CLEAR_WINS { clear_win_tier(&row.info) } else { None };
+                    let base = match backlog {
+                        CLEAR_WINS => clear_win_tier(&row.info),
+                        HELD_REPLIES if row.info.visits == 0 => Some(self.first_size(pos, env)),
+                        _ => None,
+                    };
                     let budget = adopt_budget(backlog, row.analysis.as_ref(), base);
                     if places + places_of(budget) > free {
                         capped = true;
@@ -739,7 +840,17 @@ impl QueueState {
                     task = self.backlog_mint(pos, visits, multipv, arm, user, now, budget);
                     match task {
                         None => reason = Some(QUEUED),
-                        Some(t) => places += places_of(self.tasks[&t].budget),
+                        Some(t) => {
+                            let p = places_of(self.tasks[&t].budget);
+                            places += p;
+                            let own_only = p > common;
+                            if !own_only {
+                                common -= p;
+                            }
+                            if self.tasks[&t].own_only != own_only {
+                                self.update_task(t, |t| t.own_only = own_only);
+                            }
+                        }
                     }
                 }
                 let mut item = self.backlog.items[&id].clone();
@@ -977,8 +1088,10 @@ impl QueueState {
             return (SUB_ACCOUNT.into(), 0, false);
         }
         let open = *memo.entry(backlog.to_string()).or_insert_with(|| self.backlog.has_open(backlog));
+        // An empty list may fill again: the subscription waits for it
+        // (celierra, 28-Dec-2026).
         if !open {
-            return (SUB_EMPTY.into(), 0, false);
+            return (SUB_EMPTY.into(), 0, true);
         }
         let waiting = self.backlog_waiting(user, backlog, env);
         if waiting >= (batch.div_euclid(TOPUP_DIVISOR)) as f64 {
@@ -995,7 +1108,7 @@ impl QueueState {
                     let fresh = self.backlog.has_open(backlog);
                     memo.insert(backlog.to_string(), fresh);
                     if !fresh {
-                        return (SUB_EMPTY.into(), 0, false);
+                        return (SUB_EMPTY.into(), 0, true);
                     }
                 }
                 break;
@@ -1022,6 +1135,7 @@ impl QueueState {
         now: Ms,
         env: &dyn QueueEnv,
     ) -> TopUpSummary {
+        self.release_own_extra(now);
         let limit = max_subscriptions.unwrap_or(TOPUP_MAX_SUBSCRIPTIONS);
         let budget = step_budget.unwrap_or(TOPUP_STEP_BUDGET);
         let mut subs: Vec<&BacklogSub> = self.backlog.subs.values().filter(|s| s.active).collect();

@@ -172,7 +172,7 @@ fn the_page_row_carries_the_child_trust() {
 /// The stored leaf (1/32 bit) of an open position at `cp` for the target side.
 fn lb(cp: i32) -> f64 {
     use av2_proof::entropy::{decode, encode, leaf_bits};
-    decode(encode(leaf_bits(Some(cp))))
+    decode(encode(leaf_bits(Some(cp), None)))
 }
 
 fn num(j: &av2_view::json::Json) -> Option<f64> {
@@ -447,7 +447,7 @@ fn entropy_rows_match_the_child_pages_and_combine_into_the_header() {
             let mut vals: Vec<f64> = rows.iter().flatten().copied().collect();
             if vals.is_empty() {
                 let score = block.get("score").and_then(av2_view::json::Json::as_int).map(|s| s as i32);
-                vals.push(av2_proof::entropy::decode(av2_proof::entropy::encode(av2_proof::entropy::leaf_bits(score))));
+                vals.push(av2_proof::entropy::decode(av2_proof::entropy::encode(av2_proof::entropy::leaf_bits(score, None))));
             }
             let want = Some(av2_proof::entropy::internal_bits(true, vals));
             assert!(close(header, want), "{id:?}: header {header:?} vs rows {rows:?}");

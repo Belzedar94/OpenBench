@@ -112,6 +112,11 @@ format 6 into `ctl` (a format-5 build then refuses it instead of ignoring
 the claims).  Tests: `claims_match_the_model_across_reopens_and_pipelining`,
 `a_format_5_graph_takes_claims_and_the_mode_switches_every_reader`.
 
+`ctl` offset 128 counts the positions that opened less those that closed, in
+every frame since 30-Dec-2026 (`View::open_counter`).  Only the difference
+between two readings means something.  The hourly progress row uses it, so
+that it reads every position once a day and not every hour.
+
 ## 3. Commit, apply, checkpoint, recovery
 
 **Commit** (`Store::commit`): the writer's `Batch` (an overlay on the
@@ -331,7 +336,7 @@ xxh3 of every 1 MiB chunk of the live part of every file, for chunks no batch
 touched after the checkpoint's sequence number (the writer marks the chunks a
 frame touches *before* applying it; the checkpoint re-checks after hashing).
 Unchanged chunks keep their previous checksum. **Scrubber**
-(`Store::scrub`, `av2-check --scrub`): recompute every chunk the manifest
+(`Store::scrub`, `av2-ops restore-verify`): recompute every chunk the manifest
 covers and nothing touched since; a mismatch is a page that changed without
 a frame. On the first full manifest of a 200M store this is about 15 GB of
 hashing on the checkpoint thread (seconds); afterwards only changed chunks.
@@ -342,6 +347,9 @@ from that sequence number, copy the live prefix of every graph file, write a
 checkpoint record for the copy, copy the log segments that may hold later
 frames, unpin. Opening the copy replays that log: restore is recovery.
 Tested while a writer commits (`backup_while_running_restores_to_a_committed_state`).
+`begin_held` / `finish_held` do the same without the copy: another program
+reads the graph files where they lie between the two calls, all but
+`HELD_FILES` (`a_held_backup_reads_the_live_files_and_restores`).
 `av2-perf` copies the 1.56M-position slice this way in 0.2 s.
 
 ## 7. Crash and power-cut tests

@@ -3,7 +3,7 @@
 //! With the community backlog box (`pages::backlog`).
 
 use super::{Page, html};
-use crate::format::human;
+use crate::format::{human, thousands};
 use crate::pages::shell::{Meta, User};
 use crate::read::*;
 use leptos::prelude::*;
@@ -28,55 +28,137 @@ pub fn ago_text(seconds: u64) -> String {
     "just now".into()
 }
 
-/// v1 `served_minutes` (`lanes.SERVED_WINDOW`).
-const SERVED_MINUTES: u32 = 60;
+/// The queue page of an account.
+fn page_of(user: &str) -> String {
+    if user.is_empty() { "/atomicdb/queue/anonymous/".into() } else { format!("/atomicdb/queue/{}/", crate::format::query_value(user)) }
+}
+
+fn name_of(user: &str) -> &str {
+    if user.is_empty() { "Anonymous" } else { user }
+}
+
+/// When the last request of a row is done if its searches keep starting as in
+/// the last hour (Max, 29-Dec-2026); `None` when none started.
+fn done_in(r: &QueueRow) -> Option<String> {
+    (r.started > 0).then(|| ago_text(((r.waiting + r.running) * 3_600 / r.started).max(60)))
+}
+
+/// The reader's own requests, the page's title for them: when the last one is
+/// done, and under it how many there are (Max, 29-Dec-2026).
+fn own_line(r: &QueueRow) -> impl IntoView + use<> {
+    let count = format!("{} waiting, {} running", thousands(r.waiting), thousands(r.running));
+    let (big, small, title) = match done_in(r) {
+        Some(t) => (
+            format!("Done in about {t}"),
+            format!("Your requests: {count}"),
+            "Your last request, if workers keep starting them as in the last hour",
+        ),
+        None => (format!("{} waiting", thousands(r.waiting)), "Your requests: none started in the last hour".to_string(), ""),
+    };
+    view! {
+        <p class="queue-mine" title=title><strong>{big}</strong>{small}</p>
+    }
+}
+
+/// The queue's own numbers, in one small line over the bar.
+fn numbers(q: &QueueView) -> impl IntoView + use<> {
+    let looked = (q.looked_mates > 0).then(|| {
+        view! {
+            <span title="After a search with Black to move, the worker gives every other reply 10k nodes. Each mate found is a reply that nobody has to request">{format!("{} quick mates today", thousands(q.looked_mates))}</span>
+        }
+    });
+    view! {
+        <span title="Engine nodes in every search finished in the last hour, requested or automatic">{format!("{} nodes searched", human(q.fleet_nodes_last_hour))}</span>
+        {looked}
+        {q.pace.as_ref().map(|p| view! { <span>{pace_text(p)}</span> })}
+    }
+}
+
+/// Who the nodes of the last hour went to, as one bar: the widest first, the
+/// name in the ones with room for it.
+fn hour_bar(rows: &[QueueRow], own: Option<&str>) -> AnyView {
+    let mut got: Vec<&QueueRow> = rows.iter().filter(|r| r.served > 0).collect();
+    if got.is_empty() {
+        return ().into_any();
+    }
+    got.sort_by(|a, b| b.served.cmp(&a.served).then_with(|| a.user.cmp(&b.user)));
+    let part = |r: &QueueRow| (name_of(&r.user).to_string(), page_of(&r.user), r.served, own == Some(r.user.as_str()));
+    share_bar(got.into_iter().map(part).collect())
+}
+
+/// Accounts with their nodes as one bar, in the order given: the name, its
+/// page (empty: none), the nodes, and whether it is the reader's own.  A name
+/// that does not fit is left out, not cut (atomicdb.css).
+pub fn share_bar(parts: Vec<(String, String, u64, bool)>) -> AnyView {
+    let all: u64 = parts.iter().map(|p| p.2).sum();
+    let parts = parts
+        .into_iter()
+        .map(|(name, page, nodes, own)| {
+            let share = 100.0 * nodes as f64 / all.max(1) as f64;
+            let title = format!("{name}: {} nodes, {share:.1}%", human(nodes));
+            view! {
+                <a
+                    href=(!page.is_empty()).then_some(page)
+                    class=own.then_some("own")
+                    style=format!("flex-grow:{share:.3}")
+                    title=title.clone()
+                    aria-label=title
+                >
+                    {(share >= 2.0).then(|| view! { <span>{name}</span> })}
+                </a>
+            }
+        })
+        .collect_view();
+    view! { <div class="queue-bar">{parts}</div> }.into_any()
+}
+
+/// One account: what matters in the row, the rest when it is opened.
+fn account(r: &QueueRow, mine: bool) -> impl IntoView + use<> {
+    let more = format!(
+        "{} started in the last hour \u{b7} {} running \u{b7} {} nodes asked for \u{b7} {} nodes searched in the last hour",
+        thousands(r.started),
+        thousands(r.running),
+        human(r.nodes),
+        human(r.served)
+    );
+    let share = if r.served == 0 { "\u{2013}".to_string() } else { format!("{:.1}%", r.share) };
+    view! {
+        <details class=if mine { "queue-account mine" } else { "queue-account" }>
+            <summary class="queue-row">
+                <span><a class="qline" href=page_of(&r.user)>{name_of(&r.user).to_string()}</a></span>
+                <span>{thousands(r.waiting)}</span>
+                <span>{share}</span>
+                <span class="dim">{r.oldest_seconds.map(ago_text).unwrap_or_default()}</span>
+            </summary>
+            <p class="dim">{more}</p>
+        </details>
+    }
+}
 
 pub fn render(q: QueueView, user: Option<&User>, viewer: BacklogViewer, query: std::collections::HashMap<String, String>) -> Page {
     let user = user.cloned();
-    let has_served = q.rows.iter().any(|r| r.served > 0);
     let body = html(move || {
-        let served_title = format!(
-            "Nodes the fleet actually spent in the last {SERVED_MINUTES} minutes, not what was asked for. An account with nothing waiting still appears while it has recent deliveries."
-        );
-        let rows = q
-            .rows
-            .iter()
-            .map(|r| {
-                let name = if r.user.is_empty() {
-                    view! { <a class="qline" href="/atomicdb/queue/anonymous/"><strong>"Anonymous"</strong></a> }.into_any()
-                } else {
-                    view! { <a class="qline" href=format!("/atomicdb/queue/{}/", crate::format::query_value(&r.user))>{r.user.clone()}</a> }
-                        .into_any()
-                };
-                let served = if has_served {
-                    view! { {human(r.served)}" "<span class="dim">{format!("({:.1}%)", r.share)}</span> }.into_any()
-                } else {
-                    view! { <span class="dim">"nothing yet"</span> }.into_any()
-                };
-                view! {
-                    <tr>
-                        <td>{name}</td>
-                        <td>{r.waiting}</td>
-                        <td class="dim">{r.running}</td>
-                        <td class="dim">{human(r.nodes)}</td>
-                        <td>{served}</td>
-                        <td class="dim">{r.oldest_seconds.map(ago_text).unwrap_or_default()}</td>
-                    </tr>
-                }
-            })
-            .collect_view();
+        // The account's own row first (Max, 27-Dec-2026).
+        let own = user.as_ref().and_then(|u| q.rows.iter().find(|r| r.user == u.username)).filter(|r| r.waiting + r.running > 0);
+        let is_own = |r: &QueueRow| own.is_some_and(|o| o.user == r.user);
+        let (busy, idle): (Vec<&QueueRow>, Vec<&QueueRow>) = q.rows.iter().filter(|r| !is_own(r)).partition(|r| r.waiting > 0);
         let table = if q.rows.is_empty() {
             view! { <p class="dim">"Nothing is queued right now."</p> }.into_any()
         } else {
+            let folded = (!idle.is_empty()).then(|| {
+                view! {
+                    <details class="queue-idle">
+                        <summary>{format!("{} more with nothing waiting", idle.len())}</summary>
+                        {idle.iter().map(|r| account(r, false)).collect_view()}
+                    </details>
+                }
+            });
             view! {
-                <div class="contrib-scroll">
-                    <table><tbody>
-                        <tr>
-                            <th>"Account"</th><th>"Waiting"</th><th>"Running"</th><th>"Queued nodes"</th>
-                            <th title=served_title>{format!("Served ({SERVED_MINUTES} min)")}</th><th>"Oldest wait"</th>
-                        </tr>
-                        {rows}
-                    </tbody></table>
+                <div class="queue-accounts">
+                    <div class="queue-row queue-head"><span>"Account"</span><span>"Waiting"</span><span>"Last hour"</span><span>"Oldest wait"</span></div>
+                    {own.map(|r| account(r, true))}
+                    {busy.iter().map(|r| account(r, false)).collect_view()}
+                    {folded}
                 </div>
             }
             .into_any()
@@ -86,16 +168,17 @@ pub fn render(q: QueueView, user: Option<&User>, viewer: BacklogViewer, query: s
             let oldest = q.ingest_oldest_seconds.map(|o| format!(", the oldest for {}", ago_text(o))).unwrap_or_default();
             view! { <p class="dim queue-writes"><strong>{q.ingest_pending}</strong>{format!(" finished search{s} waiting to be stored{oldest}: results appear on the site after this delay.")}</p> }.into_any()
         } else {
-            view! { <p class="dim queue-writes">"Finished searches are stored as they arrive."</p> }.into_any()
+            ().into_any()
         };
-        let pace = q.pace.as_ref().map(pace_line);
+        let bar_title = q.rows.iter().any(|r| r.served > 0).then_some("Who the workers searched for in the last hour");
         view! {
             <h2 style="margin-top:0">"Queue "
                 <a href="/atomicdb/docs/queue/" title="How the queue works" aria-label="How the queue works" style="font-size:.8em;text-decoration:none">"\u{24d8}"</a>" "
                 <a href="/atomicdb/workers/" style="font-size:.8rem;font-weight:400" title="Every active worker, what it is searching and who asked for it">"workers"</a>
             </h2>
-            <p class="queue-counts"><span title="Engine nodes in every search finished in the last hour, requested or automatic"><strong>{human(q.fleet_nodes_last_hour)}</strong>" nodes searched in the last hour"</span></p>
-            {pace}
+            {own.map(own_line)}
+            <div class="dim queue-bar-title"><span>{bar_title}</span>{numbers(&q)}</div>
+            {hour_bar(&q.rows, user.as_ref().map(|u| u.username.as_str()))}
             {writes}
             {table}
             {super::backlog::view(&q.backlog, user.as_ref(), &viewer, &query)}
@@ -105,19 +188,14 @@ pub fn render(q: QueueView, user: Option<&User>, viewer: BacklogViewer, query: s
 }
 
 /// The words of the pace line: how many visitor requests started in the
-/// window, and the estimated wait of a request queued now behind every
-/// waiting one (`av2_queue::eta`, the same rule as each request's estimate).
+/// window.  No estimate: it was wrong too often (math_god and Max,
+/// 27-Dec-2026).
 pub fn pace_text(p: &QueuePace) -> String {
-    let s = |n: u64| if n == 1 { "" } else { "s" };
-    let started = format!("{} visitor request{} started in the last 10 minutes", p.starts, s(p.starts));
+    let started = format!("{} started in the last 10 minutes", thousands(p.starts));
     if p.waiting == 0 {
-        return format!("{started}; nothing is waiting.");
+        return format!("Nothing is waiting \u{b7} {started}");
     }
-    format!("{started}; a request queued now behind the {} waiting: est. wait {}.", p.waiting, crate::format::eta(p.tail_secs))
-}
-
-fn pace_line(p: &QueuePace) -> impl IntoView + use<> {
-    view! { <p class="dim queue-pace" title=crate::format::ETA_WAIT_TITLE>{pace_text(p)}</p> }
+    format!("{} request{} waiting \u{b7} {started}", thousands(p.waiting), if p.waiting == 1 { "" } else { "s" },)
 }
 
 #[cfg(test)]
@@ -125,18 +203,53 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_pace_line_is_an_estimate() {
-        let p = |starts, waiting, tail_secs| QueuePace { starts, waiting, tail_secs };
-        assert_eq!(pace_text(&p(0, 0, None)), "0 visitor requests started in the last 10 minutes; nothing is waiting.");
-        assert_eq!(
-            pace_text(&p(5, 40, None)),
-            "5 visitor requests started in the last 10 minutes; a request queued now behind the 40 waiting: est. wait unknown."
+    fn the_pace_line_counts() {
+        let p = |starts, waiting| QueuePace { starts, waiting };
+        assert_eq!(pace_text(&p(0, 0)), "Nothing is waiting \u{b7} 0 started in the last 10 minutes");
+        assert_eq!(pace_text(&p(5, 40)), "40 requests waiting \u{b7} 5 started in the last 10 minutes");
+        assert!(pace_text(&p(1, 1)).starts_with("1 request waiting \u{b7} 1 started"));
+    }
+
+    /// Max, 27-Dec-2026: the account's own row first, and 9,868.
+    #[test]
+    fn the_own_row_comes_first() {
+        let row = |user: &str, waiting| QueueRow { user: user.into(), waiting, ..Default::default() };
+        let q = QueueView { rows: vec![row("ana", 9_868), row("bob", 3)], ..Default::default() };
+        let page = |user: Option<&User>| render(q.clone(), user, Default::default(), Default::default()).body;
+        let bob = User { id: 1, username: "bob".into(), is_staff: false, approver: false };
+        let (own, other) = (page(Some(&bob)), page(None));
+        assert!(own.find(">bob<") < own.find(">ana<") && own.contains("queue-account mine"), "{own}");
+        assert!(other.find(">ana<") < other.find(">bob<") && !other.contains("queue-account mine"), "{other}");
+        assert!(other.contains(">9,868<"), "{other}");
+    }
+
+    /// Max, 29-Dec-2026: when the reader's last request is done, one bar of
+    /// the last hour, and the accounts with nothing waiting folded.
+    #[test]
+    fn the_page_says_when_mine_is_done() {
+        let row = |user: &str, waiting, started, served| QueueRow {
+            user: user.into(),
+            waiting,
+            started,
+            served,
+            share: served as f64 / 10.0,
+            running: 6,
+            ..Default::default()
+        };
+        let q = QueueView { rows: vec![row("ana", 900, 300, 920), row("bob", 194, 100, 70), row("eve", 0, 9, 10)], ..Default::default() };
+        let bob = User { id: 1, username: "bob".into(), is_staff: false, approver: false };
+        let page = |user: Option<&User>| render(q.clone(), user, Default::default(), Default::default()).body;
+        let (own, other) = (page(Some(&bob)), page(None));
+        assert!(
+            own.contains("<strong>Done in about 2\u{a0}hours</strong>") && own.contains("Your requests: 194 waiting, 6 running"),
+            "{own}"
         );
-        assert_eq!(
-            pace_text(&p(60, 72, Some(720))),
-            "60 visitor requests started in the last 10 minutes; a request queued now behind the 72 waiting: est. wait ~12 min."
-        );
-        assert_eq!(pace_text(&p(1, 1, None)).split(';').next().unwrap(), "1 visitor request started in the last 10 minutes");
+        assert!(!other.contains("Your requests"), "{other}");
+        assert!(own.contains("title=\"ana: 920 nodes, 92.0%\"") && own.contains("class=\"own\""), "{own}");
+        assert!(!other.contains("class=\"own\""), "{other}");
+        assert!(other.contains("1 more with nothing waiting") && other.find("1 more") < other.find(">eve<"), "{other}");
+        assert_eq!(done_in(&row("x", 5, 0, 0)), None);
+        assert_eq!(done_in(&row("x", 0, 900, 0)).as_deref(), Some("1\u{a0}minute"));
     }
 
     #[test]

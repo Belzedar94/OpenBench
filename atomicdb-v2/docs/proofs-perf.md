@@ -1,6 +1,6 @@
 # The online mate proofs: speed and scaling (29-Nov-2026)
 
-The shadow's profile (`fullscale.md` section 10) found landings bound by the
+The shadow's profile (29-Nov-2026) found landings bound by the
 mate proofs of preparation (`av2_prepare::mate::prepare_mate_proofs`, D1
 budget `ONLINE_MATE_PROOF_STEPS = 140,000`): 17% of jobs carry proof work and
 take 99.9% of the preparation time, 2.6 s each on one core, and the pool of 4
@@ -74,7 +74,7 @@ a string per child and per path entry, hundreds of megabytes freed at once).
 - The best pool size moves from 2 threads to 6: 854,417 steps/s against
   91,264 (9.4x); on the follower's 4 threads, 708,669 against 82,398 (8.6x).
   v1's peak (about 7.5 results/s, 17% with proof work, 101,000 steps each:
-  `fullscale.md` section 10) needs about 130,000 steps/s: 4 threads now give
+  the shadow's profile) needs about 130,000 steps/s: 4 threads now give
   5.5 times that.
 - Past 8 threads the threads wait (cpu/wall falls to 0.4): the Windows heap.
   With mimalloc as the Rust global allocator (`--features mimalloc`) there is

@@ -11,51 +11,46 @@ use crate::read::{BacklogRow, BacklogSub, BacklogViewer};
 use leptos::prelude::*;
 use std::collections::HashMap;
 
-/// v1 `backlog.ADOPT_WAITING_MAX`.
+/// v1 `backlog.ADOPT_WAITING_MAX`: the places every account has.
 pub const ADOPT_WAITING_MAX: u32 = 500;
+/// `av2_queue::backlog::ADOPT_OWN_MAX`: the most an account with busy workers has.
+pub const ADOPT_OWN_MAX: u32 = 10_000;
+
+fn places_of(viewer: &BacklogViewer) -> u32 {
+    (viewer.places as u32).clamp(ADOPT_WAITING_MAX, ADOPT_OWN_MAX)
+}
 /// v1 `backlog.SUBSCRIBE_DEFAULT_SIZE`.
 pub const SUBSCRIBE_DEFAULT_SIZE: i64 = 50;
 
 /// v1 `backlog.BACKLOGS`: `(name, title, about, weight)` in v1's `ORDER`,
 /// then v2's own list (Eclipsia, 23-Dec-2026).
 pub const BACKLOGS: [(&str, &str, &str, u32); 6] = [
-    (
-        "lost-lines",
-        "Lost lines",
-        "Open positions whose stored search kept fewer lines than it asked for. Each one is searched again at 128M nodes with five lines.",
-        1,
-    ),
-    (
-        "shallow",
-        "Shallow searches",
-        "Open positions whose shown search ran 128M nodes but stopped before depth 18. Each one is searched again at 128M nodes; an engine of 8 threads or fewer goes deepest on them.",
-        1,
-    ),
-    (
-        "clear-wins",
-        "Clear wins",
-        "Open positions searched only once, at 128M nodes, where the side to move is ahead by 33 to 90 pawns. Each one is searched again with one line, as deep as its value needs for the current engine to find the mate: 8M nodes from +52, 32M from +39, 128M from +33. A batch counts 128M searches, so it holds 16 positions at 8M for each one at 128M. The server also searches these on its own, but only when no user request is waiting.",
-        1,
-    ),
-    (
-        "deep-wins",
-        "Deep wins",
-        "Open positions searched twice where the side to move is ahead by 25 pawns or more. Each one is searched again at 512M nodes with one line; one such search costs as much as four at 128M, so the batches are smaller.",
-        4,
-    ),
-    (
-        "best-line",
-        "White's best line",
-        "Open positions White reaches by always playing the move the tree rates best, whatever Black replies, whose shown search ran fewer than 128M nodes and stopped before depth 14. Each one is searched again at 128M nodes.",
-        1,
-    ),
-    (
-        "held-replies",
-        "Replies that hold evals back",
-        "White always plays the move the tree rates best; Black plays any reply. On these lines some evals cannot change yet, because Black still has replies that nobody searched. Each search here, at 128M nodes, is one of those replies, or a position on these lines that has no search of its own. The lines where Black gave away the least come first. The list is made again every day.",
-        1,
-    ),
+    ("lost-lines", "Lost lines", "Searched with fewer lines than asked. Again at 128M, five lines.", 1),
+    ("shallow", "Shallow searches", "Searched at 128M, but stopped before depth 18. Again at 128M.", 1),
+    ("clear-wins", "Clear wins", "Searched once, one side ahead by 33 to 90 pawns. Again, to find the mate.", 1),
+    ("deep-wins", "Deep wins", "Searched twice, one side ahead by 25 pawns or more. Again at 512M, which takes 4 places.", 4),
+    ("best-line", "White's best line", "On White's best line, never searched deep. Again at 128M.", 1),
+    ("held-replies", "Replies that hold evals back", "Black replies nobody searched, on White's best lines.", 1),
 ];
+
+/// What the short line of a backlog leaves out, behind its "more".
+pub fn more_of(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "shallow" => {
+            "Open positions whose shown search ran 128M nodes but stopped before depth 18. Each one is searched again at 128M nodes; an engine of 8 threads or fewer goes deepest on them."
+        }
+        "clear-wins" => {
+            "Open positions searched only once, at 64M or 128M nodes, where the side to move is ahead by 33 to 90 pawns. Each one is searched again with one line, as deep as its value needs for the current engine to find the mate: 8M nodes from +52, 32M from +39, 128M from +33. A batch counts 128M searches, so it holds 16 positions at 8M for each one at 128M. The server also searches these on its own, but only when no user request is waiting."
+        }
+        "best-line" => {
+            "Open positions White reaches by always playing the move the tree rates best, whatever Black replies, whose shown search ran fewer than 128M nodes and stopped before depth 14. Each one is searched again at 128M nodes."
+        }
+        "held-replies" => {
+            "White always plays the move the tree rates best; Black plays any reply. On these lines some evals cannot change yet, because Black still has replies that nobody searched. Only Black's replies are listed: to prove a White win, every one of them needs an answer. Each search here is one of those replies, or a position on these lines that has no search of its own. The lines where Black gave away the least come first. At the end come replies from anywhere in the tree that nobody searched and that are the only open one left in their position. The list is made again every day."
+        }
+        _ => return None,
+    })
+}
 
 /// v1 `BACKLOGS[name]['title']`, `''` for an unknown name.
 pub fn title_of(name: &str) -> &'static str {
@@ -79,7 +74,7 @@ fn floatformat_1(x: f64) -> String {
 
 /// The sentence after a backlog click (v1 `backlog.receipt`,
 /// `subscription_receipt` and the box's wording); `None` without one.
-fn receipts(q: &HashMap<String, String>, your_queue: &str) -> Vec<AnyView> {
+fn receipts(q: &HashMap<String, String>, your_queue: &str, places: u32) -> Vec<AnyView> {
     let mut out = Vec::new();
     let heavy: String = BACKLOGS.iter().filter(|b| b.3 > 1).map(|b| format!(", where a position from {} takes {}", b.1, b.3)).collect();
     if let Some(status) = q.get("adopt").filter(|s| !s.is_empty()) {
@@ -112,7 +107,7 @@ fn receipts(q: &HashMap<String, String>, your_queue: &str) -> Vec<AnyView> {
                     format!("Nothing left to adopt in {title}{why}.").into_any()
                 }
                 "adopted-full" => format!(
-                    "Your adopted positions waiting already take the {ADOPT_WAITING_MAX} places an account has{heavy}. Adopt more once some of them are searched."
+                    "Your adopted positions waiting already take your {places} places{heavy}. Adopt more once some of them are searched."
                 )
                 .into_any(),
                 "queue-full" => "Your queue is full. Adopt more once some of your requests are searched.".into_any(),
@@ -125,7 +120,7 @@ fn receipts(q: &HashMap<String, String>, your_queue: &str) -> Vec<AnyView> {
         let title = title_of(q.get("backlog").map(String::as_str).unwrap_or(""));
         let text = match status.as_str() {
             "subscribed" => format!(
-                "Subscribed to {title}: whenever fewer than one batch of your adopted positions from it are waiting, up to two more batches are adopted for you. This is checked every five minutes."
+                "Subscribed to {title}: whenever fewer than one batch of your adopted positions from it are waiting, up to two more batches are adopted for you. This is checked every five minutes. If the list is empty, it goes on when new positions come in."
             ),
             "unsubscribed" => format!("Unsubscribed from {title}. Positions already adopted stay in your queue."),
             _ => "That subscription could not be changed.".to_string(),
@@ -135,7 +130,7 @@ fn receipts(q: &HashMap<String, String>, your_queue: &str) -> Vec<AnyView> {
     out
 }
 
-fn row(b: &BacklogRow, signed_in: bool, sub: Option<&BacklogSub>) -> impl IntoView + use<> {
+fn row(b: &BacklogRow, signed_in: bool, places: u32, sub: Option<&BacklogSub>) -> impl IntoView + use<> {
     let held = (b.held > 0).then(|| {
         view! { <div class="dim" title="Kept on the list for a later round: under +33 a 128M search rarely closes them">{format!("{} held", b.held)}</div> }
     });
@@ -144,7 +139,8 @@ fn row(b: &BacklogRow, signed_in: bool, sub: Option<&BacklogSub>) -> impl IntoVi
     });
     let adopt = signed_in.then(|| {
         let buttons = if b.open > 0 {
-            b.sizes
+            let buttons = b
+                .sizes
                 .iter()
                 .map(|size| {
                     view! {
@@ -156,8 +152,16 @@ fn row(b: &BacklogRow, signed_in: bool, sub: Option<&BacklogSub>) -> impl IntoVi
                         </form>
                     }
                 })
-                .collect_view()
-                .into_any()
+                .collect_view();
+            let any = view! {
+                <form method="post" action="/atomicdb/queue/adopt/">
+                    <input type="hidden" name="csrfmiddlewaretoken" value=""/>
+                    <input type="hidden" name="backlog" value=b.name.clone()/>
+                    <input type="number" name="size" min="1" max=places.to_string() required=true placeholder="amount" aria-label="Amount to adopt" style="width:6em"/>" "
+                    <button type="submit" title="Queue this many of these searches as your own requests">"Adopt"</button>
+                </form>
+            };
+            view! { {buttons}{any} }.into_any()
         } else if b.adopted > 0 {
             view! { <span class="dim">"all adopted"</span> }.into_any()
         } else {
@@ -171,12 +175,12 @@ fn row(b: &BacklogRow, signed_in: bool, sub: Option<&BacklogSub>) -> impl IntoVi
                     <input type="hidden" name="csrfmiddlewaretoken" value=""/>
                     <input type="hidden" name="backlog" value=b.name.clone()/>
                     <input type="hidden" name="action" value="unsubscribe"/>
-                    <span title="Up to two batches are adopted for you whenever fewer than one batch of your adopted positions from this backlog are waiting">{format!("Subscribed, {} at a time", s.batch_size)}</span>" "
+                    <span title="Up to two batches are adopted for you whenever fewer than one batch of your adopted positions from this backlog are waiting">{format!("Subscribed, {} at a time{}", s.batch_size, if b.open == 0 { ". Waiting for new positions" } else { "" })}</span>" "
                     <button type="submit">"Unsubscribe"</button>
                 </form>
             }
             .into_any(),
-            _ if b.open > 0 => {
+            _ => {
                 let note = ended.then(|| view! { " "<span class="dim">"Your last subscription ended when this list ran out."</span> });
                 view! {
                     <form method="post" action="/atomicdb/queue/subscribe/">
@@ -191,14 +195,13 @@ fn row(b: &BacklogRow, signed_in: bool, sub: Option<&BacklogSub>) -> impl IntoVi
                 }
                 .into_any()
             }
-            _ if ended => view! { <span class="dim">"Your subscription ended when this list ran out."</span> }.into_any(),
-            _ => ().into_any(),
         };
         view! { {buttons}<div class="backlog-sub">{sub_cell}</div> }
     });
     view! {
         <tr>
-            <td><strong>{b.title.clone()}</strong><div class="dim backlog-about">{b.about.clone()}</div></td>
+            <td><strong>{b.title.clone()}</strong><div class="dim backlog-about">{b.about.clone()}
+                {more_of(&b.name).map(|t| view! { <details><summary>"more"</summary>{t}</details> })}</div></td>
             <td>{b.open}{held}</td>
             <td class="dim">{b.adopted}{adopters}</td>
             <td class="backlog-adopt">{adopt}</td>
@@ -206,8 +209,8 @@ fn row(b: &BacklogRow, signed_in: bool, sub: Option<&BacklogSub>) -> impl IntoVi
     }
 }
 
-fn table(rows: &[&BacklogRow], signed_in: bool, subs: &[BacklogSub]) -> impl IntoView + use<> {
-    let rows = rows.iter().map(|b| row(b, signed_in, subs.iter().find(|s| s.backlog == b.name))).collect_view();
+fn table(rows: &[&BacklogRow], signed_in: bool, places: u32, subs: &[BacklogSub]) -> impl IntoView + use<> {
+    let rows = rows.iter().map(|b| row(b, signed_in, places, subs.iter().find(|s| s.backlog == b.name))).collect_view();
     view! {
         <div class="contrib-scroll">
             <table class="backlog-table"><tbody>
@@ -229,47 +232,42 @@ pub fn view(
     let open: Vec<&BacklogRow> = backlogs.iter().filter(|b| !b.fully_adopted).collect();
     let adopted: Vec<&BacklogRow> = backlogs.iter().filter(|b| b.fully_adopted).collect();
     let queue_url = user.map(|u| format!("/atomicdb/queue/{}/", crate::format::query_value(&u.username))).unwrap_or_default();
-    let your_queue = match user {
-        Some(_) => view! { <a href=queue_url.clone()>"your queue"</a> }.into_any(),
-        None => "your queue".into_any(),
-    };
-    let receipts = if signed_in { receipts(query, &queue_url) } else { Vec::new() };
+    let places = places_of(viewer);
+    let receipts = if signed_in { receipts(query, &queue_url, places) } else { Vec::new() };
     let n = adopted.len();
     let more = (n > 0).then(|| {
         view! {
             <details class="backlog-adopted">
                 <summary>{format!("Show {n} fully adopted backlog{}", plural(n as u64))}</summary>
-                {table(&adopted, signed_in, &viewer.subs)}
+                {table(&adopted, signed_in, places, &viewer.subs)}
             </details>
         }
     });
     let note = if signed_in {
         let places = if viewer.waiting_adopted > 0.0 {
-            format!(
-                "Your adopted positions waiting take {} of the {ADOPT_WAITING_MAX} places an account has.",
-                floatformat_1(viewer.waiting_adopted)
-            )
+            format!("Your adopted positions take {} of your {places} places.", floatformat_1(viewer.waiting_adopted))
         } else {
-            format!("Each account has {ADOPT_WAITING_MAX} places for adopted positions waiting.")
+            format!("You have {places} places for adopted positions.")
         };
-        let heavy: String =
-            BACKLOGS.iter().filter(|b| b.3 > 1).map(|b| format!(" A position from {} takes {} places.", b.1, b.3)).collect();
-        view! {
-            <p class="dim backlog-note">
-                {format!("{places}{heavy} A place is one search of 128M: one at 32M takes a quarter, one at 8M a sixteenth. Subscribe to a backlog and up to two batches are adopted for you whenever fewer than one batch from it are waiting; it stops by itself when the list runs out.")}
-            </p>
-        }
-        .into_any()
+        view! { <p class="dim backlog-note">{places}</p> }.into_any()
     } else {
         view! { <p class="dim backlog-note"><a href="/login/?next=/atomicdb/queue/%23backlog">"Sign in"</a>" to adopt a batch."</p> }
             .into_any()
     };
     view! {
         <section class="backlog-box" id="backlog">
-            <h3 class="contrib-sub">"Community backlog"</h3>
-            <p class="backlog-intro">"Searches the tree needs that the server only runs when nobody is requesting anything. Adopt a batch and it becomes your own request: your workers serve it first, and it shows in "{your_queue}"."</p>
+            <div class="with-help">
+                <h3 class="contrib-sub">"Community backlog"</h3>
+                {super::help("About the backlog", view! {
+                    <p>"The server runs these searches only when nobody requests anything. An adopted search is your own request: your workers do it first, and it shows in your queue."</p>
+                    <p>"A place is one search of 128M. One at 64M takes a half, one at 32M a quarter, one at 8M a sixteenth, one at 512M takes 4."</p>
+                    <p>"Everybody has 500 places. If your workers search more than that in 6 hours, you have as many as they search, up to 10,000. Only your own workers run what is past 500, and it goes back to the list if they stop for an hour."</p>
+                    <p>"Subscribe adopts up to two batches for you whenever fewer than one is waiting, until the list is empty."</p>
+                })}
+            </div>
+            <p class="backlog-intro">"Adopt a batch and your workers search it first."</p>
             {receipts}
-            {table(&open, signed_in, &viewer.subs)}
+            {table(&open, signed_in, places, &viewer.subs)}
             {more}
             {note}
         </section>
@@ -300,7 +298,7 @@ mod tests {
         assert!(h.contains("Adopted <strong>5</strong> positions from Deep wins: they are in"), "{h}");
         assert!(h.contains("2 more had closed, been searched again or been requested already, and left the list."));
         let h = render(&[("adopt", "adopted-full")], BacklogViewer::default());
-        assert!(h.contains("already take the 500 places an account has, where a position from Deep wins takes 4."));
+        assert!(h.contains("already take your 500 places, where a position from Deep wins takes 4."));
         let h = render(&[("adopt", "adopted"), ("n", "x")], BacklogViewer::default());
         assert!(!h.contains("queue-receipt"), "an unreadable count drops the receipt");
         let h = render(&[("sub", "unsubscribed"), ("backlog", "deep-wins")], BacklogViewer::default());
@@ -312,13 +310,12 @@ mod tests {
     #[test]
     fn subscription_and_places() {
         let sub = BacklogSub { backlog: "deep-wins".into(), active: true, batch_size: 10, last_status: "adopted".into() };
-        let h = render(&[], BacklogViewer { subs: vec![sub], waiting_adopted: 12.5 });
+        let h = render(&[], BacklogViewer { subs: vec![sub], waiting_adopted: 12.5, places: 0.0 });
         assert!(h.contains("Subscribed, 10 at a time") && h.contains(">Unsubscribe<"));
-        assert!(h.contains(
-            "Your adopted positions waiting take 12.5 of the 500 places an account has. A position from Deep wins takes 4 places."
-        ));
+        assert!(h.contains("Your adopted positions take 12.5 of your 500 places."));
         let ended = BacklogSub { backlog: "deep-wins".into(), active: false, batch_size: 10, last_status: "empty".into() };
-        let h = render(&[], BacklogViewer { subs: vec![ended], waiting_adopted: 0.0 });
+        let h = render(&[], BacklogViewer { subs: vec![ended], waiting_adopted: 0.0, places: 2400.0 });
+        assert!(h.contains("You have 2400 places for adopted positions.") && h.contains("max=\"2400\""), "{h}");
         assert!(h.contains(">Subscribe<") && h.contains("Your last subscription ended when this list ran out."));
     }
 }

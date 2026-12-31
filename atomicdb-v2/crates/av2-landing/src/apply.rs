@@ -103,11 +103,21 @@ pub fn line_depth(line: &Value) -> Option<u64> {
     showcase::info_fields(m.get("raw")).get("depth").and_then(Value::as_u64)
 }
 
+/// A mate from a worker's quick look at a reply its search did not list
+/// (Max, 28-Dec-2026).
+pub fn is_look(line: &Value) -> bool {
+    line.get("look").and_then(Value::as_bool) == Some(true)
+}
+
 /// The write depth threshold: a line searched to less than `min_depth` plies
 /// (a MultiPV side line of a search the mate stop cut short) writes no value
-/// of its own.  Its mate proof, if any, still goes to the closure doors.
+/// of its own.  A line that ends in mate always counts, however shallow: it
+/// is what stopped the search, and without it a position whose mate the
+/// closure doors could not verify stayed "not analysed" (8-Dec-2026; jean,
+/// 27-Dec-2026).
 pub fn is_shallow(line: &Value, min_depth: u32) -> bool {
-    min_depth > 0 && line_depth(line).is_some_and(|d| d < u64::from(min_depth))
+    let mate = line.get("mate").is_some_and(|m| !m.is_null());
+    min_depth > 0 && !mate && line_depth(line).is_some_and(|d| d < u64::from(min_depth))
 }
 
 /// What the landing needs besides the graph.
@@ -240,6 +250,7 @@ pub fn land(g: &mut dyn GraphWrite, p: &PreparedLanding, env: &mut LandEnv, clim
         Some(_) => return Err(RulesError::Rejected("last_analysis is not a list".into())),
     };
     let arbiter = p.arbiter.max(p.nodes);
+    let new_net = p.attribution.by_new_net();
     // CLM-2.1
     let seed_arbitrates =
         showcase::seed_arbitrates(&stored, arbiter).ok_or_else(|| RulesError::Rejected("a stored _budget is not a number".into()))?;
@@ -248,7 +259,11 @@ pub fn land(g: &mut dyn GraphWrite, p: &PreparedLanding, env: &mut LandEnv, clim
     // for the eval and do not take the showcase.  A pass with nothing but
     // shallow lines is no search of the position: it adds no nodes, so it
     // cannot make a value it did not write (a claim) count as searched.
-    let shallow_lines: Vec<bool> = lines.iter().map(|l| is_shallow(l, env.min_line_depth)).collect();
+    //
+    // The mates of a quick look (`look`: replies the search did not list,
+    // each looked at with a few nodes) are no lines of the search either:
+    // they close their reply when they check, and do nothing else.
+    let shallow_lines: Vec<bool> = lines.iter().map(|l| is_look(l) || is_shallow(l, env.min_line_depth)).collect();
     let deep_lines: Vec<Value> = lines.iter().zip(&shallow_lines).filter(|(_, s)| !**s).map(|(l, _)| l.clone()).collect();
     let only_shallow = !lines.is_empty() && deep_lines.is_empty();
 
@@ -275,7 +290,7 @@ pub fn land(g: &mut dyn GraphWrite, p: &PreparedLanding, env: &mut LandEnv, clim
         if let Some(e) = ev
             && !shallow
         {
-            match seed_claim(g, env.claims, p.pos, mv, child, e.to_cp()?, seed_arbitrates)? {
+            match seed_claim(g, env.claims, p.pos, mv, child, e.to_cp()?, seed_arbitrates, new_net)? {
                 // CLM-3.1: the other parents of a re-seeded child read the new
                 // claim (v1).  With D4 no other parent reads it: no audience.
                 ClaimOutcome::Reseeded if env.claims == ClaimMode::Child => out.reseeded.push(child),
@@ -325,8 +340,9 @@ pub fn land(g: &mut dyn GraphWrite, p: &PreparedLanding, env: &mut LandEnv, clim
         Some(Value::Array(a)) => a,
         _ => Vec::new(),
     };
+    let searched: Vec<Value> = lines.iter().filter(|l| !is_look(l)).cloned().collect();
     let summary = showcase::pass_summary(
-        &lines,
+        &searched,
         p.nodes,
         best.as_ref().map(|b| &b.1),
         best.as_ref().map(|b| b.2.as_str()),
@@ -352,12 +368,15 @@ pub fn land(g: &mut dyn GraphWrite, p: &PreparedLanding, env: &mut LandEnv, clim
     }
     let mut core = g.core(p.pos);
     core.best_move = snapshot.best_move;
-    core.eval_cp = snapshot.eval_cp;
+    core.set_eval(snapshot.eval_cp, snapshot.flag(av2_model::record::F_NEW_NET));
     if let Some((b, _, mv)) = &best {
         if !mv.is_empty() {
             core.best_move = Move::parse(mv).map_err(|e| RulesError::Rejected(e.to_string()))?;
         }
-        core.eval_cp = b.to_cp()?;
+        core.set_eval(b.to_cp()?, new_net);
+    }
+    if arb.took_showcase {
+        core.set_flag(av2_model::record::F_NEW_LINES, new_net);
     }
     g.put_core(p.pos, core)?;
     g.put_ext(p.pos, ext)?;
@@ -453,12 +472,14 @@ fn land_unmeasured(
 /// a shorter mate than the position's own line, the position's line becomes
 /// `mv` followed by the child's line (status and closure kind unchanged
 /// unless the position's own witness was MATE_PV, which stays MATE_PV with
-/// an AND/OR grade).  Only a winner to move has a line of its own here.
+/// an AND/OR grade).  Only a winner to move has a line of its own here, and
+/// not one that a provari proof closed: the climb shortens its mate, and the
+/// line would take the place of the proof's own length.
 fn adopt_shorter_own_line(g: &mut dyn GraphWrite, pos: PosId, mv: Move, child: PosId) -> Result<(), RulesError> {
     let c = g.core(pos);
     let kid = g.core(child);
     let winner_to_move = (c.status() == av2_model::Status::WhiteWin) != c.black_to_move();
-    if !winner_to_move || kid.status() != c.status() {
+    if !winner_to_move || kid.status() != c.status() || av2_rules::read::by_provari(&c) {
         return Ok(());
     }
     let (Some(own), Some(k)) = (c.mate(), kid.mate()) else { return Ok(()) };

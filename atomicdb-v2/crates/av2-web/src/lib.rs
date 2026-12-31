@@ -26,6 +26,8 @@ pub mod auth;
 #[cfg(feature = "ssr")]
 pub mod fixture;
 #[cfg(feature = "ssr")]
+pub mod nets;
+#[cfg(feature = "ssr")]
 pub mod pages;
 #[cfg(feature = "ssr")]
 pub mod people_doors;
@@ -33,6 +35,8 @@ pub mod people_doors;
 pub mod read;
 #[cfg(feature = "ssr")]
 pub mod server;
+#[cfg(feature = "store")]
+pub mod conquest;
 #[cfg(feature = "store")]
 pub mod store_site;
 #[cfg(feature = "ssr")]

@@ -409,19 +409,26 @@ pub fn load(v: &impl GraphRead, n: u64) -> (Tree, Vec<i16>) {
 /// else from the text; and which of these it was: 0 the word, 1 the text of a
 /// list, 2 one line only, 3 the last line is a mate (the moves behind it are
 /// lost), 4 no text.
+///
+/// With no text nobody searched the position: `own` is what a line of its
+/// parent says of it, so it is what its best move is worth.  A move without a
+/// number then counts as `own` itself ([`default_of`] goes one behind what is
+/// returned), not as 0.01 worse: with one reply searched the position moved by
+/// 0.01 away from the line it stands on (math_god, 30-Dec-2026).
 pub fn last_line(v: &impl GraphRead, id: PosId, black: bool, own: i16) -> (i16, usize) {
     let clamp = |x: i64| x.clamp(-10_000, 10_000) as i16;
-    let Some(ext) = v.ext(id) else { return (own, 4) };
+    let unsearched = (if black { own - 1 } else { own + 1 }, 4);
+    let Some(ext) = v.ext(id) else { return unsearched };
     if let Some(Some(b)) = av2_model::record::derived::bound_of(ext.showcase_word) {
-        return (clamp(b.into()), 0);
+        return (v.of_search(id, clamp(b.into())), 0);
     }
-    let Some(text) = (!ext.analysis.is_none()).then(|| v.blob(ext.analysis)).flatten() else { return (own, 4) };
-    let Ok(serde_json::Value::Array(items)) = serde_json::from_slice(&text) else { return (own, 4) };
+    let Some(text) = (!ext.analysis.is_none()).then(|| v.blob(ext.analysis)).flatten() else { return unsearched };
+    let Ok(serde_json::Value::Array(items)) = serde_json::from_slice(&text) else { return unsearched };
     let current: Vec<_> = items.iter().filter(|l| !l["prior_pass"].as_bool().unwrap_or(false)).collect();
     match current.last() {
-        None => (own, 4),
+        None => unsearched,
         Some(l) => match l["eval_cp"].as_i64() {
-            Some(x) if current.len() > 1 => (clamp(x), 1),
+            Some(x) if current.len() > 1 => (v.of_search(id, clamp(x)), 1),
             _ if current.len() == 1 => (own, 2),
             Some(_) | None => (if black { 10_000 } else { -10_000 }, 3),
         },
@@ -1101,6 +1108,52 @@ mod tests {
         // The default can end a repetition.
         let t = tree(&[(false, 7, 40, &[-300, NONE], &[(1, NONE)]), (true, 7, NONE, &[400], &[(0, NONE)])]);
         assert_eq!(at_root(&t, Way::Defaults), 39);
+    }
+
+    /// math_god, 30-Dec-2026: a searched position showed 0.01 more than its
+    /// line once one reply to the unsearched move had a search.
+    #[test]
+    fn a_position_nobody_searched_keeps_the_number_of_its_parents_line() {
+        use av2_model::record::{F_BLACK_TO_MOVE, F_EXPANDED, derived};
+        use av2_model::{Core, Ext, Fingerprint, GraphWrite};
+        for black in [true, false] {
+            let to = |x: i16| if black { x } else { -x };
+            let mut g = av2_store::mem::MemGraph::new();
+            // 0, searched, leads to 1, which its line gives 578.  1 has two
+            // replies: 2, searched, and 3, that nobody looked at.
+            for (id, eval) in [578, 578, 700, NONE].into_iter().enumerate() {
+                let mut c = Core { eval_cp: if eval == NONE { NONE } else { to(eval) }, ..Core::default() };
+                c.set_flag(F_BLACK_TO_MOVE, (id == 1) == black);
+                c.set_flag(F_EXPANDED, id < 2);
+                g.create(Fingerprint([id as u8; 12]), None, c).unwrap();
+            }
+            let edge = |c: u64| Edge { child: PosId(c), mv: Move(c as u16) };
+            g.set_children(PosId(0), &[edge(1)]).unwrap();
+            g.set_children(PosId(1), &[edge(2), edge(3)]).unwrap();
+            let shown = |g: &av2_store::mem::MemGraph| {
+                let mut live = Live::new(load_ready(g));
+                let mut out = [None; 4];
+                live.place_all(g, |id, e| out[id as usize] = e.map(|e| (to(e.eval), e.mv.0, e.plies)));
+                let refreshed = {
+                    let mut l = Live::new(load_ready(g));
+                    l.refresh(g, &[0, 1, 2, 3]);
+                    [0, 1].map(|i| to(l.val[i]))
+                };
+                assert_eq!(refreshed.map(Some), [0, 1].map(|i: usize| out[i].map(|e| e.0)), "read again, the same");
+                (out[0].unwrap(), out[1].unwrap())
+            };
+            assert_eq!(shown(&g), ((578, 1, 1), (578, 0, 0)), "the line's own number");
+            // A reply that is better than the line said counts at once.
+            let mut c = g.core(PosId(2));
+            c.eval_cp = to(500);
+            g.put_core(PosId(2), c).unwrap();
+            assert_eq!(shown(&g), ((500, 1, 2), (500, 2, 1)));
+            // With its own search: 0.01 behind the last line of that.
+            c.eval_cp = to(700);
+            g.put_core(PosId(2), c).unwrap();
+            g.put_ext(PosId(1), Ext { showcase_word: derived::bound_word(Some(to(620).into())), ..Ext::default() }).unwrap();
+            assert_eq!(shown(&g).1.0, 621);
+        }
     }
 
     #[test]

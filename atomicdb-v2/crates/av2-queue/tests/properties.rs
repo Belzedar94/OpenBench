@@ -16,12 +16,14 @@ use av2_model::{Rng, Status};
 use av2_queue::consts::*;
 use av2_queue::*;
 use common::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const ACCOUNTS: [&str; 5] = ["", "alice", "bob", "carol", "dave"];
 const MACHINES: [&str; 6] = ["m1#0", "m1#1", "m2", "m3#0", "m3#1", "m4"];
 
-fn workload(seed: u64, steps: usize) {
+/// Returns how many leases gave several searches.
+fn workload(seed: u64, steps: usize) -> usize {
+    let mut batches = 0;
     let mut rng = Rng::new(seed);
     let mut h = H::new();
     let positions: Vec<u64> = (0..40).map(|_| h.pos()).collect();
@@ -29,6 +31,14 @@ fn workload(seed: u64, steps: usize) {
         if rng.chance(0.1) {
             h.env.info(p).tb_applicable = true;
         }
+    }
+    // Small requests for the leases that give several (no rng draw: the
+    // sequence of inputs stays the one it was).
+    for i in 0..if seed % 2 == 0 { 200 } else { 0 } {
+        h.row(LEASE_BATCH_NODES, |t| {
+            t.source = Source::User;
+            t.requested_by = ACCOUNTS[1 + i % 4].to_string();
+        });
     }
     let mut sessions: BTreeMap<&str, String> = BTreeMap::new();
     let mut superseded: Vec<(u64, String, String)> = Vec::new(); // (task, machine, old token)
@@ -51,6 +61,8 @@ fn workload(seed: u64, steps: usize) {
                 r.max_budget = Some([B128, B512][rng.below(2) as usize]);
             }
             r.tb = rng.chance(0.5);
+            // No rng draw: the sequence of inputs stays the one it was.
+            r.batch = (h.now / SECOND % 6) as usize;
             r.telemetry.threads = [0, 4, 8, 32][rng.below(4) as usize];
             Input::Lease(r)
         } else if pick < 50 {
@@ -165,7 +177,18 @@ fn workload(seed: u64, steps: usize) {
         log.push(av2_queue::fact::record(&input, &applied));
 
         // No double lease.
-        if let Output::Lease(LeaseOut::Task { grant }) = &applied.output {
+        let grants: &[LeaseGrant] = match &applied.output {
+            Output::Lease(LeaseOut::Task { grant }) => std::slice::from_ref(grant),
+            Output::Lease(LeaseOut::Batch { grants }) => {
+                batches += 1;
+                assert!(grants.iter().all(|g| g.budget <= LEASE_BATCH_NODES && g.token == grants[0].token), "seed {seed} step {step}");
+                let ids: BTreeSet<u64> = grants.iter().map(|g| g.id).collect();
+                assert!(ids.len() == grants.len() && ids.len() <= LEASE_BATCH_MAX, "seed {seed} step {step}: {grants:?}");
+                grants
+            }
+            _ => &[],
+        };
+        for grant in grants {
             let was = before.task(grant.id).unwrap();
             if grant.replayed {
                 assert_eq!((was.state, &was.token), (TState::Leased, &grant.token), "seed {seed} step {step}");
@@ -207,14 +230,14 @@ fn workload(seed: u64, steps: usize) {
                 }
             }
         }
-        let mut live_by_slot: BTreeMap<&str, u32> = BTreeMap::new();
+        let mut live_by_slot: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
         for t in h.q.tasks().filter(|t| t.state == TState::Leased) {
             let beat = t.heartbeat_at.or(t.leased_at).unwrap();
             if beat >= h.now - LEASE_MINUTES {
-                *live_by_slot.entry(t.machine.as_str()).or_default() += 1;
+                live_by_slot.entry(t.machine.as_str()).or_default().insert(t.token.as_str());
             }
         }
-        assert!(live_by_slot.values().all(|&n| n <= 1), "seed {seed} step {step}: {live_by_slot:?}");
+        assert!(live_by_slot.values().all(|n| n.len() <= 1), "seed {seed} step {step}: {live_by_slot:?}");
         // Superseded tokens are fenced.
         for (id, machine, token) in &superseded {
             if machine.is_empty() {
@@ -244,6 +267,54 @@ fn workload(seed: u64, steps: usize) {
             log.clear();
         }
     }
+    batches
+}
+
+/// Three accounts on one connection get, together, the turns of one account.
+#[test]
+fn accounts_of_one_connection_share_one_part() {
+    let mut h = H::new();
+    for a in ["ann", "alt1", "alt2", "alt3"] {
+        for _ in 0..60 {
+            h.row(B128, |t| {
+                t.source = Source::User;
+                t.requested_by = a.to_string();
+            });
+        }
+    }
+    let first = |h: &H| {
+        let (order, _) = h.q.orders_for_test("worker", "box", h.now, &h.env);
+        let ann = order[..40].iter().filter(|id| h.t(**id).requested_by == "ann").count();
+        (ann, order[..40].iter().filter(|id| h.t(**id).requested_by == "alt1").count())
+    };
+    assert_eq!(first(&h), (10, 10), "a quarter each");
+    let alts = ["alt1", "alt2", "alt3"].map(|a| (a.to_string(), 0));
+    h.q.set_connections(std::sync::Arc::new(alts.into()));
+    let (ann, alt) = first(&h);
+    assert!((18..=21).contains(&ann) && (6..=8).contains(&alt), "ann {ann}, alt1 {alt}");
+    // Served one at a time, or by eight workers: the connection still gets
+    // half, and its three accounts take turns.
+    for workers in [1, 8] {
+        let mut h = H { q: h.q.clone(), env: h.env.clone(), ..H::new() };
+        let mut got: BTreeMap<String, u32> = BTreeMap::new();
+        let mut at_work: std::collections::VecDeque<u64> = Default::default();
+        for turn in 0..60 {
+            h.advance(SECOND);
+            if at_work.len() == workers {
+                let done = h.submit_req(at_work.pop_front().unwrap());
+                h.apply(Input::Submit(done));
+            }
+            let lease = h.lease_req("worker", &format!("box{}", turn % workers));
+            let Output::Lease(LeaseOut::Task { grant }) = h.apply(Input::Lease(lease)).output else { panic!("no search") };
+            *got.entry(h.t(grant.id).requested_by.clone()).or_default() += 1;
+            at_work.push_back(grant.id);
+        }
+        assert!((28..=32).contains(&got["ann"]), "{workers} workers: {got:?}");
+        assert!(["alt1", "alt2", "alt3"].iter().all(|a| (9..=11).contains(&got[*a])), "{workers} workers: {got:?}");
+    }
+    // Alone in the queue, it is an account like any other.
+    h.q.set_connections(std::sync::Arc::new([("ann".to_string(), 0), ("gone".to_string(), 0)].into()));
+    assert_eq!(first(&h), (10, 10));
 }
 
 /// The lazy lease order (plain partitions merged by their heads) equals the
@@ -254,6 +325,10 @@ fn lazy_order_equals_full_order() {
         let mut rng = Rng::new(seed);
         let mut h = H::new();
         let accounts = ["", "alice", "bob", "Carol", "carol", "dave", "eve"];
+        if seed % 2 == 0 {
+            let shared = [("alice", 0), ("dave", 0), ("eve", 0), ("bob", 1), ("nobody", 1)];
+            h.q.set_connections(std::sync::Arc::new(shared.map(|(a, c)| (a.to_string(), c)).into()));
+        }
         for _ in 0..(20 + rng.below(200)) {
             let a = accounts[rng.below(accounts.len() as u64) as usize].to_string();
             let budget = [B128, B512, B2, B10][rng.below(4) as usize];
@@ -329,9 +404,8 @@ fn lazy_order_equals_full_order() {
 
 #[test]
 fn random_workloads_keep_every_invariant() {
-    for seed in 1..=12 {
-        workload(seed, 400);
-    }
+    let batches: usize = (1..=12).map(|seed| workload(seed, 400)).sum();
+    assert!(batches > 50, "{batches} leases with several searches");
 }
 
 /// Fairness, deficit round robin by cost: with running work kept (leases

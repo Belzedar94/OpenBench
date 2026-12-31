@@ -91,8 +91,10 @@ impl TestHost {
 }
 
 impl Host for TestHost {
+    /// Twice, as the store does when a batch lands during the read.
     fn read(&self, f: &mut dyn FnMut(&dyn GraphRead)) {
         let s = self.state.lock().unwrap();
+        f(&s.0);
         f(&s.0)
     }
     fn submit(&self, input: MaintInput) -> Result<MaintOutput, String> {
@@ -998,6 +1000,30 @@ fn the_own_mate_pass_needs_the_child_closed_for_the_winner() {
     assert!(host.g().core(lost).is_open());
 }
 
+/// jean, 30-Dec-2026: the positions of a list close without a proof here;
+/// one whose line is another by now, a closed one and an unknown one do not.
+#[test]
+fn the_own_mate_pass_closes_the_positions_of_a_list() {
+    let (f, top, lost, _) = own_mate_graph(Some(FULL_PASS));
+    let (key, closed) = (hex_of(&f.g, lost), hex_of(&f.g, top));
+    let host = TestHost::new(f.g, true);
+    let run = |text: &str, dry_run| {
+        let cfg = own_mate::OwnMateConfig { dry_run, file: Some("list".into()), ..Default::default() };
+        let rows = own_mate::parse_list(text).unwrap();
+        let ctx = Ctx { host: &host, stop: &AtomicBool::new(false), metrics: &JobMetrics::default() };
+        own_mate::OwnMatePass::new(cfg.clone()).run_list(&ctx, &cfg, &rows).unwrap()
+    };
+    let good = format!("{key} a6a5,g5f7\n");
+    assert_eq!(run(&format!("{key} a6a5,g5e6\n"), false)["lines"], json!({"another_line": 1}));
+    assert_eq!(run(&good, true)["lines"], json!({"would_close": 1}));
+    assert!(host.g().core(lost).is_open());
+    let rep = run(&format!("{} a6a5\n{good}", "ab".repeat(32)), false);
+    assert_eq!(rep["lines"], json!({"unknown": 1, "closed": 1}), "{rep}");
+    assert_eq!((host.g().core(lost).status(), host.g().core(lost).mate()), (Status::WhiteWin, Some(2)));
+    assert_eq!(run(&format!("{good}{closed} f3g5\n"), false)["lines"], json!({"not_open": 2}));
+    assert!(own_mate::parse_list("xyz a6a5").is_err() && own_mate::parse_list(&key).is_err());
+}
+
 #[test]
 fn the_own_mate_writer_checks_the_row_and_the_rule() {
     let (f, _, lost, into) = own_mate_graph(Some(FULL_PASS));
@@ -1118,6 +1144,51 @@ fn an_accepted_proof_writes_the_positions_the_tree_has() {
     assert_eq!((g.len(), g.core(root).mate()), (n, Some(31)));
 }
 
+/// The job reads each event once: a proof that comes after its first run is
+/// written by the next one, and one with a receipt is not written again.
+#[test]
+fn a_later_proof_is_written_by_the_same_job() {
+    let (host, _, _) = proved();
+    let first = host.log().since("PROVARI_ACCEPTED", None, 0, i64::MAX).unwrap()[0].payload.clone();
+    let job = proof_positions::ProofPositions::new(Default::default(), None);
+    let metrics = JobMetrics::default();
+    let run = || job.run(&Ctx { host: &host, stop: &AtomicBool::new(false), metrics: &metrics }).unwrap();
+    let written = || host.log().of_kind(proof_positions::EVENT).len();
+    assert!(run().starts_with("1 proofs written"));
+    assert_eq!((run().as_str(), written()), ("0 proofs written", 1));
+    let mut again = first.clone();
+    let mut blob = av2_model::BlobRef(0);
+    host.edit(|g| blob = g.put_blob(&proof_file()).unwrap());
+    again["proof_blob"] = json!(blob.0);
+    assert_ne!(first["proof_blob"], again["proof_blob"]);
+    host.log().push(T0, "PROVARI_ACCEPTED", first);
+    host.log().push(T0, "PROVARI_ACCEPTED", again);
+    assert!(run().starts_with("1 proofs written"));
+    assert_eq!((run().as_str(), written()), ("0 proofs written", 2));
+}
+
+/// Whoever uploaded a proof looks at the page: the operator's proofs, that
+/// come by the ten thousand, wait, also when they came first.
+#[test]
+fn the_operator_s_proofs_are_written_last() {
+    let (host, root, _) = proved_as(json!({"outcome": "closed", "margin_proved": true, "source": "operator"}));
+    let key = hex_of(&host.g(), root);
+    let push = |source: Option<&str>| {
+        let mut blob = av2_model::BlobRef(0);
+        host.edit(|g| blob = g.put_blob(&proof_file()).unwrap());
+        let mut event = json!({"outcome": "unchanged", "margin_proved": true, "key": key, "proof_blob": blob.0});
+        if let Some(s) = source {
+            event["source"] = json!(s);
+        }
+        host.log().push(T0, "PROVARI_ACCEPTED", event);
+        json!(blob.0)
+    };
+    let [operator, worker, upload] = [Some("operator"), Some("worker"), None].map(push);
+    write_proofs(&host, usize::MAX);
+    let order: Vec<Value> = host.log().of_kind(proof_positions::EVENT).iter().map(|r| r["proof_blob"].clone()).collect();
+    assert_eq!((order.len(), &order[..2], &order[3]), (4, &[upload, worker][..], &operator));
+}
+
 /// Of the positions the tree lacks, only the longest line to the mate is
 /// created.
 #[test]
@@ -1155,6 +1226,21 @@ fn an_accepted_proof_creates_its_longest_line() {
     assert_eq!(host.inputs.lock().unwrap().len(), n);
 }
 
+/// The tree knows a shorter mate: the proof's line is not the one shown.
+#[test]
+fn a_proof_longer_than_the_known_mate_creates_nothing() {
+    let (host, root, _) = proved();
+    host.edit(|g| {
+        let mut c = g.core(root);
+        c.mate_in = 29;
+        g.put_core(root, c).unwrap();
+    });
+    let n = host.g().len();
+    let r = write_proofs(&host, usize::MAX);
+    assert_eq!((host.g().len(), &r["created"], &r["positions"]), (n, &json!(0), &json!(1)), "{r}");
+    assert_eq!(host.g().core(root).mate(), Some(29));
+}
+
 #[test]
 fn a_large_proof_is_written_from_its_root_to_the_maximum() {
     let (host, root, _) = proved();
@@ -1169,11 +1255,15 @@ fn a_large_proof_is_written_from_its_root_to_the_maximum() {
 fn a_proof_meets_the_positions_the_tree_has() {
     let (host, root, _) = proved();
     let whole = whole();
-    // White's move and four of Black's replies to it, in the tree already.
+    // White's move and five of Black's replies to it, in the tree already.
     let mut edges = Vec::new();
     whole.0.children(whole.1, &mut edges);
     whole.0.children(edges[0].child, &mut edges);
-    let fens: Vec<String> = edges[..4].iter().map(|e| whole.0.fen(e.child).unwrap()).collect();
+    let mate = |e: &av2_model::Edge| whole.0.core(e.child).mate().unwrap();
+    let long = (4..edges.len()).find(|&i| mate(&edges[i]) >= 3).unwrap();
+    edges.swap(4, long);
+    let shorter = mate(&edges[4]) - 2;
+    let fens: Vec<String> = edges[..5].iter().map(|e| whole.0.fen(e.child).unwrap()).collect();
     let mut ids = Vec::new();
     host.edit(|g| {
         for f in &fens {
@@ -1182,12 +1272,14 @@ fn a_proof_meets_the_positions_the_tree_has() {
         let mut c = g.core(ids[1]);
         c.set_status(Status::Draw, Closure::Minimax, Proof::Engine);
         g.put_core(ids[1], c).unwrap();
-        // An engine's mate, shorter than the proof's, with a margin nobody
-        // proved.
-        let mut c = g.core(ids[3]);
-        c.set_status(Status::WhiteWin, Closure::MatePv, Proof::Engine);
-        (c.mate_in, c.clock_slack) = (1, 100);
-        g.put_core(ids[3], c).unwrap();
+        // An engine's mate, longer than the proof's, with a margin nobody
+        // proved, and one that is shorter.
+        for (i, mate) in [(3, 401), (4, shorter)] {
+            let mut c = g.core(ids[i]);
+            c.set_status(Status::WhiteWin, Closure::MatePv, Proof::Engine);
+            (c.mate_in, c.clock_slack) = (mate, 100);
+            g.put_core(ids[i], c).unwrap();
+        }
         let mut c = g.core(ids[2]);
         c.set_status(Status::WhiteWin, Closure::MatePv, Proof::AndOr);
         (c.mate_in, c.clock_slack) = (1, 99);
@@ -1205,11 +1297,152 @@ fn a_proof_meets_the_positions_the_tree_has() {
     let (got, want) = (g.core(ids[3]), whole.0.core(id_of(&whole.0, &hex_of(&g, ids[3])).unwrap()));
     assert_eq!((got.closure(), got.proof(), got.mate(), got.slack()), (Closure::Solve, Proof::Provari, want.mate(), want.slack()));
     assert_eq!(g.core(root).status(), Status::WhiteWin);
-    // The replies the tree lacks are not created: White's move has the three
+    let kept = g.core(ids[4]);
+    assert_eq!((kept.closure(), kept.proof(), kept.mate(), kept.slack()), (Closure::MatePv, Proof::Engine, Some(shorter), Some(100)));
+    // The replies the tree lacks are not created: White's move has the four
     // and perhaps the longest, and is not expanded.
     edges.clear();
     g.children(ids[0], &mut edges);
-    assert!((3..=4).contains(&edges.len()) && !g.core(ids[0]).expanded(), "{}", edges.len());
+    assert!((4..=5).contains(&edges.len()) && !g.core(ids[0]).expanded(), "{}", edges.len());
+}
+
+/// A proof too large to read writes the replies the tree has and the longest
+/// line that provari names, also one that was left out before; a line that
+/// cannot be read is said once.
+#[test]
+fn a_proof_too_large_to_read_writes_its_line() {
+    let said: Value = serde_json::from_str(include_str!("../../../av2-prepare/tests/fixtures/provari/jean-m16.line.json")).unwrap();
+    let run = |host: &TestHost, line: Option<Value>| {
+        let cfg = proof_positions::Config { walk: 10, ..Default::default() };
+        let mut job = proof_positions::ProofPositions::new(cfg, None);
+        job.line = line.map(|v| Box::new(move |_: &[u8]| Ok(v.clone())) as proof_positions::LineOf);
+        job.run(&Ctx { host, stop: &AtomicBool::new(false), metrics: &JobMetrics::default() }).unwrap();
+        host.log().of_kind(proof_positions::EVENT)
+    };
+    let (host, root, _) = proved();
+    let left = run(&host, None);
+    assert!(left[0]["error"].as_str().unwrap().starts_with("more than 10 "), "{}", left[0]);
+    assert_eq!(run(&host, None).len(), 1);
+    // One reply is in the tree: its length comes too.
+    let play = |fen: &str, san: &str| {
+        let moves = av2_chess::legal_moves(fen).unwrap();
+        let m = moves.into_iter().find(|m| av2_chess::san(fen, m).unwrap() == san.trim_end_matches(['+', '#'])).unwrap();
+        av2_chess::apply_move(fen, &m).unwrap()
+    };
+    let last = said["defences"].as_array().unwrap().last().unwrap();
+    let there = play(&play(&host.g().fen(root).unwrap(), said["move"].as_str().unwrap()), last[0].as_str().unwrap());
+    host.edit(|g| {
+        av2_expand::get_or_create_position(g, &av2_expand::NewPosition::from_fen(&there).unwrap(), None).unwrap();
+    });
+    let r = run(&host, Some(said.clone())).pop().unwrap();
+    assert_eq!((&r["error"], &r["conflicts"], &r["complete"]), (&Value::Null, &json!(0), &json!(false)), "{r}");
+    let g = host.g();
+    let c = g.core(g.lookup(&av2_chess::key_of(&there).fingerprint()).unwrap());
+    assert_eq!((c.status(), c.proof(), c.mate()), (Status::WhiteWin, Proof::Provari, Some(2 * last[1].as_u64().unwrap() as u16 - 1)));
+    // The longest line, one ply less each time, down to a mate in one.
+    let (mut p, mut mate, mut edges) = (root, 31, Vec::new());
+    while mate > 1 {
+        edges.clear();
+        g.children(p, &mut edges);
+        p = edges.iter().map(|e| e.child).max_by_key(|&k| g.core(k).mate()).unwrap();
+        mate -= 1;
+        let c = g.core(p);
+        assert_eq!((c.status(), c.closure(), c.proof(), c.mate()), (Status::WhiteWin, Closure::Solve, Proof::Provari, Some(mate)));
+        assert_eq!((c.slack(), c.best_move.is_none()), (Some(100 - mate as u8), mate % 2 == 0));
+    }
+    assert_eq!(run(&host, Some(said.clone())).len(), 2);
+
+    let (host, _, _) = proved();
+    let mut bad = said;
+    bad["line"] = json!("1. a5");
+    let r = run(&host, Some(bad.clone()));
+    assert!(r[0]["error"].as_str().unwrap().starts_with("provari's line: a5 is not a move"), "{}", r[0]);
+    assert_eq!(run(&host, Some(bad)).len(), 1);
+}
+
+/// A receipt from before the list was fixed does not count.
+#[test]
+fn a_proof_with_an_old_receipt_is_written_again() {
+    let (host, root, _) = proved();
+    let blob = host.log().of_kind("PROVARI_ACCEPTED")[0]["proof_blob"].clone();
+    host.log().push(T0, proof_positions::EVENT, json!({"proof_blob": blob, "created": 1112}));
+    all_there(&host);
+    let r = write_proofs(&host, usize::MAX);
+    assert_eq!((&r["list"], &r["created"]), (&json!(2), &json!(0)), "{r}");
+    check_proof(&host.g(), root);
+}
+
+/// What the tree has already does not go to the writer again: a second proof
+/// of the same position is one row, its own.
+#[test]
+fn the_writer_gets_only_the_rows_that_change_something() {
+    let (host, root, _) = proved();
+    all_there(&host);
+    let parts = || host.inputs.lock().unwrap().iter().filter(|i| i.starts_with("ProofRows")).count();
+    let r = write_proofs(&host, usize::MAX);
+    assert_eq!(r["settled"], json!(0), "{r}");
+    let (before, first) = (host.g(), parts());
+    assert!(first > 1, "{first}");
+    let again = |host: &TestHost| {
+        let mut event = host.log().of_kind("PROVARI_ACCEPTED")[0].clone();
+        let mut blob = av2_model::BlobRef(0);
+        host.edit(|g| blob = g.put_blob(&proof_file()).unwrap());
+        event["proof_blob"] = json!(blob.0);
+        host.log().push(T0, "PROVARI_ACCEPTED", event);
+        write_proofs(host, usize::MAX)
+    };
+    let r = again(&host);
+    assert_eq!((r["settled"].as_u64().unwrap() + 1, parts()), (r["positions"].as_u64().unwrap(), first + 1), "{r}");
+    assert_eq!((&r["created"], &r["closed"], &r["improved"]), (&json!(0), &json!(0), &json!(0)), "{r}");
+    let g = host.g();
+    assert!((0..g.len()).all(|p| g.core(PosId(p)) == before.core(PosId(p))));
+    // One that opened again is written, and nothing else.
+    let mut edges = Vec::new();
+    g.children(root, &mut edges);
+    let reply = edges[0].child;
+    host.edit(|g| {
+        let mut c = g.core(reply);
+        c.set_status(Status::Unknown, Closure::None, Proof::None);
+        g.put_core(reply, c).unwrap();
+    });
+    let r = again(&host);
+    assert_eq!((r["settled"].as_u64().unwrap() + 2, &r["closed"]), (r["positions"].as_u64().unwrap(), &json!(1)), "{r}");
+    assert_eq!(host.g().core(reply).status(), Status::WhiteWin);
+}
+
+/// Small proofs are written several at a time, large ones one by one; each of
+/// them once, also when one cannot be written.
+#[test]
+fn several_proofs_are_written_at_a_time() {
+    let most_at_once = |positions: u64| {
+        let (host, root, _) = proved_as(json!({"outcome": "closed", "margin_proved": true, "positions": positions}));
+        for _ in 0..5 {
+            let mut blob = av2_model::BlobRef(0);
+            host.edit(|g| blob = g.put_blob(&proof_file()).unwrap());
+            let key = hex_of(&host.g(), root);
+            let event = json!({"outcome": "unchanged", "margin_proved": true, "key": key, "proof_blob": blob.0, "positions": positions});
+            host.log().push(T0, "PROVARI_ACCEPTED", event);
+        }
+        // Every proof is too large to walk, and its line takes a while.
+        let cfg = proof_positions::Config { walk: 10, at_once: 3, ..Default::default() };
+        let mut job = proof_positions::ProofPositions::new(cfg, None);
+        let (now, most) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+        let (n, m) = (now.clone(), most.clone());
+        job.line = Some(Box::new(move |_: &[u8]| {
+            m.fetch_max(n.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(100));
+            n.fetch_sub(1, Ordering::SeqCst);
+            Err("no line".into())
+        }));
+        let said = job.run(&Ctx { host: &host, stop: &AtomicBool::new(false), metrics: &JobMetrics::default() }).unwrap();
+        assert!(said.starts_with("6 proofs written"), "{said}");
+        let receipts = host.log().of_kind(proof_positions::EVENT);
+        let blobs: std::collections::HashSet<u64> = receipts.iter().map(|r| r["proof_blob"].as_u64().unwrap()).collect();
+        assert_eq!((receipts.len(), blobs.len()), (6, 6));
+        assert_eq!(host.log().of_kind(proof_positions::STARTED).len(), if positions > 100_000 { 12 } else { 0 });
+        most.load(Ordering::SeqCst)
+    };
+    assert_eq!((most_at_once(2_000), most_at_once(200_000)), (3, 1));
 }
 
 #[test]
@@ -1372,4 +1605,228 @@ fn a_walk_that_never_ends_is_given_up() {
     }
     let r = write_proofs(&host, 1_000_000);
     assert_eq!(r["complete"], json!(true), "{r}");
+}
+
+// ------------------------------------------------------ mate length tables
+
+/// A queen ending the tables closed without a length, and the position before
+/// it: the pass gives both theirs.
+#[test]
+fn the_length_pass_measures_what_the_tables_closed() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../av2-tb/tests/varibases");
+    let t = av2_tb::varibases::Lengths::open(std::path::Path::new(dir)).unwrap();
+    let mut f = Fixture::new();
+    let top = f.pos("7k/8/8/8/8/8/8/KQ6 b - - 0 1");
+    let fen = f.g.fen(top).unwrap();
+    f.expand_with(top, &av2_chess::legal_moves(&fen).unwrap());
+    let mut kids = Vec::new();
+    f.g.children(top, &mut kids);
+    let mut longest = 0;
+    for k in &kids {
+        let fen = f.g.fen(k.child).unwrap();
+        longest = longest.max(t.mate(&fen).unwrap());
+        f.closed(k.child, Status::WhiteWin, Closure::Tb, Proof::None, None, None, "");
+    }
+    f.closed(top, Status::WhiteWin, Closure::Minimax, Proof::AndOr, None, None, "");
+    assert_eq!(Some(longest + 1), t.mate(&fen), "one ply more than its longest answer");
+    let (n, tables) = (kids.len() as u64, std::sync::Arc::new(t));
+    let host = TestHost::new(f.g, true);
+    let run = |dry: bool| {
+        let (stop, metrics) = (AtomicBool::new(false), JobMetrics::default());
+        table_lengths::TableLengths::new(tables.clone()).run(&Ctx { host: &host, stop: &stop, metrics: &metrics }, dry).unwrap()
+    };
+    let r = run(true);
+    assert_eq!((&r["to_write"], &r["written"], &r["another_winner"]), (&json!(n), &json!(0), &json!(0)), "{r}");
+    assert_eq!(run(false)["written"], json!(n));
+    let g = host.g();
+    for k in &kids {
+        assert_eq!(g.core(k.child).mate(), tables.mate(&g.fen(k.child).unwrap()));
+    }
+    assert_eq!(g.core(top).mate(), Some(longest + 1), "the length climbs");
+    drop(g);
+    assert_eq!(run(false)["to_write"], json!(0), "nothing left");
+}
+
+// ------------------------------------------------- our own tables of endings
+
+/// The pass closes the positions on the list that the tables decide, and what
+/// follows from them through a capture.  The tables give no margin for the
+/// fifty moves, so a quiet move does not carry the win up, as with Syzygy's
+/// 6 men: the position before it has as many men and its own line on the list.
+#[test]
+fn the_own_tables_close_their_open_positions() {
+    let t = av2_tb::sure::Sure::new("KQvK", "/").unwrap();
+    t.make(&av2_tb::Tablebases::open::<&str>(&[]), 2);
+    let dir = std::env::temp_dir().join(format!("av2-own-tables-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    t.write(&mut std::fs::File::create(dir.join("KQvK_-.sure")).unwrap()).unwrap();
+    let own = std::sync::Arc::new(av2_tb::sure::SureSet::open(&dir).unwrap());
+    // Syzygy "holds" 2 men here, so that 3 are ours.
+    let tables = av2_prepare::tb::ServerTables::new(|_: &str, _: usize| None, 2).with_own(Some(own.clone()));
+    let mut f = Fixture::new();
+    let top = f.pos("7k/8/8/8/8/8/8/KQ6 b - - 0 1");
+    let fen = f.g.fen(top).unwrap();
+    f.expand_with(top, &av2_chess::legal_moves(&fen).unwrap());
+    let before = f.pos("7k/3p4/8/8/3R4/8/8/KQ6 w - - 0 1");
+    // The fixture's own moves do not explode.
+    assert_eq!(av2_chess::apply_move(&f.g.fen(before).unwrap(), "d4d7").unwrap(), fen);
+    f.edge(before, "d4d7", top);
+    let other = f.pos("7k/8/8/8/8/8/8/KR6 w - - 0 1");
+    let mut kids = Vec::new();
+    f.g.children(top, &mut kids);
+    let fens: Vec<String> = kids.iter().map(|k| f.g.fen(k.child).unwrap()).collect();
+    assert!(fens.len() == 2 && fens.iter().all(|x| own.white_wins(x)), "the queen guards h7: {fens:?}");
+    let list = dir.join(own_tables::LIST);
+    let absent = "7k/8/8/8/8/8/Q7/K7 w - - 0 1";
+    std::fs::write(&list, format!("{};+3\n{}\n{absent}\n", fens.join("\n"), f.g.fen(other).unwrap())).unwrap();
+    let host = TestHost::new(f.g, true);
+    let job = own_tables::OwnTables::new(std::sync::Arc::new(tables), list.clone());
+    let run = |dry: bool| {
+        let (stop, metrics) = (AtomicBool::new(false), JobMetrics::default());
+        job.run(&Ctx { host: &host, stop: &stop, metrics: &metrics }, dry, std::time::Duration::ZERO).unwrap()
+    };
+    let r = run(true);
+    assert_eq!(
+        (&r["to_close"], &r["closed_now"], &r["tables_do_not_know"], &r["not_in_the_tree"]),
+        (&json!(2), &json!(0), &json!(1), &json!(1)),
+        "{r}"
+    );
+    assert!(host.g().core(top).is_open(), "a dry run writes nothing");
+    assert_eq!(run(false)["closed_now"], json!(2));
+    let g = host.g();
+    for k in &kids {
+        assert_eq!((g.core(k.child).status(), g.core(k.child).closure(), g.core(k.child).mate()), (Status::WhiteWin, Closure::Tb, None));
+    }
+    assert!(g.core(top).is_open() && g.core(other).is_open());
+    drop(g);
+    // With its own line it closes, and Rxd7, which leads to it, wins too.
+    std::fs::write(&list, format!("{}\n{fen}\n", fens.join("\n"))).unwrap();
+    let r = run(false);
+    assert_eq!((&r["closed_before"], &r["closed_now"]), (&json!(2), &json!(1)), "{r}");
+    let g = host.g();
+    assert_eq!((g.core(top).status(), g.core(top).closure()), (Status::WhiteWin, Closure::Tb));
+    assert_eq!((g.core(before).status(), g.core(before).closure()), (Status::WhiteWin, Closure::Minimax));
+    drop(g);
+    drop((job, own));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// ------------------------------------------------- the quick looks' mates
+
+/// jean_heibig, 29-Dec-2026: a mate that a quick look saw closes its position
+/// once it is proven, without a position for each move of the line, and the
+/// position before it closes when all its replies are done.
+#[test]
+fn the_mates_of_the_quick_looks_close_their_positions() {
+    let mut f = Fixture::new();
+    // Every reply loses to Qxh7, which explodes next to the king.
+    let top = f.pos("7k/p6p/7P/8/8/8/8/KQ6 b - - 0 1");
+    f.expand_with(top, &av2_chess::legal_moves(&f.g.fen(top).unwrap()).unwrap());
+    let mut kids = Vec::new();
+    f.g.children(top, &mut kids);
+    assert_eq!(kids.len(), 3, "a6, a5 and Kg8");
+    // The same the other way round, with White to move: a mate in 2 plies.
+    let lost = f.pos("kq6/8/8/8/8/7p/P6P/7K w - - 0 1");
+    let dir = std::env::temp_dir().join(format!("av2-look-mates-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("mates.txt");
+    let host = TestHost::new(f.g, true);
+    let before = host.g().len();
+    let mut job = look_mates::LookMates::open(&dir).unwrap();
+    let step = |job: &mut look_mates::LookMates| {
+        let (stop, metrics) = (AtomicBool::new(false), JobMetrics::default());
+        job.step(&Ctx { host: &host, stop: &stop, metrics: &metrics }, Duration::ZERO).unwrap()
+    };
+    assert_eq!(step(&mut job), None, "no file yet");
+    let [a, b, c] = [kids[0].child.0, kids[1].child.0, kids[2].child.0];
+    // A mate, a move that is none, a position that does not exist, and a line
+    // that is still being written.
+    std::fs::write(&file, format!("{a} b1h7\n{b} b1b2\n999999 b1h7\n{c} b1h")).unwrap();
+    assert_eq!(step(&mut job), Some(look_mates::Step { lines: 3, closed: 1, not_open: 1, not_proven: 1 }));
+    assert_eq!(step(&mut job), None, "the last line has no end yet");
+    let g = host.g();
+    let won = g.core(PosId(a));
+    assert_eq!((won.status(), won.closure(), won.proof(), won.mate()), (Status::WhiteWin, Closure::MatePv, Proof::AndOr, Some(1)));
+    assert_eq!((won.best_move, av2_closure::won_line_text(&g, PosId(a))), (Move::parse("b1h7").unwrap(), "b1h7".to_string()));
+    assert!([PosId(b), PosId(c), top].iter().all(|p| g.core(*p).is_open()));
+    drop(g);
+    std::fs::write(&file, format!("{a} b1h7\n{b} b1b2\n999999 b1h7\n{c} b1h7\n{a} b1h7\n{b} b1h7\n{} a2a3 b8h2\n", lost.0)).unwrap();
+    // It goes on where it was, also after a restart.
+    let mut job = look_mates::LookMates::open(&dir).unwrap();
+    assert_eq!(step(&mut job), Some(look_mates::Step { lines: 4, closed: 3, not_open: 1, not_proven: 0 }));
+    assert_eq!(step(&mut job), None);
+    let g = host.g();
+    assert_eq!((g.core(top).status(), g.core(top).closure(), g.core(top).mate()), (Status::WhiteWin, Closure::Minimax, Some(2)));
+    assert_eq!((g.core(lost).status(), g.core(lost).proof(), g.core(lost).mate()), (Status::BlackWin, Proof::AndOr, Some(2)));
+    assert_eq!(g.len(), before, "no position for the moves of a line");
+    drop(g);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// seaside_cliff, 29-Dec-2026: a provari proof gave this position M52 and an
+/// engine later found a mate in 9 below it.  The pass shortens it, and the
+/// position before it, whose replies had come in one by one.  Also when the
+/// proof gave the reply no length: one pass is enough.
+#[test]
+fn the_proof_length_pass_shows_the_shorter_mates() {
+    for had in [Some(103), None] {
+        shows_the_shorter_mates(had);
+    }
+}
+
+fn shows_the_shorter_mates(had: Option<u16>) {
+    let mut f = Fixture::new();
+    let above = f.pos("7k/8/8/8/8/8/8/KQ6 b - - 0 1");
+    let replies = av2_chess::legal_moves(&f.g.fen(above).unwrap()).unwrap();
+    f.expand_with(above, &replies);
+    let mut kids = Vec::new();
+    f.g.children(above, &mut kids);
+    let (m52, others) = (kids[0].child, &kids[1..]);
+    for k in others {
+        f.closed(k.child, Status::WhiteWin, Closure::MatePv, Proof::Engine, Some(13), Some(90), "");
+    }
+    let first = av2_chess::legal_moves(&f.g.fen(m52).unwrap()).unwrap()[0].clone();
+    let m9 = f.child(m52, &first);
+    f.closed(m9, Status::WhiteWin, Closure::MatePv, Proof::Engine, Some(16), Some(90), "");
+    f.closed(m52, Status::WhiteWin, Closure::Solve, Proof::Provari, had, Some(20), "");
+    f.closed(above, Status::WhiteWin, Closure::Solve, Proof::Provari, Some(104), Some(20), "");
+    let mut c = f.g.core(above);
+    c.set_flag(F_EXPANDED, false);
+    f.g.put_core(above, c).unwrap();
+    let host = TestHost::new(f.g, true);
+    let run = |dry: bool| {
+        let (stop, metrics) = (AtomicBool::new(false), JobMetrics::default());
+        proof_lengths::ProofLengths::run(&Ctx { host: &host, stop: &stop, metrics: &metrics }, dry).unwrap()
+    };
+    let r = run(true);
+    assert_eq!((&r["proofs"], &r["to_shorten"], &r["all_moves_there"]), (&json!(2), &json!(2), &json!(1)), "{r}");
+    assert_eq!(host.g().core(m52).mate(), had, "a dry run writes nothing");
+    run(false);
+    let g = host.g();
+    assert_eq!((g.core(m52).mate(), g.core(above).mate(), g.core(above).expanded()), (Some(17), Some(18), true));
+    for p in [m52, above] {
+        let c = g.core(p);
+        assert_eq!((c.status(), c.closure(), c.proof()), (Status::WhiteWin, Closure::Solve, Proof::Provari));
+    }
+    if had.is_some() {
+        assert_eq!(av2_rules::read::proof_length(&g, m52, &g.core(m52)), had, "the proof keeps its own");
+    }
+    drop(g);
+    assert_eq!(run(false)["to_shorten"], json!(0), "nothing left");
+}
+
+/// Without all its replies in the tree the loser keeps the proof's length.
+#[test]
+fn the_proof_length_pass_waits_for_every_reply() {
+    let mut f = Fixture::new();
+    let above = f.pos("7k/8/8/8/8/8/8/KQ6 b - - 0 1");
+    let first = av2_chess::legal_moves(&f.g.fen(above).unwrap()).unwrap()[0].clone();
+    let kid = f.child(above, &first);
+    f.closed(kid, Status::WhiteWin, Closure::MatePv, Proof::Engine, Some(13), Some(90), "");
+    f.closed(above, Status::WhiteWin, Closure::Solve, Proof::Provari, Some(104), Some(20), "");
+    let host = TestHost::new(f.g, true);
+    let (stop, metrics) = (AtomicBool::new(false), JobMetrics::default());
+    let r = proof_lengths::ProofLengths::run(&Ctx { host: &host, stop: &stop, metrics: &metrics }, false).unwrap();
+    assert_eq!((&r["proofs"], &r["to_shorten"]), (&json!(1), &json!(0)), "{r}");
+    assert_eq!(host.g().core(above).mate(), Some(104));
 }

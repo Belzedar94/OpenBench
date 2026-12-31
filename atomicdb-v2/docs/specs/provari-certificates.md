@@ -5,7 +5,8 @@ Status: draft for discussion (jean_heibig's proposal, #jean-atomicdb, 15-Dec-202
 ## Goal
 
 [provari](https://github.com/aiorla/provari) finds forced wins that the engine
-misses and writes them as a compact proof (`.pvr`, format version 2,
+misses and writes them as a compact proof (`.pvr`, format version 3 from
+provari 0.10.0 on and version 2 before it,
 [docs/FORMAT.md](https://github.com/aiorla/provari/blob/main/docs/FORMAT.md)).
 A volunteer runs provari locally for as long as it takes, then uploads the
 proof. The server checks it and, if it holds, closes the position as a proven
@@ -73,10 +74,12 @@ The walk follows FORMAT.md exactly:
 - the move order (checking moves first, then by square number);
 - the implicit moves (an immediate win, a check that wins in two, a single
   legal move);
-- the no-repetition rule along a line;
+- the no-repetition rule along a line (version 2; version 3 has none);
 - the 50-move counter;
-- the transposition reuse (a position proven before at a counter at least
-  as high).
+- the transposition reuse. In version 2: a position proven before at a counter
+  at least as high. In version 3: a win proven before that holds at least at
+  this counter, for the position or for one of its images (mirrored left to
+  right; without pawns and castling rights all eight ways to turn the board).
 
 Because of that reuse, the proof is a graph, not a tree. We do not expand it
 into an `atomicdb-proof/1` tree, which could explode past `MAX_NODES`. We
@@ -87,16 +90,20 @@ Atomic Syzygy WDL verdict. The server has the 6-piece WDL tables. A proof
 whose header asks for more pieces than we hold is refused with a clear
 reason.
 
-**Limits.** Compressed size up to 4 MiB, `positions` up to 20M, check time
+**Limits.** Compressed size up to 4 MiB, `positions` up to 50M, check time
 up to 270 s. The check runs on the preparers, like SOLVE certificates, never
-on a land thread.
+on a land thread. A file that a trusted account uploads gets 30 minutes: after
+270 s the answer is `202 {"status": "checking"}` and the check goes on by
+itself (31-Dec-2026).
 
 ## What the tree gets
 
 - The position closes as `closure = SOLVE` with a new proof kind
-  `PROVARI`. The goal is the win for the side to move.
-- A proof whose `attacker` field names the side not to move is accepted
-  only if it matches the node's status.
+  `PROVARI`, won for the proof's attacker.
+- The attacker may be the side not to move (the `attacker` field): the proof
+  then answers every legal move of the other side, and closes an open position
+  like any other (30-Dec-2026; until then only a position already won for that
+  side took it).
 - With `tablebases = 0` the mate distance is `M<=moves`. Like every mate on
   the site, it is the shortest proven mate, an upper bound and not an exact
   DTM. A later proof with a lower bound replaces it.
@@ -110,7 +117,7 @@ on a land thread.
 - The `.pvr` bytes are stored (they are small) so a re-check
   (CMD-3 `verify_certificate`) can replay them after a movegen change.
 - If the node already holds a mate closure with a lower bound, the proof is
-  recorded but changes nothing.
+  recorded but changes nothing that the site shows.
 
 ## The positions of a proof
 
@@ -121,7 +128,8 @@ An accepted proof also writes some of the positions below its root (jean,
   space;
 - the longest line to the mate, created where the tree lacks it, so that the
   main line can be followed. It ends where the proof does: at a mate in two at
-  most, or at a tablebase win.
+  most, or at a tablebase win. When the tree already knows a shorter mate, this
+  line is not the one shown and is not created.
 
 The other positions are branches below a solved position. They stay in the
 stored proof only, and a move to one of them is not written: a position with
@@ -132,16 +140,21 @@ the loser to move counts as expanded only with every reply in the tree.
 - Each one closes as the root does (`SOLVE`, `PROVARI`), with the mate bound
   that its own part of the proof gives and the 50-move counter up to which
   that part holds as its margin.
-- A position the tree already has: an open one closes. One won by the same
-  side without a proof (an engine's line) takes everything from the proof, a
-  longer distance and a smaller margin too. One with its own proof takes a
-  lower bound and a larger margin. TERMINAL and TB closures are not touched.
+- A position the tree already has: an open one closes. A proof never makes a
+  mate longer: one won by the same side without a proof (an engine's line)
+  keeps its shorter mate, with its line and its margin, and takes everything
+  from the proof when the proof's mate is as short or shorter. One with its own
+  proof takes a lower bound and a larger margin. TERMINAL and TB closures are
+  not touched.
 - The whole list is compared with the tree first. If it contradicts a proven
   result, nothing is written and the receipt names the positions. A proven
   result that lands during the writing stops it there. An unproved result of
   another kind is left alone and named.
-- The mate bound of a position closed by a proof is shortened by a proved move
-  only, not by an engine's line.
+- A position closed by a proof shows the shortest mate known, whoever found it
+  (seaside_cliff, 29-Dec-2026; until then only another proof shortened it). The
+  length of the proof itself is kept apart (`av2_rules::read::proof_length`) and
+  comes back when the shorter mate turns out longer. With the loser to move, a
+  shorter length needs every reply in the tree with a mate.
 - It is done after the upload, in the background, in small parts
   (`maintenance/proof_positions.rs`), with one `PROOF_POSITIONS` event at the
   end. New positions are born closed and have no event of their own.
@@ -161,6 +174,23 @@ the loser to move counts as expanded only with every reply in the tree.
   40 minutes an hour. A check costs at least one second, and a rejected proof
   costs its time like an accepted one. (Until 23-Dec: 20 and 100 uploads an
   hour, which small proofs used up in minutes.)
+- Workers (`AV2_WORKER_PROVARI=<seconds>`, off by default; Max, 30-Dec-2026):
+  after a search that ends with a win which the site cannot check by itself,
+  the worker runs provari for that many thread-seconds and sends the proof
+  through the same door with `worker=1`. Its event has `source: "worker"`, so
+  `/proofs/` leaves it out; the account's own page lists it. The program and
+  its files come from `/atomicdb/engines/provari.json` (`binaries` by
+  platform, `network`, `model`: `file`, `url`, `sha256`).
+- Shown wins (`AV2_PROVE_WINS="<seconds> <N>"`, off by default; Max and jean,
+  30-Dec-2026): one lease in N of the workers that say `wins=1` also brings an
+  open position that shows a win, `win: {key, fen, attacker, seconds,
+  memory_mb}`. Their provari tries it beside the search; the proof comes the
+  same way. `POST /atomicdb/api/prove-next` hands the same list to the browser
+  of somebody signed in ("Prove the next one"), `{}` when none waits.
+- Machines that only run provari (`--provari-only`; jean, 31-Dec-2026):
+  `POST /atomicdb/api/prove-list` with the credentials of a trusted account
+  and `n` gives up to 64 of the same list, `{"wins": [...]}`. Their proofs come
+  with `worker=1&list=1`: two checks at a time, no limit an hour.
 - A proof for a position not yet in the tree creates the node (decided by
   jean, 15-Dec), attached the same way a manual request attaches a new
   position, then closes it.

@@ -49,6 +49,8 @@ pub const HELD_MAX_POSITIONS: usize = 20_000_000;
 /// Where a row stands in its list: lower first, ties by row id.
 pub type Rank = u32;
 const SECOND: Rank = 1 << 24;
+/// The caller's own rows come after those of the walk.
+pub(crate) const LAST: Rank = 2 << 24;
 
 /// A row to offer: the position to search and its place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

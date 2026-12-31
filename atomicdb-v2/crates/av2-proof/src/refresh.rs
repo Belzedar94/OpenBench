@@ -179,12 +179,13 @@ fn leaf_of(n: Node) -> LeafInput {
 }
 
 /// Entropy of a position priced as a leaf: closed by its result, open by
-/// `known_cp`, its best known value (White POV; `+inf` without one).
-pub fn leaf_entropy(status: Status, known_cp: Option<i32>, goal: Goal) -> f64 {
+/// `known_cp`, its best known value (White POV; `+inf` without one), and its
+/// number of pieces.
+pub fn leaf_entropy(status: Status, known_cp: Option<i32>, pieces: Option<u32>, goal: Goal) -> f64 {
     if let Some(h) = entropy::terminal_bits(status, goal) {
         return h;
     }
-    entropy::leaf_bits(goal.attacker_score(known_cp))
+    entropy::leaf_bits(goal.attacker_score(known_cp), pieces)
 }
 
 /// A best known value at or below 0 for the target side: no proof is
@@ -230,7 +231,7 @@ fn quantized(bits: f64) -> f64 {
 /// defender none of whose replies has a search of its own (jean, 3-Dec:
 /// "an unexplored Black node has the leaf value of its own eval").
 fn leaf_value<G: ProofGraph + ?Sized>(g: &G, goal: Goal, id: PosId) -> Option<f64> {
-    has_search(g, id).then(|| quantized(leaf_entropy(Status::Unknown, g.known_cp(id), goal)))
+    has_search(g, id).then(|| quantized(leaf_entropy(Status::Unknown, g.known_cp(id), g.pieces(id), goal)))
 }
 
 /// The value an attacker's move `parent -> e.child` counts at when its
@@ -240,7 +241,7 @@ fn leaf_value<G: ProofGraph + ?Sized>(g: &G, goal: Goal, id: PosId) -> Option<f6
 /// `+inf` at or below 0, `None` without any value (left out of the min).
 pub fn edge_estimate<G: ProofGraph + ?Sized>(g: &G, goal: Goal, parent: PosId, e: &Edge) -> Option<f64> {
     match goal.attacker_score(g.edge_known_cp(parent, e)) {
-        Some(s) if s > 0 => Some(quantized(entropy::leaf_bits(Some(s)))),
+        Some(s) if s > 0 => Some(quantized(entropy::leaf_bits(Some(s), g.pieces_after(parent, e)))),
         Some(_) => Some(f64::INFINITY),
         None => None,
     }
@@ -268,7 +269,9 @@ pub fn child_value<G: ProofGraph + ?Sized>(g: &G, goal: Goal, child: PosId, rows
 /// the child's value when it has one; else, for an attacker's move, the
 /// estimate from the move's own value ([`edge_estimate`]); for a defender's
 /// reply, the defender's fallback: the eval of the last line of its MultiPV
-/// analysis, else its own search eval ([`ProofGraph::reply_fallback_cp`]).
+/// analysis, else its own search eval ([`ProofGraph::reply_fallback_cp`]),
+/// at the defender's own number of pieces (the replies that have no edge yet
+/// count the same, so making the edges changes nothing).
 pub fn move_value<G: ProofGraph + ?Sized>(
     g: &G,
     goal: Goal,
@@ -285,7 +288,7 @@ pub fn move_value<G: ProofGraph + ?Sized>(
         return edge_estimate(g, goal, parent, e);
     }
     let cp = parent_fallback();
-    Some(if hopeless(goal, cp) { f64::INFINITY } else { quantized(leaf_entropy(Status::Unknown, cp, goal)) })
+    Some(if hopeless(goal, cp) { f64::INFINITY } else { quantized(leaf_entropy(Status::Unknown, cp, g.pieces(parent), goal)) })
 }
 
 /// The value the row `parent -> e.child` shows and the parent combines:

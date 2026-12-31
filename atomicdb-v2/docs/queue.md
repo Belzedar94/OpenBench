@@ -165,7 +165,7 @@ go to an older id of another account).
 ## 5. Numbers
 
 Windows 10, Ryzen 9 5950X, release build, `av2-queue-bench` on the
-production slice (1,560,369 positions, `av2-load --root b1791d7fc9ae3d38966568c2`),
+production slice (1,560,369 positions, loaded from its export),
 stored v1 priorities read from the slice export (`--pos-csv`).
 
 | Measure | Result |
@@ -206,9 +206,8 @@ is exact (property test) and 16x faster.
 
 ## 7. Owner decisions of 28-Nov (applied)
 
-1. **Stored v1 priority:** a read-only column. `sql/export.sql` exports
-   `priority`; `av2-load` writes `<store>/v1prio.col` (f64 LE per id,
-   `av2_model::record::V1PRIO_FILE`); `env::V1Priority` maps it and
+1. **Stored v1 priority:** a read-only column, `<store>/v1prio.col` (f64 LE per id,
+   `av2_model::record::V1PRIO_FILE`), written by the load of November; `env::V1Priority` maps it and
    `GraphEnv { priority: Some(&v1prio) }` feeds `QueueState::queue_rank`.
    Tombstones and revivals stay queue state. 1,217,498 of the slice's
    1,560,369 positions carry a non-zero value (124 tombstones).
@@ -226,10 +225,7 @@ is exact (property test) and 16x faster.
    store format 2). Retention (`Input::Tick`) folds a row into them and
    returns the write in `Applied::ladder`; the writer stores it with
    `Ladder::store_in` in the same batch, before the next input. The queue
-   reads them through `QueueEnv::ladder`. `export.sql` computes them for the
-   rows the queue does not import (COMPLETED, generation < visits) and exports
-   the rows it does (`analysistask_queue.csv`), plus every SolveTask and the
-   people tables the queue reads.
+   reads them through `QueueEnv::ladder`.
 3. **Queue facts:** `av2_facts::Fact::Queue`, kind 11 (payload unchanged;
    `fact::decode` still reads the earlier `Opaque "queue.v1"`).
 4. **D8 wire answer:** see 6b.
@@ -280,8 +276,7 @@ order (D3).
 `deep25` arms forever, but retention folds such rows out after an hour.
 Retention now records `(position, arm)` for those two arms
 (`state::REMEMBERED_ARMS`, `Delta::ArmSearched`, snapshot field
-`arm_searched`); migration: `export.sql` must list the v1 rows of those arms
-that are not imported (`QueueState::import_arm_searched`).
+`arm_searched`).
 
 **Snapshot.** The new fields (`backlog_items`, `backlog_subs`,
 `arm_searched`, `config.limits`, and §9's `arms`) are format 3; a format-2
@@ -503,6 +498,15 @@ retention: `prune` keeps a COMPLETED row while it still shadows a PENDING row
 of its position, so a pass sees every covering row v1 would.  The writer runs
 it hourly, as production's cron does.
 
+**What leaves memory** (`prune`, `Input::Tick`).  Searched rows below the
+position's visits, an hour after they landed; since 29-Dec-2026 also the
+requests that a solved position ended without a search, after an hour, and the
+withdrawn ones after 7 days (`KEEP_CANCELLED`: until then *Undo* works).  One
+`Tick` asks the graph about at most 5,000 rows (`PRUNE_STEP`) and the next one
+goes on from there.  Before, the first `Tick` after a start read the records
+of 577,000 rows from the disk in one input, and for a minute nobody could
+write.
+
 ## 11. Backlog loaders (v1 `backlog.py` "filling the lists", `atomicdb_backlog`)
 
 The spec has no numbered rule for them (test-map rows `Q-10` / `Q-6` of
@@ -520,7 +524,7 @@ loader rows of `::ClearWins` / `::ClearWinsTiers`).  Code:
 | `scan_shallow_step` / `scan_shallow` (`scan-shallow`) | `scan_shallow_step(q, env, history, cursor, batch, stop_below)` / `scan_shallow(...)` | `BacklogLoad { SHALLOW }` |
 | `scan_deep_step`, `order_deep_wins`, `deep_tree_match` (`load-deep-wins [--tree] [--below-mate]`) | `scan_deep_step(...)`, `walk_deep_tree(graph, root, ...)`, `order_deep_wins(found, tree, below_mate)` | `BacklogLoad { DEEP_WINS }` |
 | `walk_best_line`, `best_line_check` (`load-best-line`) | `walk_best_line(graph, root, ...)`, `best_line_check(q, env, keys)` | `BacklogLoad { BEST_LINE }` |
-| v2 only (Eclipsia, 23-Dec-2026): the unsearched replies that hold evals back | `held::HeldWalk`, `held::held_step`, `QueueState::held_changes` | `BacklogHeld` |
+| v2 only (Eclipsia, 23-Dec-2026): the unsearched replies that hold evals back; after them the last open replies of positions elsewhere (Max, 29-Dec-2026; `last-replies.keys`), also those searched once that White wins by the shown value (`second_look`) | `held::HeldWalk`, `held::held_step`, `QueueState::held_changes` | `BacklogHeld` |
 
 - **Task history.** The scans read `AnalysisTask(state=COMPLETED)` in an id
   window; the step takes the history rows of the window (`HistoryRow`, the
@@ -564,26 +568,6 @@ default False): breadth swap stays off by default (`QueueConfig::breadth_swap
 quality raise that demotes a pending USER request to FILL is ported as is.
 (4) The cut-over seeds the arms' history (below).
 
-**What is seeded** (`av2_tools::queue_seed::seed_arms`, called by the load
-path after the queue rows are imported; each piece optional):
-
-| Source | Hook | Without it |
-|---|---|---|
-| `arm_searched.csv` (`export.sql`): searched COMPLETED rows of `repair` / `deep25` | `import_arm_searched` | positions repaired or deep-searched before cut-over would be bought again |
-| `arm_created.csv`: rows of any arm created in v1's last hour, AnalysisTask and SolveTask, oldest first | `import_arm_created` | every hourly ceiling starts empty (Q-8.3) |
-| `sweep16.json` + `sweep16_cursor.json` (`ATOMICDB_STATE_DIR`) | `import_sweep` | sweep16 off until the next rebuild |
-| `idle_repair.json`, `autosolve.json` | `import_walk_cursor` | the history walks restart from the newest search |
-
-Mapping rules: keys are mapped to v2 ids with the store's lookup; an unknown
-key is dropped and counted (`SeedReport`).  A sweep key dropped before the
-cursor moves the cursor back by one, so the next key served is the one v1
-would serve.  The sweep cursor is used only when its `build_id` matches the
-plan (`_load_cursor`); a walk cursor that is missing, not an int or not
-positive means "from the top" (as v1 reads it).  `built_at` is parsed from
-v1's ISO string.  `export.sql` also exports `backlogitem.csv` and
-`backlogsubscription.csv` (rows for `import_backlog_item` /
-`import_backlog_sub`; mapping those CSV rows is the full load path's).
-
 **Dependency note.** `av2-tools` now depends on `av2-queue` (which depends
 on `av2-proof`).  The av2-proof bench binaries used to depend on
 `av2-tools` for four command-line helpers, which made a cycle that cargo
@@ -610,8 +594,6 @@ except the blob).  As
 in v1 `apply_solve_result`: advisory and telemetry (when non-empty) are
 written on every submission; the certificate fields only when it verifies;
 the survival fields only for a verified `DISPROVED_WHITE_WIN`.
-`export.sql` already exports every SolveTask column (`certificate` as
-bytea: the load path stores it as a blob).
 
 **`SOLVE_REJECTED`** is written once, by the queue, with v1's payload keys
 `{task, key, reason[:500], machine}` (`key` is the position id, mapped to
@@ -664,77 +646,12 @@ units) and writes both, the loader fills it from the export's
 and av2-web show) and the shadow's `searched_budget` return it.  The bought
 rung stays in units (only compared against rungs).
 
-## 15. Cut-over import of v1's live queue (`av2-queue-import`)
+## 15. Cut-over import of v1's live queue
 
-`av2-load --pgdump` loads the graph and the follower lands v1's searches,
-but neither brings v1's queue: without this step every pending and leased
-task, every waiting USER request (30-Nov 08:20 UTC: 1,300 PENDING USER,
-262 FILL, 80 AUTO, 281 LEASED, 66,957 CANCELLED; by 10:00 ~4,760 PENDING
-USER, almost all of one account) would vanish at the switch, and AUTO/FILL
-would have no v1 priority.
-
-**Pieces.**
-
-| Piece | What |
-|---|---|
-| `deploy/scripts/v1-queue-export.sh DIR [--no-current]` | read-only `\copy` of v1's queue tables (index reads; `analysistask_current.csv` is the one sequential scan, of `atomicdb_analysistask` only), v1's arm state files, and `v1_counts.csv` (live PENDING/LEASED by state/source) |
-| `av2_tools::queue_import::build` | CSV -> `QueueState` (keys -> ids through the store; `import_task/solve/ping/pref/serving/backlog_*`, then `queue_seed::seed_arms`) |
-| `av2-queue-import --csv DIR [--store DIR] [--dry-run] [--allow-lost N]` (av2-server) | builds, adds tombstones from `v1prio.col`, logs the queue, verifies; without `--store` counts the export only |
-| `QueueState::import_deltas`, `fact::import_facts` | the whole state as `Delta::Reset` + whole rows, cut into `Input::Import { part, parts }` records under 8 MB each (a frame holds 16 MB) |
-| `av2-load --pgdump` / `av2-v1prio --pgdump FILE --store DIR` | write `<store>/v1prio.col` (the loader now does it on the dump path too; `av2-v1prio` for a store loaded before) |
-| `cutover.sh` step 6a | between "the follower stops" and "the writer starts": export, dry run, import, compare `v1_counts.csv` with the imported PENDING/LEASED counts (must be equal; the cut-over aborts otherwise) |
-
-**Semantics.**
-- Rows: PENDING, LEASED, CANCELLED, COMPLETED within the hour (the served
-  window), and absorbed COMPLETED rows with `generation >= visits` (v2's
-  visits; revivable, they hold their slot) - the same set as
-  `sql/export.sql`'s `analysistask_queue.csv`.  Every column the queue
-  keeps: `requested_by`, `also_requested_by` (backers), `lane_account`,
-  `queue_seq`, `background`, `requested_at`, so each requester's rows, their
-  order and the fair share are v1's (test: 12,000 USER rows over three
-  accounts, the next 300 leases equal on both sides).
-- LEASED rows keep machine, token, session and heartbeat: a worker holding a
-  v1 lease heartbeats and submits on v2 against the same row; one that went
-  away is recycled by the lease expiry like any other (Q-2.7).  No re-queue.
-- `Delta::Reset` (part 0) drops what the follower's queue held - the rows
-  its landings minted (cascade, arms), its solves, arm logs - and keeps the
-  queue configuration.  The projection deletes the live (PENDING/LEASED)
-  task and solve rows on it; history rows stay.  Importing twice gives the
-  same queue (each import starts with Reset).
-- Tombstones: positions with `v1prio.col <= DEAD / 2` (`import_dead`); a
-  tombstone of the archive that the follower's queue revived stays revived
-  (0.0).  Tombstones made by v1's selector after the archive are not seen:
-  `atomicdb_position.priority`'s index is not used by the planner on
-  production (seq scan of 67 GB), so they cannot be read at the switch.
-- Not imported: SolveTask certificate bytes (the queue reads none; the
-  projection keeps v1's history), RequestLog receipts (Q-6.25 hour dedupe
-  starts empty).
-- Unknown position keys are counted per file; PENDING/LEASED rows lost that
-  way make the import refuse unless `--allow-lost N`.
-
-**Verification.** After writing, the tool runs the writer's own restart load
-(`RestartState::load`: newest snapshot + every frame after it) and compares
-the queue's digest with the one it built; `cutover.sh` compares v1's live
-counts with the imported ones.
-
-**Numbers** (tower, 5950X, debug-optimised test build,
-`av2-server/tests/queue_import.rs`): see the PR description.
-
-**Revive (coordinator, 30-Nov): tombstones only.** `Input::Revive` resets a position to 0.0 only when it is a tombstone (the queue's `dead` set, or a stored priority `<= DEAD / 2`), as v1's revive paths do; any other position keeps its stored v1 priority (`tests/fairness.rs::a_revive_resets_tombstones_only`).
-
-**v1's deferred climbs (`PropagationSeed`, Q-4).** At the cut-over none is
-owed: step 2 waits until v1's seed table is empty (its drainer keeps running
-until then).  The gap is at the other end: the archive `av2-load` reads holds
-landed values whose climb was still waiting (30-Nov: ~39,000 seeds, the
-oldest ~2.5 h); v1 climbs them after the archive, rewriting existing rows the
-follower does not read.  `av2-follow --start-dump FILE`, at its first start
-(no cursor in the store), now reads the archive's `atomicdb_propagationseed`
-rows (`av2_server::seeds`: merged by source then position as the drainer's
-`_merge` does) and submits each as `PipelineInput::Climb` (the climb from the
-landing's seeds under its closure source, then the producers riding on the
-landing, as after a search) before the first job after the archive lands.
-`--no-dump-seeds` skips it.  One climb per merged landing instead of v1's
-multi-landing batch (equal at rest, Q-4.21, D2/D3).
+Done on 30-Nov-2026.  v1 is gone since 8-Dec-2026.  What brought its data over and compared the two
+(the follower, the shadow, the golden replays, the Python shim, the queue import
+and the cut-over scripts) left the repository on 29-Dec-2026; commit 2322ceec is
+the last one with it.
 
 ## 16. The selector inside the writer (v1 `atomicdb-selector`)
 
@@ -783,33 +700,13 @@ turns it off):
 
 Not wired yet: v1's other timers outside the queue.
 
-## 17. The v1 ladder backfill of 30-Nov-2026 (`ladder_backfill.rs`)
+## 17. The covered requests door
 
-The ext ladder (`ladder_bought`, `ladder_searched`, `searched_exact`, Q-6.2) is
-how the queue remembers the COMPLETED rows it no longer holds. The CSV export
-derives it (`sql/export.sql`). `av2-load --pgdump` reads `atomicdb_position`,
-which has no such columns, and the cut-over imported only v1's live queue
-(section 15). So every position v1 had searched came over with an empty ladder.
-The explorer's DEPTH column, `only_if_missing`, the next rung and the exhausted
-ladder then read "never searched", and the doors queued those positions again
-(prod, 30-Nov: 6.57M positions; about 2,900 USER searches between 17:21 and
-23:00 repeated a v1 search).
-
-Repair, on the service listener (loopback only), with files under
-`<home>/ladder-backfill/`:
-
-- `POST /admin/ladder-backfill?file=NAME[&dry=1][&chunk=2000][&pause_ms=20]`:
-  each line is one v1 COMPLETED task (`key, generation, budget_nodes,
-  searched`). Rows with `generation < visits` are folded by the export's rule
-  and merged into the ext ladder by max. A ladder only grows, and a second
-  pass writes nothing. Only ext records change, and the queue reads them.
-- `POST /admin/absorb-covered?file=NAME`: task ids, one per line.
-  `Input::AbsorbCovered` absorbs (Q-1.11) the ones that are still PENDING
-  (USER, AUTO or FILL) and that a search covers (`searched_budget >= budget`). Run it
-  after the backfill; it rechecks every row, so a stale list is harmless.
-
-A future `--pgdump` load must derive the ladder from `atomicdb_analysistask`
-(or run this backfill afterwards).
+`POST /admin/absorb-covered?file=NAME` (loopback only; the file under
+`<home>/ladder-backfill/`): task ids, one per line. `Input::AbsorbCovered` absorbs
+(Q-1.11) the ones that are still PENDING (USER, AUTO or FILL) and that a search
+covers (`searched_budget >= budget`). It rechecks every row, so a stale list is
+harmless.
 
 ## 18. The "improve distance" request (owner, 1-Dec-2026; extended 3-Dec-2026)
 

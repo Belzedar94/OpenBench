@@ -196,6 +196,10 @@ pub(crate) struct Indexes {
     pub user_irr_rows: BTreeMap<String, BTreeSet<u64>>,
     /// PENDING USER rows per effective account.
     pub user_pending_by_eff: BTreeMap<String, usize>,
+    /// PENDING rows only their author's workers run (`Task::own_extra`),
+    /// in window order.  They are in no `user_by_eff` partition, so the
+    /// other workers never walk over them.
+    pub own_extra: BTreeMap<String, BTreeSet<(u8, bool, i64, u64)>>,
     /// Non-USER CHARGED rows.
     pub other_charged: BTreeSet<u64>,
     pub solve_pending: BTreeSet<u64>,
@@ -230,6 +234,8 @@ pub(crate) struct TxLog {
 pub struct QueueState {
     pub(crate) config: QueueConfig,
     pub(crate) tasks: ShardedMap<u64, Task, TASK_SHIFT>,
+    /// Where the next `prune` goes on (not saved: a start begins again).
+    prune_from: u64,
     pub(crate) solves: BTreeMap<u64, SolveTask>,
     pub(crate) pings: BTreeMap<(String, String), Ping>,
     pub(crate) prefs: BTreeMap<String, Pref>,
@@ -252,6 +258,10 @@ pub struct QueueState {
     /// `(position, arm)` of searched COMPLETED rows of `REMEMBERED_ARMS`
     /// folded out of memory.
     pub(crate) arm_searched: BTreeSet<(u64, String)>,
+    /// Account -> the connection it asks from, only for connections that
+    /// more than one account uses (`set_connections`).  Not in the snapshot:
+    /// the writer hands it over, and what it decides lands in the deltas.
+    pub(crate) connections: std::sync::Arc<BTreeMap<String, u32>>,
 }
 
 /// Serialised form of the whole state (snapshot next to a checkpoint).
@@ -293,6 +303,12 @@ const SNAPSHOT_FORMATS_READ: [u32; 2] = [2, 3];
 impl QueueState {
     pub fn new(config: QueueConfig) -> QueueState {
         QueueState { config, next_task: 1, next_solve: 1, ..Default::default() }
+    }
+
+    /// The accounts that share a connection: together they get the turns of
+    /// one account (community vote, 28-Dec-2026).
+    pub fn set_connections(&mut self, shared: std::sync::Arc<BTreeMap<String, u32>>) {
+        self.connections = shared;
     }
 
     pub fn config(&self) -> &QueueConfig {
@@ -365,6 +381,19 @@ impl QueueState {
     pub fn retained_count(&self) -> usize {
         self.tasks.len()
     }
+    /// Every row the queue holds for a position, whatever its state, lowest id
+    /// first.  A page that needs the rows of a few positions asks here: a walk
+    /// over `tasks()` for each of them took a minute on a busy day.
+    pub fn tasks_of(&self, pos: u64) -> impl Iterator<Item = &Task> {
+        self.idx.by_pos.get(&pos).into_iter().flatten().filter_map(|id| self.tasks.get(id))
+    }
+    /// The PENDING and LEASED rows, lowest id first (`tasks()` also walks the
+    /// finished ones, which are far more).
+    pub fn live_tasks(&self) -> impl Iterator<Item = &Task> {
+        let mut ids: Vec<u64> = self.idx.pending.iter().chain(self.idx.leased.iter()).copied().collect();
+        ids.sort_unstable();
+        ids.into_iter().filter_map(|id| self.tasks.get(&id))
+    }
     /// Live (PENDING or LEASED) tasks of a position, lowest id first.
     pub fn live_tasks_of(&self, pos: u64) -> Vec<&Task> {
         self.idx.by_pos.get(&pos).into_iter().flatten().filter_map(|id| self.tasks.get(id)).filter(|t| t.state.charged()).collect()
@@ -388,6 +417,25 @@ impl QueueState {
             l.fold(&self.tasks[id]);
         }
         l.bought
+    }
+
+    /// The size of the first search of `pos`.
+    pub fn first_size(&self, pos: u64, env: &dyn crate::env::QueueEnv) -> u64 {
+        crate::budget::first_search(|| env.men(pos))
+    }
+
+    /// `server_picked_budget`, where a first search has the size it has for
+    /// this position.
+    pub(crate) fn server_budget(
+        &self,
+        pos: u64,
+        budget: u64,
+        clamp: Option<crate::budget::Clamp>,
+        p: &crate::env::PosInfo,
+        env: &dyn crate::env::QueueEnv,
+    ) -> u64 {
+        let b = crate::budget::server_picked_budget(budget, clamp, Some(p), self.config.interior_deep_rungs);
+        if b == crate::consts::FIRST_SEARCH_NODES && p.visits == 0 { self.first_size(pos, env) } else { b }
     }
 
     /// `searched_budget(pos)`: the deepest search that ran.
@@ -450,6 +498,12 @@ impl QueueState {
                 idx.user_by_eff.remove(&eff);
             }
         }
+        if let Some(s) = idx.own_extra.get_mut(&t.requested_by) {
+            s.remove(&window_key(t));
+            if s.is_empty() {
+                idx.own_extra.remove(&t.requested_by);
+            }
+        }
         idx.other_charged.remove(&t.id);
     }
 
@@ -480,6 +534,12 @@ impl QueueState {
         if t.state.charged() {
             if t.source == Source::User {
                 idx.user_by_author.entry(t.requested_by.clone()).or_default().insert(t.id);
+                if t.own_extra() {
+                    if t.state == TState::Pending {
+                        idx.own_extra.entry(t.requested_by.clone()).or_default().insert(window_key(t));
+                    }
+                    return;
+                }
                 idx.user_by_eff.entry(t.effective_account().to_string()).or_default().insert(window_key(t));
                 if irregular(t) {
                     idx.user_irr_rows.entry(t.effective_account().to_string()).or_default().insert(t.id);
@@ -1044,26 +1104,53 @@ impl QueueState {
     /// Fold out of memory the rows no rule can read again: COMPLETED rows on
     /// a generation below the position's visits (never revived, Q-6.8: every
     /// revive path works on `generation = visits`), served more than an hour
-    /// ago (Q-2.19).  CANCELLED rows are kept (undo works on any of them,
-    /// Q-6.21).  Their bought and searched rungs go to the position's ext
+    /// ago (Q-2.19).  Their bought and searched rungs go to the position's ext
     /// ladder (`Applied::ladder`: the writer writes them in the same batch).
+    /// With them go the requests that a solved position ended without a
+    /// search, an hour later too, and the CANCELLED rows (undo, Q-6.21) after
+    /// [`KEEP_CANCELLED`]: on 29-Dec-2026 there were a million of the two.
+    ///
+    /// Each call goes on where the last one ended and asks the graph about at
+    /// most [`PRUNE_STEP`] rows: the first one after a start finds nothing in
+    /// memory, and nobody can write while it reads the disk.
     pub(crate) fn prune(&mut self, now: Ms, env: &dyn crate::env::QueueEnv) -> usize {
         let cutoff = now - SERVED_WINDOW;
-        let mut drop = Vec::new();
-        for t in self.tasks.values() {
-            if t.state != TState::Completed || t.generation >= env.visits(t.pos) {
-                continue;
+        let (mut drop, mut unsearched, mut asked) = (Vec::new(), BTreeSet::new(), 0);
+        let mut next = 0;
+        for (&id, t) in self.tasks.range(self.prune_from..) {
+            if asked == PRUNE_STEP {
+                next = id;
+                break;
             }
-            if t.completed.map(|c| c >= cutoff).unwrap_or(false) {
-                continue;
+            let before = |at: Ms| t.completed.is_none_or(|c| c < at);
+            match t.state {
+                TState::Completed if before(cutoff) => {
+                    asked += 1;
+                    if t.generation < env.visits(t.pos) {
+                        drop.push(id);
+                    } else if t.is_absorbed() && env.status(t.pos) != av2_model::Status::Unknown {
+                        drop.push(id);
+                        unsearched.insert(id);
+                    }
+                }
+                TState::Cancelled if before(now - KEEP_CANCELLED) => {
+                    asked += 1;
+                    drop.push(id);
+                    unsearched.insert(id);
+                }
+                _ => {}
             }
-            drop.push(t.id);
         }
+        self.prune_from = next;
         // Q-3.25 needs every COMPLETED row that still shadows a PENDING row of
         // its position (`budget >= theirs`, completed at or after their
         // creation): keep those until the backfill has absorbed the request.
         drop.retain(|id| !self.shadows_pending(&self.tasks[id]));
         for id in &drop {
+            if unsearched.contains(id) {
+                self.drop_task(*id);
+                continue;
+            }
             let t = self.tasks[id].clone();
             let base = env.ladder(t.pos);
             let l = self.tx.ladder.entry(t.pos).or_insert(base);
@@ -1142,6 +1229,7 @@ impl QueueState {
             || a.served != b.served
             || a.user_by_eff != b.user_by_eff
             || a.user_irr_rows != b.user_irr_rows
+            || a.own_extra != b.own_extra
             || a.user_pending_by_eff != b.user_pending_by_eff
             || a.user_by_author != b.user_by_author
             || a.other_charged != b.other_charged

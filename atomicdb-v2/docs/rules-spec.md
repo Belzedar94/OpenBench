@@ -1,5 +1,8 @@
 # AtomicDB v1 rules: the specification for the v2 port
 
+> **v1's code left this branch on 30-Dec-2026.** The files under `atomicdb/`
+> named here are in the history: commit 9293d343 is the last one with them.
+
 Status: **reference for phase 2 (rules) and phase 3 (stage a) of
 [`docs/atomicdb/v2-plan.md`](../../docs/atomicdb/v2-plan.md)**. Written
 28-Nov-2026, read-only on v1. Nothing here changes v1.

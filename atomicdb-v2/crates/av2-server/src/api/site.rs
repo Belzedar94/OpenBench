@@ -23,6 +23,7 @@ use crate::site_door::{SiteUnexplored, SiteVerify, walk_proven_line};
 use av2_model::key::Key;
 use av2_model::{GraphRead, PosId, Status};
 use av2_queue::consts::{QUEUE_FULL_RETRY_AFTER_SECONDS, SUBTREE_REQUEST_NODES, SUBTREE_SEARCH_NODES};
+use av2_queue::line_sweep::Goal;
 use av2_queue::{QueueState, RequestReq};
 use av2_view::json::Json;
 use av2_view::lineage::{PLAY_ROUTE_MAX_CHARS, PLAY_ROUTE_MAX_PLIES};
@@ -35,6 +36,8 @@ pub const OPENING_QUERY_MAX_CHARS: usize = 80;
 pub const OPENING_RESULTS_MAX: usize = 40;
 /// The most guesses at a misspelt name.
 const OPENING_GUESSES_MAX: usize = 10;
+/// The openings the top bar's search lists under the box.
+const OPENING_SUGGESTIONS_MAX: usize = 8;
 /// `views.PGN_MAX_CHARS`, `PGN_MAX_PLIES`.
 pub const PGN_MAX_CHARS: usize = 20_000;
 pub const PGN_MAX_PLIES: usize = 300;
@@ -47,7 +50,7 @@ pub const PLAY_ROUTE_TOO_LONG: &str = "move path is too long: a link carries at 
 
 /// The paths of the site doors (under `/atomicdb/`), for the listener that
 /// routes them here.
-pub const DOOR_PREFIXES: [&str; 10] = [
+pub const DOOR_PREFIXES: [&str; 11] = [
     "request",
     "request-unexplored",
     "request-moves",
@@ -58,6 +61,7 @@ pub const DOOR_PREFIXES: [&str; 10] = [
     "proven-line-end",
     "borrowed-source",
     "line-replies",
+    "line-sweep",
 ];
 
 /// Is this one of the site doors' paths?
@@ -78,6 +82,11 @@ fn segments(rest: &str, n: usize) -> Option<Vec<&str>> {
 pub fn route(st: &ApiState, req: &Req) -> Option<Resp> {
     let p = req.path.strip_prefix("/atomicdb/")?;
     if p == "fen/" {
+        if req.method == "GET"
+            && let Some(q) = req.query_get("q")
+        {
+            return Some(opening_suggestions(st, q));
+        }
         return Some(csrf_check(st, req).unwrap_or_else(|| fen_jump(st, req)));
     }
     let (door, rest) = p.split_once('/')?;
@@ -111,6 +120,16 @@ pub fn route(st: &ApiState, req: &Req) -> Option<Resp> {
         "proven-line-end" => {
             let key = one()?;
             csrf_check(st, req).unwrap_or_else(|| proven_line_end(st, req, &key))
+        }
+        "line-sweep" => {
+            let key = one()?;
+            csrf_check(st, req).unwrap_or_else(|| line_sweep(st, req, &key))
+        }
+        "worker-stop" => {
+            if !rest.is_empty() {
+                return None;
+            }
+            csrf_check(st, req).unwrap_or_else(|| worker_stop(st, req))
         }
         "line-replies" => {
             let key = one()?;
@@ -386,7 +405,7 @@ pub fn jump_landing_url(key: &str, ucis: Option<&[String]>, outcome: &str) -> St
 fn expected_budget(raw: Option<&str>) -> Option<u64> {
     let v = av2_queue::protocol::py_int(raw?.trim())?;
     let v = u64::try_from(v).ok()?;
-    av2_queue::consts::REQUEST_BUDGET_LADDER.contains(&v).then_some(v)
+    av2_queue::budget::request_sizes().contains(&v).then_some(v)
 }
 
 /// `depth.SUBTREE_SEARCH_LABEL` (`short_nodes(SUBTREE_SEARCH_NODES)`).
@@ -582,10 +601,252 @@ fn missing_moves(st: &ApiState, pos: PosId, fen: &str) -> Option<(Vec<PreparedMo
     Some((prepare_moves(fen, &out), av2_landing::link::prepare_moves(fen).ok()?))
 }
 
+// ------------------------------------------------------------ line-sweep/<key>/
+
+/// The limit as the form sends it, in pawns from White's side (`5.5`);
+/// `None`: the main line alone.  `Err`: not a number of the board's range.
+fn sweep_limit(raw: Option<&str>) -> Result<Option<i32>, ()> {
+    let raw = raw.unwrap_or("").trim().replace(',', ".");
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    match raw.parse::<f64>() {
+        Ok(v) if v.is_finite() && v.abs() <= 99.0 => Ok(Some((v * 100.0).round() as i32)),
+        _ => Err(()),
+    }
+}
+
+/// What the form asks for: the replies (`replies=0`: not them) on the lines
+/// below `limit`, and the PV of the leaves below `weak`.
+fn sweep_goal(limit: Option<&str>, replies: Option<&str>, weak: Option<&str>) -> Result<Goal, &'static str> {
+    let replies = replies != Some("0");
+    let limit = sweep_limit(limit).map_err(|()| "bad-limit")?;
+    let goal = Goal { limit: limit.filter(|_| replies), replies, weak: sweep_limit(weak).map_err(|()| "bad-limit")? };
+    if goal.replies || goal.weak.is_some() { Ok(goal) } else { Err("nothing-chosen") }
+}
+
+/// `worker-stop/`, the visitor's own workers (Max, 28-Dec-2026).  GET: the
+/// ones told to stop; POST `machine` (one name a line) and `action=stop|go`.
+fn worker_stop(st: &ApiState, req: &Req) -> Resp {
+    let Some(user) = session_user(st, req) else { return status_only(403, "sign-in") };
+    if req.method == "POST" {
+        let f = req.form();
+        let machines: Vec<&str> = f.str("machine").lines().filter(|m| !m.is_empty()).collect();
+        if machines.is_empty() || machines.len() > 1_000 || machines.iter().any(|m| m.chars().count() > 64) {
+            return status_only(400, "bad-machine");
+        }
+        match f.str("action") {
+            "stop" => {
+                if !machines.iter().all(|m| st.stops.ask(&user.username, m, st.now())) {
+                    return status_only(409, "too-many");
+                }
+            }
+            "go" => machines.iter().for_each(|m| st.stops.undo(&user.username, m)),
+            _ => return status_only(400, "bad-action"),
+        }
+    }
+    let list = st.stops.of(&user.username, st.now()).into_iter().map(Json::Str).collect();
+    no_store(json(200, vec![("status", Json::str("ok")), ("account", Json::str(user.username)), ("stopping", Json::Arr(list))]))
+}
+
+/// `line-sweep/<key>/` (`line_sweep.rs`; seaside_cliff, 28-Dec-2026), for a
+/// signed-in account:
+/// - `GET line-sweep/mine/`: its sweeps, the newest first;
+/// - `GET` with `limit`, `replies`, `weak` ([`sweep_goal`]): what a sweep
+///   from here would ask for now;
+/// - `GET` with `limits`: a few limits with what each would ask for;
+///   `limits=leaves`: with the leaves below each;
+/// - `POST action=start` with the same, `cap` and `route`;
+/// - `POST action=stop` with `sweep`; `action=clear` also takes what it
+///   left waiting out of the queue; `action=resume` goes on with a stopped
+///   one.
+fn line_sweep(st: &ApiState, req: &Req, key: &str) -> Resp {
+    let Some(sweeps) = &st.sweeps else { return status_only(404, "off") };
+    let Some(user) = session_user(st, req) else { return status_only(403, "login-required") };
+    let account = user.username;
+    if key == "mine" {
+        return no_store(json(
+            200,
+            vec![
+                ("max_cap", Json::Int(sweeps.queue_cap(&account) as i64)),
+                ("sweeps", Json::Arr(sweeps.of(&account).iter().map(|s| sweep_json(s, sweep_line(st, s), sweeps.waiting_of(s))).collect())),
+            ],
+        ));
+    }
+    let f = req.form();
+    let post = req.method == "POST";
+    if post && f.get("action") == Some("stop") {
+        let id = f.get("sweep").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        return if sweeps.stop(&account, id) { status_only(200, "stopped") } else { status_only(404, "not-running") };
+    }
+    if post && f.get("action") == Some("clear") {
+        let id = f.get("sweep").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        return match sweeps.clear(&account, id) {
+            Some(Ok(n)) => json(200, vec![("status", Json::str("cleared")), ("withdrawn", Json::Int(n as i64))]),
+            Some(Err(e)) => {
+                eprintln!("av2-server: line sweep {id}: {e}");
+                status_only(503, "busy")
+            }
+            None => status_only(404, "unknown-sweep"),
+        };
+    }
+    // Who asks and from where: a sweep's own requests carry no address.
+    let known = || {
+        let asker = DoorInput::Asker { account: account.clone(), ip: req.client_ip(), now: st.now() };
+        st.write(PipelineInput::Api(Box::new(asker))).is_ok()
+    };
+    let refused = |word: &str| {
+        let code = match word {
+            "already-running" => 409,
+            "not-stopped" => 404,
+            _ => 503,
+        };
+        status_only(code, word)
+    };
+    if post && f.get("action") == Some("resume") {
+        let id = f.get("sweep").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        if !known() {
+            return status_only(503, "busy").with_header("Retry-After", "2");
+        }
+        return match sweeps.resume(&account, id) {
+            Ok(_) => status_only(200, "resumed"),
+            Err(word) => refused(word),
+        };
+    }
+    let Some((pos, _, status)) = position(st, key) else { return status_only(404, "unknown-position") };
+    if status != Status::Unknown {
+        return status_only(200, "already-solved");
+    }
+    if !post && let Some(kind) = req.query_get("limits") {
+        let leaves = kind == "leaves";
+        let Some((l, all)) = sweeps.limits(pos.0, leaves) else { return status_only(503, "busy").with_header("Retry-After", "2") };
+        let what = if leaves { "leaves" } else { "requests" };
+        let one = |&(cp, n): &(i32, usize)| obj(vec![("limit_cp", Json::Int(cp.into())), (what, Json::Int(n as i64))]);
+        let said = vec![("status", Json::str("ok")), ("limits", Json::Arr(l.iter().map(one).collect())), ("complete", Json::Bool(all))];
+        return no_store(json(200, said));
+    }
+    let field = |name| if post { f.get(name) } else { req.query_get(name) };
+    let goal = match sweep_goal(field("limit"), field("replies"), field("weak")) {
+        Ok(goal) => goal,
+        Err(word) => return status_only(400, word),
+    };
+    if !post {
+        let Some(p) = sweeps.preview(pos.0, goal) else { return status_only(503, "busy").with_header("Retry-After", "2") };
+        return no_store(json(
+            200,
+            vec![
+                ("status", Json::str("ok")),
+                ("requests", Json::Int(p.requests as i64)),
+                ("waiting", Json::Int(p.waiting as i64)),
+                ("under", Json::Int(p.under as i64)),
+                ("ends", Json::Int(p.ends as i64)),
+                ("checks", Json::Int(p.checks as i64)),
+                ("positions", Json::Int(p.positions as i64)),
+                ("complete", Json::Bool(p.complete)),
+                ("max_cap", Json::Int(sweeps.queue_cap(&account) as i64)),
+            ],
+        ));
+    }
+    if f.get("action") != Some("start") {
+        return status_only(400, "bad-action");
+    }
+    let Some(cap) = f.get("cap").and_then(|v| v.trim().parse::<usize>().ok()).filter(|&c| c > 0) else {
+        return status_only(400, "bad-cap");
+    };
+    let route = validated_route_for(st, f.get("route"), key);
+    if !known() {
+        return status_only(503, "busy").with_header("Retry-After", "2");
+    }
+    match sweeps.start(&account, key, pos.0, &route, goal, cap) {
+        Ok(s) => json(200, vec![("status", Json::str("started")), ("sweep", sweep_json(&s, sweep_line(st, &s), 0))]),
+        Err(word) => refused(word),
+    }
+}
+
+/// Where the sweep starts, in moves: the route the visitor came by, or the
+/// tree's own line.  `''` for the start position.
+fn sweep_line(st: &ApiState, s: &super::line_sweep::Sweep) -> String {
+    if !s.route.is_empty() {
+        return crate::moderation::san_text(&s.route.split(',').map(str::to_string).collect::<Vec<_>>());
+    }
+    let Some((id, ..)) = position(st, &s.key) else { return String::new() };
+    st.svc.reader().read(|g| av2_view::lineage::line_labels(g, id, av2_view::lineage::EXPLORER_LINE_PLIES).0)
+}
+
+/// The new main line for people, from the first move that is another one, and
+/// the address of the position at its end.  Move numbers need the whole route.
+fn sweep_new_line(s: &super::line_sweep::Sweep) -> Option<(String, String)> {
+    let (same, moves) = s.new_line()?;
+    let after = s.after.as_ref()?;
+    let known = !s.route.is_empty() || s.key == Key::of_canonical_fen(&av2_chess::start_fen()).to_hex();
+    let page = format!("/atomicdb/explore/{}/", after.end);
+    if !known {
+        return Some((String::new(), page));
+    }
+    let route: Vec<String> = s.route.split(',').filter(|m| !m.is_empty()).map(str::to_string).collect();
+    let from = route.len() + same;
+    let all: Vec<String> = route.into_iter().chain(after.line.iter().cloned()).collect();
+    let mut fen = av2_chess::start_fen();
+    let mut text = Vec::new();
+    for (i, m) in all.iter().enumerate().take(from + 4) {
+        let (Ok(san), Ok(next)) = (av2_chess::san_plus(&fen, m), av2_chess::apply_move(&fen, m)) else { break };
+        if i >= from {
+            text.push(match (i % 2, i == from) {
+                (0, _) => format!("{}. {san}", i / 2 + 1),
+                (_, true) => format!("{}...{san}", i / 2 + 1),
+                _ => san,
+            });
+        }
+        fen = next;
+    }
+    let more = if moves.len() > 4 { " \u{2026}" } else { "" };
+    let play = if all.len() <= av2_view::routes::MAX_PLIES { format!("?play={}", all.join(",")) } else { String::new() };
+    Some((format!("{}{more}", text.join(" ")), format!("{page}{play}")))
+}
+
+fn sweep_json(s: &super::line_sweep::Sweep, line: String, waiting: usize) -> Json {
+    let int = |n: usize| Json::Int(n as i64);
+    let eval = |x: &Option<super::line_sweep::Stand>| x.as_ref().and_then(|x| x.eval).map_or(Json::Null, |v| Json::Int(v.into()));
+    let new = sweep_new_line(s);
+    let (missing, more) = s.left();
+    obj(vec![
+        ("id", Json::Int(s.id as i64)),
+        ("key", Json::str(s.key.clone())),
+        ("route", Json::str(s.route.clone())),
+        ("line", Json::str(line)),
+        ("limit_cp", s.limit.map_or(Json::Null, |l| Json::Int(l.into()))),
+        ("replies", Json::Bool(!s.ends_only)),
+        ("weak_cp", s.weak.map_or(Json::Null, |l| Json::Int(l.into()))),
+        ("cap", int(s.cap)),
+        ("state", Json::str(s.state.clone())),
+        ("asked", int(s.asked())),
+        ("done", int(s.done.len())),
+        ("solved", int(s.solved)),
+        ("open", int(s.open.len())),
+        // Of `open`, in the account's queue and not started.
+        ("waiting", int(waiting)),
+        // Not asked for yet; `more`: at least that many.
+        ("missing", int(missing)),
+        ("more", Json::Bool(more)),
+        // Asked for by somebody else, or by a sweep before this one.
+        ("elsewhere", int(s.elsewhere)),
+        ("under", int(s.under)),
+        // Taken out of the queue again: the line did not need them any more.
+        ("dropped", int(s.dropped)),
+        ("queue_full", Json::Bool(s.full)),
+        ("started", Json::Int(s.started)),
+        ("ended", s.ended.map_or(Json::Null, Json::Int)),
+        ("eval_before", eval(&s.before)),
+        ("eval_after", eval(&s.after)),
+        // `null`: not known, or the same line; else its moves and its page.
+        ("new_line", new.map_or(Json::Null, |(text, url)| obj(vec![("text", Json::str(text)), ("url", Json::str(url))]))),
+    ])
+}
+
 // ------------------------------------------------------------ request-moves/<key>/
 
 /// The legal moves of `fen` prepared for the writer (child, its moves).
-fn prepare_moves(fen: &str, ucis: &[String]) -> Vec<PreparedMove> {
+pub(super) fn prepare_moves(fen: &str, ucis: &[String]) -> Vec<PreparedMove> {
     let mut out = Vec::with_capacity(ucis.len());
     for uci in ucis {
         let (Ok(mv), Ok(child_fen)) = (av2_model::Move::parse(uci), av2_chess::apply_move(fen, uci)) else { continue };
@@ -601,6 +862,9 @@ fn prepare_moves(fen: &str, ucis: &[String]) -> Vec<PreparedMove> {
 /// empty `moves` then means every legal move.  `solved=1` (the page of a
 /// solved position, seaside_cliff, 23-Dec-2026) asks for its moves all the
 /// same; a move that is solved itself still answers `already-solved`.
+/// `new`: the moves of `moves` that the page showed without a search.
+/// `then_verify=1`, as in `request/`: each move's line is walked after its
+/// search.
 fn request_moves(st: &ApiState, req: &Req, key: &str) -> Resp {
     if req.method != "POST" {
         return Resp::error(405, "POST only");
@@ -655,6 +919,8 @@ fn request_moves(st: &ApiState, req: &Req, key: &str) -> Resp {
         on_line,
         route,
         chosen,
+        unsearched: f.str("new").split(',').map(|t| t.trim().to_string()).filter(|t| wanted.contains(t)).collect(),
+        then_verify: f.get("then_verify") == Some("1"),
         search,
     };
     let out = match door(st, DoorInput::SiteMoves(Box::new(site))) {
@@ -851,6 +1117,10 @@ pub fn pv_verify_message(o: &av2_landing::verify::VerifyOutcome) -> String {
 
 /// `_pv_verify_payload(outcome)` and its status code.
 pub fn pv_verify_payload(o: &av2_landing::verify::VerifyOutcome) -> Resp {
+    pv_verify_answer(o, pv_verify_message(o))
+}
+
+fn pv_verify_answer(o: &av2_landing::verify::VerifyOutcome, message: String) -> Resp {
     let status = if o.unknown_line {
         "unknown-line"
     } else if o.queued > 0 {
@@ -867,7 +1137,7 @@ pub fn pv_verify_payload(o: &av2_landing::verify::VerifyOutcome) -> Resp {
             ("from_tree", Json::Bool(o.from_tree)),
             ("plies", Json::Int(o.plies as i64)),
             ("covered_plies", Json::Int(o.covered_plies as i64)),
-            ("message", Json::str(pv_verify_message(o))),
+            ("message", Json::str(message)),
         ],
     )
 }
@@ -909,18 +1179,41 @@ fn pv_verify(st: &ApiState, req: &Req, key: &str) -> Resp {
         return pv_verify_payload(&o);
     }
     let line = usize::try_from(line).unwrap_or(usize::MAX);
-    let prepared = match st.reader.read(|g| av2_landing::verify::prepare_walk(g, pos, line)) {
-        Ok(p) => Box::new(p),
-        Err(e) => {
-            eprintln!("av2-api: pv-verify prepare: {e}");
-            return busy();
+    let ask = |line: usize, one: bool| {
+        let prepared = match st.reader.read(|g| av2_landing::verify::prepare_walk(g, pos, line)) {
+            Ok(p) => Box::new(p),
+            Err(e) => {
+                eprintln!("av2-api: pv-verify prepare: {e}");
+                return Err(busy());
+            }
+        };
+        let site = SiteVerify { now, account: account.clone(), pos, route: route.clone(), line, one, prepared };
+        match door(st, DoorInput::SiteVerify(Box::new(site.clone())))? {
+            DoorOutput::SiteVerify(None) => Err(queue_full()),
+            DoorOutput::SiteVerify(Some(o)) => Ok((site, o)),
+            _ => Err(Resp::error(500, "unexpected writer output")),
         }
     };
-    let site = SiteVerify { now, account, pos, route, line, prepared };
-    match door(st, DoorInput::SiteVerify(Box::new(site))) {
-        Ok(DoorOutput::SiteVerify(None)) => queue_full(),
-        Ok(DoorOutput::SiteVerify(Some(o))) => pv_verify_payload(&o),
-        Ok(_) => Resp::error(500, "unexpected writer output"),
+    if let Some(steps) = &st.steps
+        && let Some(best) = steps.takes(&account, pos, line)
+    {
+        match ask(best, true) {
+            // A click without a line goes on to the next one when this one
+            // has nothing left to ask for.
+            Ok((_, o)) if line == 0 && o.next.is_none() => {}
+            Ok((site, o)) => {
+                steps.follow(&site, &o);
+                let mut message = pv_verify_message(&o);
+                if o.next.is_some() {
+                    message.push_str(" The next one follows with its result, while this stays Black's best reply.");
+                }
+                return pv_verify_answer(&o, message);
+            }
+            Err(r) => return r,
+        }
+    }
+    match ask(line, false) {
+        Ok((_, o)) => pv_verify_payload(&o),
         Err(r) => r,
     }
 }
@@ -1252,7 +1545,7 @@ fn borrowed_writer(g: &dyn GraphRead, parent: PosId, e: &av2_model::Edge) -> (Po
         let mut edges = Vec::new();
         g.children(p, &mut edges);
         let pp = av2_view::source::Pos::load(g, p);
-        let values = av2_view::moves::own_line_values(av2_view::moves::last_analysis(g, &pp).as_ref());
+        let values = av2_view::moves::own_line_values(g, av2_view::moves::last_analysis(g, &pp).as_ref());
         let hit =
             edges.iter().filter(|x| x.child == e.child).any(|x| values.get(&x.mv.to_uci()).is_some_and(|vs| vs.contains(&(value as f64))));
         if hit {
@@ -1574,9 +1867,15 @@ fn named_rows(st: &ApiState) -> Vec<NamedRow> {
 /// that contain it, with the ones that say it with other punctuation, order
 /// or spelling of "defence", shortest first.
 fn opening_matches(st: &ApiState, query: &str) -> Vec<OpeningHit> {
+    let (exact, partial) = named_matches(st, query);
+    if exact.is_empty() { partial } else { exact }
+}
+
+/// The names that are the text, and the ones that contain it or its words.
+fn named_matches(st: &ApiState, query: &str) -> (Vec<OpeningHit>, Vec<OpeningHit>) {
     let wanted = folded(query);
     if wanted.is_empty() {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     let (mut exact, mut partial): (Vec<OpeningHit>, Vec<OpeningHit>) = (Vec::new(), Vec::new());
     let rows = named_rows(st);
@@ -1594,16 +1893,51 @@ fn opening_matches(st: &ApiState, query: &str) -> Vec<OpeningHit> {
             partial.push(row);
         }
     }
-    if !exact.is_empty() {
-        exact.sort_by_key(|r| r.name.to_lowercase());
-        return exact;
-    }
+    exact.sort_by_key(|r| r.name.to_lowercase());
     if !partial.is_empty() {
         let typed = name_words(query);
         partial.extend(others.iter().filter_map(|r| r.with_words(&typed)));
     }
     partial.sort_by_key(|r| (r.name.chars().count(), r.name.to_lowercase()));
-    partial
+    (exact, partial)
+}
+
+/// `GET /atomicdb/fen/?q=<text>` (Max, 28-Dec-2026): the openings of the
+/// tree the top bar lists while a name is typed, each with its eval from
+/// White's side.  Reads only; Enter posts the form as before.
+fn opening_suggestions(st: &ApiState, query: &str) -> Resp {
+    let query = query.trim();
+    let mut found = Vec::new();
+    if !query.contains('/') && query.chars().count() <= OPENING_QUERY_MAX_CHARS {
+        let (exact, partial) = named_matches(st, query);
+        found.extend(exact);
+        found.extend(partial);
+        if found.is_empty() {
+            found = opening_guesses(st, query).0;
+        }
+    }
+    let rows: Vec<(OpeningHit, String)> = st.reader.read(|g| {
+        let valued = found.iter().filter_map(|h| {
+            let c = g.core(by_key(g, &h.key)?);
+            let value = av2_view::roots::value_of(c.status(), c.backed().map(i32::from), c.eval().map(i32::from));
+            Some((h.clone(), av2_view::roots::value_text(value, c.status())))
+        });
+        valued.take(OPENING_SUGGESTIONS_MAX).collect()
+    });
+    let declared = declared_routes(st);
+    let keys: Vec<String> = rows.iter().map(|(h, _)| h.key.clone()).collect();
+    let urls = opening_result_urls(st, &keys, &declared);
+    let list = rows.into_iter().map(|(h, value)| {
+        let line = if h.line.is_empty() { declared.get(&h.key).map(|(_, san)| san.clone()).unwrap_or_default() } else { h.line };
+        obj(vec![
+            ("name", Json::str(h.name)),
+            ("also", Json::str(h.also)),
+            ("line", Json::str(line)),
+            ("value", Json::str(value)),
+            ("url", Json::str(urls[&h.key].clone())),
+        ])
+    });
+    json(200, vec![("openings", Json::Arr(list.collect()))]).with_header("Cache-Control", "public, max-age=60")
 }
 
 /// The words of a name as people type them: lower case, no punctuation, no
@@ -1878,7 +2212,7 @@ pub fn page_content(p: &SitePage) -> (String, String) {
                 (None, Some(n)) => escape(n),
                 (None, None) => "Position not in the tree (yet).".into(),
             };
-            ("AtomicDB".into(), format!("<p class=\"dim\">{inner}\n<a href=\"/atomicdb/\">Back to the map</a></p>"))
+            ("AtomicDB".into(), format!("<p class=\"dim\">{inner}\n<a href=\"/atomicdb/\">Back to the home page</a></p>"))
         }
         SitePage::OpeningSearch { query, results, more, close } => {
             let q = escape(query);

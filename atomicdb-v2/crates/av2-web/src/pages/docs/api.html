@@ -15,7 +15,8 @@ reading and requesting work without an account.</p>
   position's value comes from: the position whose analysis it is, and the
   moves leading there.</td></tr>
 <tr><td><code>POST /atomicdb/api/request</code></td><td>Ask for analysis of a
-  position, exactly like the explorer button.</td></tr>
+  position. It waits behind what you ask for on the website, unless you send
+  <code>priority=normal</code>.</td></tr>
 <tr><td><code>POST /atomicdb/api/request-children</code></td><td>Ask for
   analysis of every move of a position that has not been analysed yet, like
   the explorer's "Analyse the unanalysed moves" button. With
@@ -29,6 +30,9 @@ reading and requesting work without an account.</p>
   uploaded a proof for.</td></tr>
 <tr><td><code>POST /atomicdb/api/my-queue/</code></td><td>List your own
   waiting and running requests (credentials needed).</td></tr>
+<tr><td><code>POST /atomicdb/api/my-results/</code></td><td>List your own
+  <a href="#my-results">requests that finished</a> since a time (credentials
+  needed).</td></tr>
 <tr><td><code>POST /atomicdb/api/my-workers/</code></td><td>List your own
   workers, as the "Your workers" table of your page shows them (credentials
   needed).</td></tr>
@@ -125,7 +129,9 @@ result whose distance was not kept); 9501 to 9999 an engine mate, 10000
 minus the moves to mate; 10000 proven. Higher always means better for the
 side it favours. The raw engine line, in <code>analysis</code>, still shows
 the score the engine printed (a tablebase win there is 20000 minus the
-plies).</p>
+plies). A plain engine eval that only the net we used until 27 December
+2026 gave counts divided by 1.2 in every field except <code>analysis</code>, which
+keeps the engine's own numbers (<a href="/atomicdb/docs/backing/#old-net">why</a>).</p>
 <div class="docs-table-wrap"><table>
 <tr><th>Field</th><th>Meaning</th></tr>
 <tr><td><code>status</code>, <code>closure</code></td><td>The verdict and
@@ -336,9 +342,10 @@ interface Pass {
 </details>
 
 <h3 id="request">Request analysis</h3>
-<p><code>POST /atomicdb/api/request</code> takes exactly the path the explorer
-button takes: the same budget ladder, the same deduplication, the same queue
-cap and the same joining rule. If the position is already queued, you are
+<p><code>POST /atomicdb/api/request</code> works like the explorer button: the
+same budget ladder, the same deduplication, the same queue cap and the same
+joining rule. Only its <a href="#priority">priority</a> is lower, unless you
+send <code>priority=normal</code>. If the position is already queued, you are
 recorded as another requester instead of queueing a duplicate. A FEN the tree
 does not have is seeded (added) rather than refused.</p>
 <div class="docs-table-wrap"><table>
@@ -352,7 +359,7 @@ does not have is seeded (added) rather than refused.</p>
 <tr><td><code>budget</code></td><td>Optional. Picks a rung of the ladder.
   Honoured for the accounts the explorer offers the depth slider to.
   <code>budget=10000000000</code> is the slider's last stop: up to
-  __SUBTREE_CAP__ searches of 128M below the position.</td></tr>
+  __SUBTREE_CAP__ searches of 64M below the position.</td></tr>
 <tr><td><code>only_if_missing=1</code></td><td>Optional. Only make sure a
   search exists; see below.</td></tr>
 <tr><td><code>improve=1</code></td><td>Optional, with an account. Look for a
@@ -381,6 +388,10 @@ the clicks do not wait behind the crawl.</p>
 <li>A normal request for a position that is already waiting as a low one lifts
   it to normal: clicking it in the explorer, or a <code>priority=normal</code>
   call. A low request never lowers a request that is already normal.</li>
+<li>Asking again for your own waiting request moves it to the front
+  (<code>moved-to-front</code>), but a low one only in front of your other low
+  ones. When it cannot move, the answer is <code>already-requested</code> and
+  its <code>reason</code> says why.</li>
 <li>The replies say which level the live request is at, in
   <code>priority</code>, and the queue pages tag low requests as
   <em>background</em>.</li>
@@ -528,7 +539,7 @@ Send <code>moves</code> to have it listed under yours:</p>
   fen: string;
   username?: string;
   password?: string;
-  budget?: 128000000 | 512000000 | 2000000000 | 10000000000;
+  budget?: 64000000 | 128000000 | 512000000 | 2000000000 | 10000000000;
   only_if_missing?: 1;
   improve?: 1;
   moves?: string;              // "g1f3,f7f6"
@@ -733,12 +744,15 @@ position page does. Send a form with <code>username</code>,
 <code>password</code>, the file as <code>proof</code>, and the position as
 <code>fen</code> (or as <code>key</code>, if it is in the tree). A position
 that is not in the tree yet is added. The answer comes when the check is over,
-which can take up to 5 minutes.</p>
+after 5 minutes at most.</p>
 <div class="raw"><div class="rawline">curl -F username=me -F password=secret -F "fen=rnb1kbnr/pppp1ppp/5q2/4p3/3P4/5N2/PPP1PPPP/RNBQKB1R w KQkq - 0 1" -F proof=@proof.pvr https://belzedar.duckdns.org/atomicdb/api/proof</div></div>
 <div class="docs-table-wrap"><table>
 <tr><th>Field</th><th>Meaning</th></tr>
 <tr><td><code>status</code></td><td><code>accepted</code>, or
-  <code>rejected</code> with a <code>reason</code>.</td></tr>
+  <code>rejected</code> with a <code>reason</code>. <code>checking</code>
+  (code <code>202</code>, trusted accounts only): the proof is so big that the
+  check goes on after the answer, for 30 minutes at most. Look at the position
+  later.</td></tr>
 <tr><td><code>key</code>, <code>fen</code>, <code>seeded</code></td><td>As
   for <code>/api/request</code>.</td></tr>
 <tr><td><code>outcome</code></td><td><code>closed</code>: the position is now
@@ -766,6 +780,9 @@ file that the "Download the proof" button on a position page gives. No account
 is needed. When there is more than one proof of the position, you get the last
 one that closed it or made its mate shorter. When there is none, the reply is
 <code>404</code>: most solved positions were solved in another way.</p>
+<p>Look at <code>tablebases</code> in the first line of the file before you
+check it yourself. With 7 or more, the proof ends in AtomicDB's own pawn
+tables, and provari 0.10 cannot check it without them.</p>
 <div class="raw"><div class="rawline">curl -o proof.pvr "https://belzedar.duckdns.org/atomicdb/api/proof?key=63416a80e70a06e1f0cca9a6f5ce4e6487263222013e9717b269a01367a93710"</div></div>
 
 <h3 id="my-queue">Your queue</h3>
@@ -821,6 +838,33 @@ one that closed it or made its mate shorter. When there is none, the reply is
   search is already running. Withdrawing a request somebody else also asked
   for only takes your name off: the request stays in the queue under
   them.</li>
+</ul>
+
+<h3 id="my-results">Your finished requests</h3>
+<p><code>POST /atomicdb/api/my-results/</code> with <code>username</code>,
+<code>password</code> and <code>since</code> lists your requests that finished
+after that time, oldest first. One call a minute is enough, however many
+requests you have waiting.</p>
+<div class="raw"><div class="rawline">curl -d username=YOU -d password=SECRET -d since=1798531200000 https://belzedar.duckdns.org/atomicdb/api/my-results/</div></div>
+<ul>
+<li>The first time, <code>since</code> is a Unix time in
+  <strong>milliseconds</strong>, at most 6 hours ago. Without it you get the
+  last hour.</li>
+<li>After that, send the <code>until</code> of the last answer as
+  <code>since</code>, exactly as it came. You miss none and get none
+  twice.</li>
+<li><code>more</code> is true when there is more to list: call again without
+  waiting. <code>limit</code> (200 by default, up to 1000) sets how many come
+  in one answer.</li>
+<li><code>task_id</code> is the number that <code>api/request</code> gave you as
+  <code>task</code>, so a script can pick its own.</li>
+<li>Each one also has <code>completed</code>, <code>budget_nodes</code>,
+  <code>nodes_searched</code> and what <code>api/query</code> says of the
+  position now: <code>fen</code>, <code>key</code>, <code>status</code>,
+  <code>score</code>, <code>point</code>, <code>best_move</code>,
+  <code>visits</code>.</li>
+<li><code>nodes_searched</code> is 0 when your request did not need its own
+  search: the position was solved, or somebody else's search was enough.</li>
 </ul>
 
 <h3 id="my-workers">Your workers</h3>
