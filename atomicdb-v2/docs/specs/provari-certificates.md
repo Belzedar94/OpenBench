@@ -187,6 +187,10 @@ the loser to move counts as expanded only with every reply in the tree.
   memory_mb}`. Their provari tries it beside the search; the proof comes the
   same way. `POST /atomicdb/api/prove-next` hands the same list to the browser
   of somebody signed in ("Prove the next one"), `{}` when none waits.
+- Machines that only run provari (`--provari-only`; jean, 31-Dec-2026):
+  `POST /atomicdb/api/prove-list` with the credentials of a trusted account
+  and `n` gives up to 64 of the same list, `{"wins": [...]}`. Their proofs come
+  with `worker=1&list=1`: two checks at a time, no limit an hour.
 - A proof for a position not yet in the tree creates the node (decided by
   jean, 15-Dec), attached the same way a manual request attaches a new
   position, then closes it.
