@@ -94,6 +94,51 @@ fn proof_tree(name: &str, moves: u32) {
     }
 }
 
+/// Clicking through a proof: from the root every move leads to a position it
+/// answers for too, nearer to the end, down to the mates.
+#[test]
+fn it_answers_for_every_position_on_the_way() {
+    let w = walk(&fixture("turned-v3.pvr"), None, MOST).unwrap();
+    let (mut todo, mut met, mut ends) = (vec![w.list(1).rows[0].fen.clone()], HashSet::new(), 0);
+    assert_eq!(w.see(&todo[0]).unwrap().length, 8);
+    while let Some(fen) = todo.pop() {
+        if !met.insert(av2_chess::canonical_fen(&fen)) {
+            continue;
+        }
+        let s = w.see(&fen).unwrap_or_else(|| panic!("nothing on {fen}"));
+        assert!(!s.table);
+        if s.moves.is_empty() {
+            assert_eq!((s.length, s.winner_to_move), (0, false), "{fen}");
+            ends += 1;
+            continue;
+        }
+        let legal: HashSet<String> = av2_chess::legal_moves(&fen).unwrap().into_iter().collect();
+        assert_eq!(s.moves.len(), if s.winner_to_move { 1 } else { legal.len() }, "{fen}");
+        for m in s.moves {
+            assert!(legal.contains(&m.uci));
+            let next = w.see(&m.fen).unwrap();
+            assert!(next.length <= m.length && m.length <= s.length - u32::from(s.winner_to_move), "{fen} {}", m.san);
+            todo.push(m.fen);
+        }
+    }
+    assert!(ends > 0 && met.len() > 249);
+    assert_eq!(w.see("4k3/8/8/8/8/8/8/4KQ2 w - - 0 1"), None, "not of this proof");
+    assert_eq!(w.see("no position"), None);
+}
+
+/// The longest replies of a longer proof, to the mate.
+#[test]
+fn the_longest_line_ends_on_time() {
+    let w = walk(&fixture("jean-m16.pvr"), None, MOST).unwrap();
+    let (mut fen, mut line) = (w.list(1).rows[0].fen.clone(), Vec::new());
+    while let Some(m) = w.see(&fen).unwrap().moves.into_iter().next() {
+        line.push(m.san);
+        fen = m.fen;
+    }
+    assert!(line.len() <= 31 && line.len() % 2 == 1, "{line:?}");
+    assert!(line.last().unwrap().ends_with('#'), "{line:?}");
+}
+
 #[test]
 fn a_damaged_file_is_refused() {
     let good = fixture("jean-m16.pvr");

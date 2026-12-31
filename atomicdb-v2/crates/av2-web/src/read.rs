@@ -443,6 +443,55 @@ pub struct ProofAbove {
     pub file: ProofFile,
 }
 
+/// The most positions of a proof that the site opens (jean_heibig: "at least
+/// for small proof sizes under 1M"; all but one in 800).
+pub const PROOF_OPENS_MOST: u64 = 1_000_000;
+
+/// An uploaded proof, for the page that clicks through it.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct ProofHead {
+    pub fen: String,
+    pub white_wins: bool,
+    /// Moves to mate; without a meaning when lines end in the tablebases.
+    pub moves: u64,
+    pub tables: bool,
+    pub positions: u64,
+    /// Small enough to be opened on the site.
+    pub small: bool,
+}
+
+/// What a proof plays after some moves.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct ProofSeen {
+    pub fen: String,
+    pub winner_to_move: bool,
+    /// Moves of the winner to the end, at most.
+    pub length: u32,
+    /// The proof ends here: the tablebases say who wins.
+    pub table: bool,
+    /// The moves that led here (SAN).
+    pub line: Vec<String>,
+    /// The winner's move, or every reply, the longest first.
+    pub moves: Vec<ProofMove>,
+}
+
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct ProofMove {
+    pub uci: String,
+    pub san: String,
+    /// Moves of the winner to the end after it.
+    pub length: u32,
+}
+
+/// The answer to one click in a proof.
+#[derive(Clone, PartialEq, Debug)]
+pub enum ProofLook {
+    Seen(ProofSeen),
+    /// The proof is being unpacked: ask again.
+    Soon,
+    No(String),
+}
+
 // ---------------------------------------------------------------- roots
 
 /// One row of the roots page and of `api/roots` (v1 `roots.API_FIELDS`).
@@ -1725,6 +1774,14 @@ pub trait SiteRead: Send + Sync {
     /// The conquest map below a position (`conquest::MapView`).
     fn conquest(&self, _key: &str, _route: &[String]) -> Option<serde_json::Value> {
         None
+    }
+    /// The uploaded proof of a position, for its own page.
+    fn proof_head(&self, _key: &str) -> Option<ProofHead> {
+        None
+    }
+    /// What that proof plays after `play` (UCI moves from its position).
+    fn proof_look(&self, _key: &str, _play: &[&str]) -> ProofLook {
+        ProofLook::No("There is no proof of this position.".into())
     }
     /// The finished tables of endings.
     fn endings(&self) -> Option<&av2_tb::endings::Endings> {

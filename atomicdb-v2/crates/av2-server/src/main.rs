@@ -1531,6 +1531,9 @@ mod web {
             println!("av2-server: {} tables of endings on the site", endings.list.len());
             site = site.with_endings(endings);
         }
+        if let Some(tables) = arg("--tb-paths") {
+            site = site.with_tables(av2_tb::Tablebases::open_list_with(&tables, av2_tb::Access::Mmap));
+        }
         // Notes on endgames (jean_heibig, 29-Dec-2026): `AV2_NOTES` names the
         // accounts whose notes come before all others; the file next to the
         // store, the positions "Next one" goes through.

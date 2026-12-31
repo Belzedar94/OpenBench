@@ -968,6 +968,16 @@ fn proof_link(e: &ExplorerView) -> Option<impl IntoView + use<>> {
     let above = e.proof_above.as_ref().filter(|_| e.proof_file.is_none());
     let f = e.proof_file.or(above.map(|a| a.file))?;
     let key = above.map_or(&e.pos.key, |a| &a.key);
+    // Inside the proof of a position above, it opens where this page is.
+    let walk = (f.positions <= PROOF_OPENS_MOST).then(|| {
+        let from = above.and_then(|a| e.line.iter().position(|s| s.key == a.key));
+        let play: Vec<&str> = from.map_or(vec![], |i| e.line[i + 1..].iter().map(|s| s.uci.as_str()).collect());
+        let at = if play.is_empty() { String::new() } else { format!("?play={}", play.join(",")) };
+        view! {
+            <a class="reqbtn" href=format!("/atomicdb/proof/{key}/{at}")
+                title="Every reply, and the move that wins against it, on a board">"Play through the proof"</a>" "
+        }
+    });
     let from = above.map(|a| {
         let url = e.line.iter().find(|s| s.key == a.key).map_or_else(|| format!("/atomicdb/explore/{}/", a.key), |s| s.url.clone());
         view! { "of the position "<a href=url>{format!("{} {} up", a.plies, plies_word(a.plies))}</a>", " }
@@ -984,6 +994,7 @@ fn proof_link(e: &ExplorerView) -> Option<impl IntoView + use<>> {
         <p class="reqrow" id="proofget">
             <a class="reqbtn" href=format!("/atomicdb/api/proof?key={key}") download=""
                 title="The provari proof, as it was uploaded (.pvr). You can check it on your own computer with provari">"Download the proof"</a>" "
+            {walk}
             <span class="dim" style="font-size:.8rem">{from}{about}</span>
         </p>
     })
@@ -2149,9 +2160,16 @@ mod lost_to_move_tests {
         let html = render(e.clone(), &[]).body;
         assert!(html.contains(&format!("href=\"/atomicdb/api/proof?key={key}\"")), "{html}");
         assert!(html.contains(&format!("href=\"/atomicdb/explore/{key}/\"")) && html.contains("3 plies up"), "{html}");
+        assert!(!html.contains("Play through the proof"), "too large: {html}");
+        let step = |uci: &str, key: &str| LineStep { uci: uci.into(), key: key.into(), ..Default::default() };
+        e.line = vec![step("e2e4", &key), step("e7e5", "cd"), step("g1f3", &e.pos.key)];
+        e.proof_above.as_mut().unwrap().file.positions = 19_000;
+        let html = render(e.clone(), &[]).body;
+        assert!(html.contains(&format!("href=\"/atomicdb/proof/{key}/?play=e7e5,g1f3\"")), "{html}");
         // Its own proof comes first.
-        e.proof_file = Some(ProofFile { bytes: 1_240, positions: 0 });
-        assert!(!render(e, &[]).body.contains(&key));
+        e.proof_file = Some(ProofFile { bytes: 1_240, positions: 9 });
+        let html = render(e.clone(), &[]).body;
+        assert!(html.contains(&format!("href=\"/atomicdb/proof/{}/\"", e.pos.key)) && !html.contains(&format!("proof/{key}")), "{html}");
     }
 
     const IMPROVE_BUTTON: &str = "Improve mate distance";

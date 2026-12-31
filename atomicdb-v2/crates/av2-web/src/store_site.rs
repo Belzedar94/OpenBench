@@ -35,6 +35,8 @@ use std::sync::Arc;
 mod live;
 /// What players say of endgames.
 mod notes;
+/// The proofs that people click through.
+mod shelf;
 pub use live::{CatalogueEntry, Census, ReachRow, catalogue_entries, measure_census, measure_reach};
 pub use notes::NoteRules;
 
@@ -167,6 +169,9 @@ pub struct StoreSite {
     /// The positions with an accepted proof, and the last event read: tens of
     /// thousands, and a page asks for them at every position inside one.
     proved: std::sync::RwLock<(i64, std::collections::HashSet<PosId>)>,
+    /// The proofs somebody clicks through now, and the tables their lines end in.
+    shelf: Arc<shelf::Shelf>,
+    tables: Option<shelf::Tables>,
 }
 
 /// (key, route, fallback) -> (when computed, label).
@@ -483,6 +488,8 @@ impl StoreSite {
             endings: None,
             notes: None,
             proved: Default::default(),
+            shelf: Default::default(),
+            tables: None,
         }
     }
 
@@ -524,6 +531,12 @@ impl StoreSite {
             }
         };
         Some(if white_moves { v } else { -v })
+    }
+
+    /// The Syzygy tables that uploaded proofs may end in (`proof/<key>/`).
+    pub fn with_tables(mut self, tables: av2_tb::Tablebases) -> StoreSite {
+        self.tables = Some(Arc::new(tables));
+        self
     }
 
     /// The finished tables of endings, for `endgames/`.
@@ -1639,6 +1652,47 @@ impl SiteRead for StoreSite {
 
     fn endings(&self) -> Option<&av2_tb::endings::Endings> {
         self.endings.as_ref()
+    }
+
+    fn proof_head(&self, key: &str) -> Option<ProofHead> {
+        let e = self.meta.as_ref()?.accepted_proof(key).ok().flatten()?;
+        let number = |k: &str| e.payload.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
+        let positions = number("positions");
+        Some(ProofHead {
+            fen: self.reader.read(|v| v.fen(Self::lookup(v, key)?))?,
+            white_wins: e.payload.get("attacker").and_then(|v| v.as_str()) == Some("WHITE"),
+            moves: number("moves"),
+            tables: number("tablebases") > 0,
+            positions,
+            small: positions <= shelf::MOST,
+        })
+    }
+
+    fn proof_look(&self, key: &str, play: &[&str]) -> ProofLook {
+        let no = |why: &str| ProofLook::No(why.into());
+        let event = self.meta.as_ref().and_then(|m| m.accepted_proof(key).ok().flatten());
+        let number = |k: &str| event.as_ref()?.payload.get(k)?.as_u64();
+        let Some(blob) = number("proof_blob") else { return no("There is no proof of this position.") };
+        if number("positions").unwrap_or(0) > shelf::MOST {
+            return no("This proof is too large to open here.");
+        }
+        let reader = self.reader.clone();
+        let proof = match self.shelf.open(blob, self.tables.clone(), move || reader.read(|v| v.blob(av2_model::BlobRef(blob)))) {
+            shelf::Opened::Here(proof) => proof,
+            shelf::Opened::Soon => return ProofLook::Soon,
+            shelf::Opened::Never(_) => return no("This proof cannot be opened here. You can still download it."),
+        };
+        let mut seen = ProofSeen { fen: proof.root_fen(), ..Default::default() };
+        let Some(mut at) = proof.see(&seen.fen) else { return no("This proof cannot be opened here. You can still download it.") };
+        for mv in play {
+            let Some(m) = at.moves.into_iter().find(|m| m.uci == *mv) else { return no("The proof does not have this line.") };
+            let Some(next) = proof.see(&m.fen) else { return no("The proof does not have this line.") };
+            seen.line.push(m.san);
+            (seen.fen, at) = (m.fen, next);
+        }
+        (seen.winner_to_move, seen.length, seen.table) = (at.winner_to_move, at.length, at.table);
+        seen.moves = at.moves.into_iter().map(|m| ProofMove { uci: m.uci, san: m.san, length: m.length }).collect();
+        ProofLook::Seen(seen)
     }
     fn mate_line(&self, key: &str, play: &str) -> Vec<LineStep> {
         let steps = self.reader.read(|v| Self::lookup(v, key).map(|id| mate_line(v, id))).unwrap_or_default();
@@ -3064,14 +3118,8 @@ pub(crate) mod tests {
             (5, 3, [Status::WhiteWin, Status::WhiteWin, Status::WhiteWin]),
             (6, 2, [Status::Unknown, Status::WhiteWin, Status::WhiteWin]),
         ] {
-            let op = MetaOp::Note {
-                account: "jean".into(),
-                key: below.clone(),
-                result: "WHITE_WIN".into(),
-                sure,
-                tags: vec![],
-                why: "".into(),
-            };
+            let op =
+                MetaOp::Note { account: "jean".into(), key: below.clone(), result: "WHITE_WIN".into(), sure, tags: vec![], why: "".into() };
             p.apply_frame(seq, &[Meta::new(seq as i64, op).to_fact()]).unwrap();
             p.commit().unwrap();
             assert_eq!(kept.explorer(&start, &[]).unwrap().notes.and_then(|n| n.levels), Some(want));
@@ -3313,6 +3361,58 @@ pub(crate) mod tests {
         assert_eq!(above(nf3), Some(ProofAbove { key: start, plies: 1, file: ProofFile { bytes: 1_240, positions: 9 } }));
         assert_eq!(above(e3), None, "White's proof goes through 1. Nf3");
         assert_eq!(above(root), None, "it has its own");
+        done((site, reader), s, dir);
+    }
+
+    /// math_god and jean_heibig, 31-Dec-2026: the proof of a position opens on
+    /// its own page and plays on from every move of it.
+    #[test]
+    fn a_proof_opens_and_plays_on() {
+        let (mut s, dir) = store();
+        let reader = s.reader();
+        let file = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../av2-prepare/tests/fixtures/provari/turned-v3.pvr")).unwrap();
+        let head: serde_json::Value = serde_json::from_slice(file.split(|b| *b == b'\n').next().unwrap()).unwrap();
+        let fen = av2_chess::canonical_fen(head["root"].as_str().unwrap());
+        let mut b = s.batch();
+        b.create(av2_chess::key_of(&fen).fingerprint(), Some(&fen), av2_model::Core::default()).unwrap();
+        let blob = b.put_blob(&file).unwrap();
+        s.commit(b, &[]).unwrap();
+        let key = Key::of_canonical_fen(&fen).to_hex();
+        let (db, c) = meta_db(&dir);
+        let mut payload = serde_json::json!({"account": "amy", "outcome": "closed", "attacker": "WHITE", "moves": 8, "tablebases": 0,
+                                             "positions": 249, "proof_blob": blob.0});
+        let add = "INSERT INTO db_event(ts, kind, key, payload) VALUES (1, 'PROVARI_ACCEPTED', ?1, ?2)";
+        c.execute(add, (&key, payload.to_string())).unwrap();
+        let site = StoreSite::new(s.reader(), None, None).with_meta(Arc::new(MetaReader::open(&db).unwrap()));
+        let h = site.proof_head(&key).unwrap();
+        assert_eq!((h.white_wins, h.moves, h.tables, h.positions, h.small), (true, 8, false, 249, true));
+        let look = |play: &[&str]| {
+            for _ in 0..600 {
+                match site.proof_look(&key, play) {
+                    ProofLook::Soon => std::thread::sleep(std::time::Duration::from_millis(50)),
+                    ProofLook::Seen(v) => return Ok(v),
+                    ProofLook::No(why) => return Err(why),
+                }
+            }
+            panic!("never opened")
+        };
+        let mut line: Vec<String> = Vec::new();
+        loop {
+            let v = look(&line.iter().map(String::as_str).collect::<Vec<_>>()).unwrap();
+            assert_eq!(v.line.len(), line.len());
+            assert_eq!(v.winner_to_move, line.len() % 2 == 0);
+            let Some(m) = v.moves.first() else { break };
+            line.push(m.uci.clone());
+        }
+        assert!((2..=15).contains(&line.len()), "{line:?}");
+        assert!(look(&["a1a1"]).is_err_and(|e| e.contains("this line")));
+        assert!(matches!(site.proof_look(&site.root_key(), &[]), ProofLook::No(_)));
+        // One that is too large is not even read.
+        payload["positions"] = 1_000_001.into();
+        c.execute(add, (&key, payload.to_string())).unwrap();
+        drop(c);
+        assert!(!site.proof_head(&key).unwrap().small);
+        assert!(look(&[]).is_err_and(|e| e.contains("too large")));
         done((site, reader), s, dir);
     }
 

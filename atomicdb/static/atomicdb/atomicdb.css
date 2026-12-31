@@ -5144,6 +5144,15 @@ a.cq-head:hover b { color: var(--accent); }
 .eg-moves button:hover, .eg-moves button:focus-visible { background: var(--surface-2); color: var(--ink-strong); }
 .eg-moves i { flex: none; width: .62rem; aspect-ratio: 1; border-radius: 50%; background: var(--dot); }
 @media (max-width: 900px) { .eg, .eg-all { grid-template-columns: minmax(0, 1fr); gap: 1.2rem; } .eg-still { position: static; max-width: 340px; } }
+/* Click through a proof (math_god and jean_heibig, 31-Dec-2026): proof/<key>/ and proof-walk.js. */
+.eg-board .pw-last { box-shadow: inset 0 0 0 100px rgb(200 170 60 / .28); }
+.pw-line { min-height: 1.6em; margin: .7rem 0 1.1rem; color: var(--ink-muted); line-height: 1.75; }
+.pw-line button { padding: 0 .15rem; border: 0; border-radius: 3px; background: none; color: var(--ink); font: inherit; cursor: pointer; }
+.pw-line button:hover, .pw-line button:focus-visible { background: var(--surface-2); color: var(--ink-strong); }
+.pw-line [aria-current] { color: var(--ink-strong); font-weight: 600; }
+.eg .pw-what { min-height: 1.3em; margin: 0 0 .35rem; }
+.pw-moves button { justify-content: space-between; }
+.pw-moves span { color: var(--ink-muted); font-variant-numeric: tabular-nums; }
 /* Its tab next to the moves of a position. */
 .moves-tabs { display: flex; gap: 1.2rem; margin-bottom: .45rem; }
 .moves-tabs button { font: inherit; font-size: .9rem; padding: .2rem 0 .3rem; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--ink-muted); cursor: pointer; }

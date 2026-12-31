@@ -23,6 +23,7 @@ pub mod lite;
 pub mod map;
 pub mod milestones;
 pub mod notes;
+pub mod proof_walk;
 pub mod queue;
 pub mod root_chart;
 pub mod roots;

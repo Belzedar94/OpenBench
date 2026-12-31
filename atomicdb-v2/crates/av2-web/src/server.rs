@@ -34,7 +34,7 @@ use crate::pages::{
     self, Page,
     shell::{Assets, Identity, Rendered, User},
 };
-use crate::read::{PageKind, SiteRead};
+use crate::read::{PageKind, ProofLook, SiteRead};
 use crate::write::{MetaWrite, QueueAnswer, QueueWrite, SiteWrite, WriteError};
 use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, State};
@@ -1232,6 +1232,45 @@ async fn endgames_look(State(s): State<Shared>, Query(q): Query<HashMap<String, 
     }
 }
 
+/// `proof/<key>/`: click through an uploaded proof; `?play=` begins after
+/// these moves.
+async fn proof_walk(
+    State(s): State<Shared>,
+    Path(key): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+    h: HeaderMap,
+    uri: Uri,
+) -> Response<Body> {
+    fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
+        match s.site.proof_head(r.param(0)) {
+            Some(p) => (pages::proof_walk::one(r.param(0), &p, r.query.get("play").map_or("", String::as_str)), StatusCode::OK),
+            None => (pages::missing(Some("There is no proof of this position.")), StatusCode::NOT_FOUND),
+        }
+    }
+    let route = Route { kind: PageKind::Proofs, render, output: Output::Html, policy: Policy::Fresh };
+    serve(&s, &h, &uri, route, req(&uri, q, vec![key]))
+}
+
+/// Moves of a line in a proof: no mate of the site is as long.
+const PROOF_LINE_MOST: usize = 400;
+
+/// `proof/<key>/look/?play=`: what the proof plays after these moves.  202
+/// while the proof is being unpacked: most are ready within the wait here.
+async fn proof_look(State(s): State<Shared>, Path(key): Path<String>, Query(q): Query<HashMap<String, String>>) -> Response<Body> {
+    let play: Vec<&str> = q.get("play").map_or("", String::as_str).split(',').filter(|m| !m.is_empty()).collect();
+    if play.len() > PROOF_LINE_MOST {
+        return json_response(StatusCode::BAD_REQUEST, serde_json::json!({"error": "This line is too long."}));
+    }
+    for _ in 0..30 {
+        match s.site.proof_look(&key, &play) {
+            ProofLook::Seen(v) => return json_response(StatusCode::OK, pages::proof_walk::look_json(&v)),
+            ProofLook::No(why) => return json_response(StatusCode::NOT_FOUND, serde_json::json!({"error": why})),
+            ProofLook::Soon => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
+        }
+    }
+    json_response(StatusCode::ACCEPTED, serde_json::json!({"wait": true}))
+}
+
 /// v1 `api/live-request/<key>/`: `{"live": false}` when nothing is in
 /// flight, else the sentence and chip.
 async fn live_request(State(s): State<Shared>, Path(key): Path<String>) -> impl IntoResponse {
@@ -1850,6 +1889,8 @@ pub fn router(state: Shared) -> Router {
         .route("/atomicdb/lite/", get(lite))
         .route("/atomicdb/milestones/", get(milestones))
         .route("/atomicdb/proofs/", get(proofs))
+        .route("/atomicdb/proof/{key}/", get(proof_walk))
+        .route("/atomicdb/proof/{key}/look/", get(proof_look))
         .route("/atomicdb/proofs/{user}/", get(proofs))
         .route("/atomicdb/campaigns/", get(campaigns))
         .route("/atomicdb/notifications/", get(notifications))

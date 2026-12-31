@@ -14,9 +14,11 @@
 //! the positions as the lines meet them, each on its own.
 //!
 //! [`Walked::list`] then gives the positions from the root down, breadth
-//! first, up to a number of positions with the winner to move.
+//! first, up to a number of positions with the winner to move, and
+//! [`Walked::see`] what the proof plays from one of them.
 
 use shakmaty::fen::Fen;
+use shakmaty::san::SanPlus;
 use shakmaty::variant::Atomic;
 use shakmaty::{CastlingMode, Color, EnPassantMode, KnownOutcome, Move, MoveList, Outcome, Position, PositionError, Role, Setup, Square};
 use std::cmp::Reverse;
@@ -96,6 +98,30 @@ pub struct Listing {
     pub winner_rows: usize,
     /// Every position of the proof is listed.
     pub complete: bool,
+}
+
+/// What a proof plays from one position ([`Walked::see`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Seen {
+    pub winner_to_move: bool,
+    /// Winner moves to the end of the proof, at most.
+    pub length: u32,
+    /// The tablebases decide this position: the proof ends here.
+    pub table: bool,
+    /// The winner's move, or every reply, the longest first.  None where the
+    /// proof ends.
+    pub moves: Vec<Played>,
+}
+
+/// One move of [`Seen`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Played {
+    pub uci: String,
+    pub san: String,
+    /// The position after it, with its counters.
+    pub fen: String,
+    /// Winner moves to the end after it.
+    pub length: u32,
 }
 
 struct Header {
@@ -302,11 +328,16 @@ fn through(next: &Atomic, holds: u32) -> u32 {
     if next.halfmoves() == 0 { LAST_COUNTER } else { holds.saturating_sub(1) }
 }
 
+/// Did the move to `next` win the game for `winner`?
+fn won_at_once(winner: Color, next: &Atomic, check: bool) -> bool {
+    // Only a check mates: the replies of other positions are not listed.
+    let moves = if check { next.legal_moves().len() } else { 1 };
+    game(next, moves) == Game::Won(winner)
+}
+
 impl Walker<'_> {
     fn won_at_once(&self, next: &Atomic, check: bool) -> bool {
-        // Only a check mates: the replies of other positions are not listed.
-        let moves = if check { next.legal_moves().len() } else { 1 };
-        game(next, moves) == Game::Won(self.attacker)
+        won_at_once(self.attacker, next, check)
     }
 
     fn open(&self, pos: &Atomic, moves: usize) -> bool {
@@ -512,6 +543,62 @@ impl Walked {
         Some(Step { mv: s.mv.map(|m| moved(m, |sq| turned.back(sq))), ..*s })
     }
 
+    /// The position the proof is of.
+    pub fn root_fen(&self) -> String {
+        show(&self.root)
+    }
+
+    fn attacker(&self) -> Color {
+        if self.attacker_white { Color::White } else { Color::Black }
+    }
+
+    /// The step of a position with the winner to move that a line of the
+    /// proof can reach: also the wins at once, which a proof does not write
+    /// down below a check that wins in two.
+    fn wins(&self, pos: &Atomic) -> Option<Step> {
+        self.step(pos).or_else(|| {
+            let ends = |m: &Move| {
+                let next = after(pos, *m);
+                let check = next.is_check();
+                won_at_once(self.attacker(), &next, check)
+            };
+            let mv = in_order(pos).into_iter().find(ends)?;
+            Some(Step { length: 1, holds: LAST_COUNTER, how: How::AtOnce, mv: Some(mv) })
+        })
+    }
+
+    /// What the proof plays from a position: the winner's move, or every
+    /// reply with the moves that are left after it.  `None` for a position it
+    /// says nothing of.
+    pub fn see(&self, fen: &str) -> Option<Seen> {
+        let fen: Fen = fen.parse().ok()?;
+        let pos: Atomic = fen.into_position(CastlingMode::Standard).or_else(PositionError::ignore_too_much_material).ok()?;
+        let played = |m: Move, length: u32| {
+            let next = after(&pos, m);
+            Played { uci: uci(m), san: SanPlus::from_move(pos.clone(), m).to_string(), fen: show(&next), length }
+        };
+        if pos.turn() == self.attacker() {
+            let step = self.wins(&pos)?;
+            let moves = step.mv.map(|m| played(m, step.length - 1)).into_iter().collect();
+            return Some(Seen { winner_to_move: true, length: step.length, table: step.how == How::Table, moves });
+        }
+        let replies = in_order(&pos);
+        let seen = |length, table, moves| Some(Seen { winner_to_move: false, length, table, moves });
+        if game(&pos, replies.len()) == Game::Won(self.attacker()) {
+            return seen(0, false, Vec::new());
+        }
+        let left: Option<Vec<Played>> = replies.into_iter().map(|m| Some(played(m, self.wins(&after(&pos, m))?.length))).collect();
+        match left {
+            Some(mut moves) if !moves.is_empty() => {
+                moves.sort_by_key(|p| Reverse(p.length));
+                seen(moves[0].length, false, moves)
+            }
+            // A line ends in the tables with either side to move.
+            _ if pos.board().occupied().count() <= self.tablebases && !pos.castles().any() => seen(0, true, Vec::new()),
+            _ => None,
+        }
+    }
+
     /// Distinct positions with the winner to move; images count as one in
     /// version 3.
     pub fn distinct(&self) -> usize {
@@ -525,8 +612,7 @@ impl Walked {
     pub fn list(&self, most: usize) -> Listing {
         let mut l =
             Lister { walked: self, at: HashMap::new(), queue: VecDeque::new(), out: Listing { complete: true, ..Listing::default() } };
-        let attacker = if self.attacker_white { Color::White } else { Color::Black };
-        if self.root.turn() == attacker {
+        if self.root.turn() == self.attacker() {
             l.winner(self.root.clone());
         } else {
             l.loser(&self.root);
