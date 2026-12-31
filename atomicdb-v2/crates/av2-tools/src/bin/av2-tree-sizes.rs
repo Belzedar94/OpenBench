@@ -106,6 +106,12 @@
 //! target fen`: the positions above the target that its proof closes too, and
 //! the target's value, pieces and open replies.
 //!
+//! With `--above` (Max, 31-Dec-2026: "if it says +25 or more, give provari 10 s
+//! first") a line for every key on standard input with what the positions
+//! above say of it by their own searches: `line`, the value of its move in the
+//! last search of a position with White to move; `least`, the own eval of the
+//! positions with Black to move, who has a reply at least as good as this one.
+//!
 //! With `--known DIR` (Max, 30-Dec-2026: "send the solved positions below that
 //! position") standard input has `key` or `key b` (Black wins) a line; the
 //! file `DIR/key.txt` gets the solved positions below it that its side wins,
@@ -1401,6 +1407,33 @@ fn lone(v: &View<'_>) {
     }
 }
 
+/// The value of `mv` in the last search of `id`, from White's side.
+fn line_of(v: &View<'_>, id: PosId, mv: &str) -> Option<i32> {
+    let blob = v.ext(id).filter(|e| !e.analysis.is_none()).and_then(|e| v.blob(e.analysis))?;
+    let lines: serde_json::Value = serde_json::from_slice(&blob).ok()?;
+    let line = lines.as_array()?.iter().find(|l| l["move"].as_str() == Some(mv) && !l["prior_pass"].as_bool().unwrap_or(false))?;
+    line["eval_cp"].as_f64().map(|x| x as i32).or_else(|| line["mate"].as_i64().map(|m| if m > 0 { 10_000 } else { -10_000 }))
+}
+
+/// `--above`: a line for one position.
+fn above(v: &View<'_>, id: PosId) -> serde_json::Value {
+    let (mut up, mut line, mut least) = (Vec::new(), None::<i32>, None::<i32>);
+    v.parents(id, &mut up);
+    for p in up.iter().filter(|p| p.0 < v.len() && v.ext(**p).is_some_and(|x| x.visits > 0)) {
+        if v.core(*p).black_to_move() {
+            least = least.max(v.core(*p).eval().map(i32::from));
+        } else {
+            for e in replies(v, *p).iter().filter(|e| e.child == id) {
+                line = line.max(line_of(v, *p, &e.mv.to_uci()));
+            }
+        }
+    }
+    let (c, x) = (v.core(id), v.ext(id));
+    json!({"id": id.0, "black": c.black_to_move(), "status": c.status().v1(), "how": c.closure().v1(), "own": c.eval(), "mate": c.mate(),
+        "visits": x.as_ref().map_or(0, |x| x.visits), "nodes": x.as_ref().map_or(0, |x| x.nodes_invested), "line": line, "least": least,
+        "fen": v.fen(id)})
+}
+
 /// `--known`.
 fn known(v: &View<'_>, dir: &std::path::Path, cap: usize) {
     use std::io::Write;
@@ -1449,6 +1482,14 @@ fn main() {
         for key in std::io::stdin().lines().map_while(Result::ok) {
             if let Some(id) = Fingerprint::from_hex(key.trim()).ok().and_then(|f| v.lookup(&f)) {
                 println!("{} {}", key.trim(), sisters(&v, id));
+            }
+        }
+        return;
+    }
+    if a.flag("above") {
+        for key in std::io::stdin().lines().map_while(Result::ok) {
+            if let Some(id) = Fingerprint::from_hex(key.trim()).ok().and_then(|f| v.lookup(&f)) {
+                println!("{} {}", key.trim(), above(&v, id));
             }
         }
         return;
