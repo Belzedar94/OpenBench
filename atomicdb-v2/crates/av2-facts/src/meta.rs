@@ -291,6 +291,25 @@ pub enum MetaOp {
         status: String,
         on: bool,
     },
+    /// What a player says of an endgame (jean_heibig, 29-Dec-2026): the
+    /// `result` (v1 status word), how `sure` (3 provable, 2 confident,
+    /// 1 intuition), and why.  One note per account and position, written
+    /// again when it changes.  The evals, mates and counts never read it.
+    Note {
+        account: String,
+        key: String,
+        result: String,
+        sure: u8,
+        #[serde(default)]
+        tags: Vec<String>,
+        #[serde(default)]
+        why: String,
+    },
+    /// The account takes its note back.
+    NoteGone {
+        account: String,
+        key: String,
+    },
     /// The value and status a followed position has now, for the bells of
     /// the accounts that follow it.  The server logs it when it changed
     /// enough for one of them.

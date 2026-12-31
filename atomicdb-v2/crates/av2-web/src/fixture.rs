@@ -8,6 +8,7 @@
 //! simplest faithful way and says so (request ladder, summaries).
 
 use crate::format::thousands;
+use crate::pages::notes::{MAX_MEN, ending, men, own_tags, takes};
 use crate::read::*;
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -184,6 +185,31 @@ pub struct FixtureSite {
     notices_read: AtomicU64,
     /// `AV2_ENDGAMES_DIR`, to look at the page.
     endings: Option<av2_tb::endings::Endings>,
+}
+
+/// The endgame of the sample, with the notes of two players.
+fn sample_notes(fen: &str) -> Option<NotesView> {
+    let row = |account: &str, result, sure, right, why: &str| NoteRow {
+        account: account.into(),
+        result,
+        sure,
+        tags: vec!["Pawn race".into()],
+        why: why.into(),
+        right: Some(right),
+    };
+    (men(fen) <= MAX_MEN).then(|| NotesView {
+        ask: true,
+        next: true,
+        ending: ending(fen),
+        tags: own_tags(fen),
+        levels: Some([Status::Unknown, Status::Draw, Status::Draw]),
+        flag: false,
+        visitors: [3, 1, 0],
+        rows: vec![
+            row("Rookie", Status::Draw, 2, (14, 12), "Only ...h4 holds. Both sides get a queen, and every other move loses the race."),
+            row("Fusebox", Status::WhiteWin, 1, (5, 3), "White gets the queen one move earlier."),
+        ],
+    })
 }
 
 impl FixtureSite {
@@ -391,6 +417,7 @@ impl SiteRead for FixtureSite {
             })
             .collect();
         Some(ExplorerView {
+            notes: sample_notes(&p.fen),
             proof_file: None,
             proof_above: None,
             best_line: vec![],
@@ -418,45 +445,6 @@ impl SiteRead for FixtureSite {
             rows,
             pos,
         })
-    }
-
-    /// One ply of the map (the home page's board), of the positions here.
-    fn conquest(&self, key: &str, route: &[String]) -> Option<serde_json::Value> {
-        let (line, end) = self.line(route)?;
-        let p = self.positions.get(if key == "line" { end.as_str() } else { key })?;
-        let side = if p.fen.split(' ').nth(1) == Some("b") { -1 } else { 1 };
-        let won = |s: Status| match s {
-            Status::Unknown => "",
-            Status::WhiteWin => "white",
-            Status::BlackWin => "black",
-            Status::Draw => "draw",
-        };
-        let kid = |m: &FxMove| {
-            Some(HomeNode {
-                uci: m.uci.clone(),
-                san: m.san.clone(),
-                key: m.key.clone(),
-                fen: self.positions.get(&m.key)?.fen.clone(),
-                won: won(m.status).into(),
-                cp: m.score.filter(|_| !m.status.is_closed()).map(|s| s * side),
-                mate: m.mate.as_ref().and_then(|v| v.as_i64()).map(|n| n.unsigned_abs() as u32),
-                name: self.opening_of(&m.key),
-                ..Default::default()
-            })
-        };
-        let at = HomeNode {
-            key: p.key.clone(),
-            fen: p.fen.clone(),
-            won: won(p.status).into(),
-            cp: p.score.filter(|_| !p.status.is_closed()).map(|s| s * side),
-            name: self.opening_of(&p.key),
-            kids: p.moves.iter().filter_map(kid).collect(),
-            ..Default::default()
-        };
-        let mut v = serde_json::to_value(at).ok()?;
-        let step = |s: &LineStep| serde_json::json!({"uci": s.uci, "san": s.san, "key": s.key, "name": self.opening_of(&s.key)});
-        v["line"] = line.iter().map(step).collect();
-        Some(v)
     }
 
     fn roots(&self) -> RootsView {
@@ -526,7 +514,6 @@ impl SiteRead for FixtureSite {
 
     fn home(&self) -> HomeView {
         let mut h = self.home.clone();
-        h.start = HomeNode::start(self);
         h.set_solved(&self.roots.openings);
         let r = self.roots();
         h.today = TodayNews::pick(r.positions.iter().chain(&r.openings));
@@ -769,6 +756,7 @@ impl SiteRead for FixtureSite {
             due: 512_000_000,
             improve: 512_000_000,
             completed_max: Some(128_000_000),
+            small: false,
             own: mine.then_some(OwnRequest {
                 task_id: 4242,
                 can_move: true,
@@ -821,6 +809,23 @@ impl SiteRead for FixtureSite {
             r.fen = f.into();
         }
         rows
+    }
+
+    fn takes_note(&self, key: &str) -> bool {
+        self.positions.get(key).is_some_and(|p| !p.status.is_closed() && takes(&p.fen))
+    }
+
+    fn noted(&self, _key: &str, account: &str) -> bool {
+        account == "t:oldvisitor-0123456789"
+    }
+
+    fn next_note(&self, after: &str, _user: &str) -> Option<String> {
+        self.positions.iter().find(|(k, p)| *k != after && self.takes_note(k) && men(&p.fen) <= MAX_MEN).map(|(k, _)| k.clone())
+    }
+
+    fn note_flags(&self) -> Vec<(String, String)> {
+        let shown = self.positions.iter().filter(|(k, p)| crate::pages::notes::on() && self.takes_note(k) && men(&p.fen) <= MAX_MEN);
+        shown.take(1).map(|(k, p)| (k.clone(), ending(&p.fen))).collect()
     }
 
     fn shown_value(&self, key: &str) -> Option<(Option<i32>, Status)> {

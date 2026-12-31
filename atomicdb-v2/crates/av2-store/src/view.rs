@@ -122,6 +122,13 @@ impl<'a> View<'a> {
         self.maps.ctl(off)
     }
 
+    /// Goes up when a position opens and down when one closes ([`C_OPEN`]):
+    /// the difference between two readings is how the number of open
+    /// positions changed.
+    pub fn open_counter(&self) -> i64 {
+        self.counter(C_OPEN) as i64
+    }
+
     #[inline]
     pub fn core_bytes(&self, id: u64) -> Option<&'a [u8]> {
         self.maps.f(F_CORE).get(id * CORE_SIZE as u64, CORE_SIZE)

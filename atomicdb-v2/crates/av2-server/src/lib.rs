@@ -9,6 +9,7 @@
 //! (`av2-web`).  They plug in as producers of inputs and as readers.  The
 //! relational projection runs beside the writer (`projection.rs`).
 
+pub mod admin_file;
 pub mod alice;
 #[cfg(feature = "api")]
 pub mod api;
@@ -19,16 +20,14 @@ pub mod descriptions;
 pub mod door;
 pub mod entropy_touch;
 pub mod explain;
-pub mod follow;
 pub mod http;
-pub mod ladder_backfill;
 pub mod new_net;
 pub mod landing;
 pub mod line_trial;
+pub mod listen;
 pub mod maintenance;
 pub mod measure;
 pub mod metrics;
-pub mod mirror;
 pub mod moderation;
 pub mod people;
 pub mod perf;
@@ -36,11 +35,9 @@ pub mod pipeline;
 pub mod projection;
 pub mod proof_rebuild;
 pub mod queue_clear;
-pub mod reconcile;
 pub mod recovery;
 pub mod reland;
 pub mod restart;
-pub mod seeds;
 pub mod selector;
 pub mod site_door;
 pub mod stub;

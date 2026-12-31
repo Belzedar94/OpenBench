@@ -294,7 +294,7 @@ mod tests {
         let prio = CommitsMidBuild { store: std::cell::RefCell::new(store), calls: std::cell::Cell::new(0) };
         let path = d.path().join("map.json.gz");
         let svc = MapService::new(path.clone(), "sha".into());
-        let queue: SharedQueue = Arc::new(RwLock::new(super::super::QueueCopy::default()));
+        let queue: SharedQueue = Arc::new(av2_queue::Published::new(super::super::QueueCopy::default()));
         let b = svc.build_once_and_publish(&reader, &queue, &prio, "2026-12-06T05:30:00.000000Z", None).unwrap();
         // The build asked for the root's priority once: one pass, not a
         // second one after the batch it caused.

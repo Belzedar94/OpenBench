@@ -257,6 +257,9 @@ const EVAL_NEG: u8 = 2;
 /// `eval_cp` is neither: it follows.
 const EVAL_OWN: u8 = 4;
 const PRIOR: u8 = 8;
+/// The size of the hash table follows, which the worker writes behind how
+/// full it is (` hash 1024MB`).
+const HASH: u8 = 16;
 
 fn pack_engine_line(l: &Map<String, Value>, same: &mut Option<[u64; 5]>, o: &mut Vec<u8>) -> Option<()> {
     let mut t = l.get("raw")?.as_str()?.split(' ').peekable();
@@ -284,11 +287,15 @@ fn pack_engine_line(l: &Map<String, Value>, same: &mut Option<[u64; 5]>, o: &mut
         t.next();
     }
     let mut nums = [0u64; 5];
+    let mut hash: Option<u64> = None;
     for (n, name) in nums.iter_mut().zip(["nodes", "nps", "hashfull", "tbhits", "time"]) {
         if t.next()? != name {
             return None;
         }
         *n = plain(t.next()?)?;
+        if name == "hashfull" && t.next_if(|w| *w == "hash").is_some() {
+            hash = Some(plain(t.next()?.strip_suffix("MB")?)?);
+        }
     }
     if t.next()? != "pv" {
         return None;
@@ -311,6 +318,7 @@ fn pack_engine_line(l: &Map<String, Value>, same: &mut Option<[u64; 5]>, o: &mut
     f |= if pv.is_some_and(|n| n != line.len()) { SHORT_PV } else { 0 };
     g |= if mate && l.get("mate")?.as_i64()? != v { MATE_NEG } else { 0 };
     g |= if l.contains_key("prior_pass") { PRIOR } else { 0 };
+    g |= if hash.is_some() { HASH } else { 0 };
     let (eval, own) = (l.get("eval_cp")?.as_i64()?, if mate { mate_cp(v) } else { v });
     g |= match eval {
         e if e == own => 0,
@@ -327,6 +335,9 @@ fn pack_engine_line(l: &Map<String, Value>, same: &mut Option<[u64; 5]>, o: &mut
     put_i(o, v);
     if f & SAME == 0 {
         nums.iter().for_each(|&n| put(o, n));
+    }
+    if let Some(h) = hash {
+        put(o, h);
     }
     if g & EVAL_OWN != 0 {
         put_i(o, eval);
@@ -353,6 +364,7 @@ fn unpack_lines(r: &mut Rd<'_>, pg: bool, o: &mut String) -> Option<()> {
                 *n = r.num()?;
             }
         }
+        let hash = if g & HASH != 0 { format!(" hash {}MB", r.num()?) } else { String::new() };
         let own = if f & MATE != 0 { mate_cp(v) } else { v };
         let eval = match g & (EVAL_NEG | EVAL_OWN) {
             0 => own,
@@ -379,7 +391,7 @@ fn unpack_lines(r: &mut Rd<'_>, pg: bool, o: &mut String) -> Option<()> {
             let o = w.key("raw");
             let _ = write!(
                 o,
-                "\"info depth {depth} seldepth {seldepth} multipv {multipv} score {} {v}{} nodes {} nps {} hashfull {} tbhits {} time {} pv ",
+                "\"info depth {depth} seldepth {seldepth} multipv {multipv} score {} {v}{} nodes {} nps {} hashfull {}{hash} tbhits {} time {} pv ",
                 if f & MATE != 0 { "mate" } else { "cp" },
                 match f & (LOWER | UPPER) {
                     0 => "",
@@ -582,7 +594,10 @@ mod tests {
 
     #[test]
     fn every_layout_comes_back_exactly_and_smaller() {
-        for (t, tag) in [(NEW, LINES), (PG, LINES_PG), (PASS, PASSES), (PASS_PG, PASSES_PG), ("e2e4 e7e5 g7g8q", LINE)] {
+        let sized = NEW.replace("hashfull 997", "hashfull 997 hash 1024MB");
+        for (t, tag) in
+            [(NEW, LINES), (sized.as_str(), LINES), (PG, LINES_PG), (PASS, PASSES), (PASS_PG, PASSES_PG), ("e2e4 e7e5 g7g8q", LINE)]
+        {
             let p = pack(t.as_bytes()).unwrap_or_else(|| panic!("not packed: {t}"));
             assert_eq!(p[0], tag);
             assert_eq!(String::from_utf8(unpack(&p).unwrap()).unwrap(), t);
@@ -598,6 +613,7 @@ mod tests {
             NEW.replace("\"a8a7\"]", "\"a8a6\"]"),
             NEW.replace("depth 28", "depth 028"),
             NEW.replace("nps", "wdl 1 2 3 nps"),
+            NEW.replace("hashfull 997", "hashfull 997 hash 1024"),
             NEW.replace("\"prior_pass\":true", "\"prior_pass\":false"),
             NEW.replace("\"_budget\"", "\"_extra\":1,\"_budget\""),
             PASS.replace("+00:00", "+01:00"),

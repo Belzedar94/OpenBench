@@ -1121,22 +1121,25 @@ fn the_held_list_follows_the_tree() {
     assert_eq!(QueueState::restore(&h.q.snapshot()).unwrap().digest(), h.q.digest());
 }
 
-// ------------------------------------------------------------ the main lines the new net has not searched
+// ------------------------------------------------------------ the main lines that end in an eval of the old net
 
-/// White at `root` (searched by the new net) with three moves: `best`
-/// (Black, old net, 128M), `near` 40 worse (Black, never searched) and `off`
-/// 60 worse.  After `best` Black has `quiet` (the best reply, never
-/// searched), `done` 30 worse (new net), `bad` 80 worse and `blank` (no eval).
+/// White at `root` (new net) with `best`, `near` 40 worse and `far` 160
+/// worse, all searched by the old net.  After `best` (its search shows 300 and
+/// 440) Black has `quiet` (300), `wide` (440), `bad` (460) and `blank` (no
+/// eval), never searched, `done` (330, new net) and `old` (320, old net); each
+/// of these two has a best move and one 10 worse, never searched.  After
+/// `near` (260 and 380) Black has `low` (260), `high` (380) and `none`.
 struct MainTree {
     g: G,
     root: u64,
     best: u64,
-    near: u64,
-    off: u64,
     quiet: u64,
-    done: u64,
-    bad: u64,
+    wide: u64,
     blank: u64,
+    after_old: u64,
+    low: u64,
+    high: u64,
+    none: u64,
 }
 
 fn new_net(g: &mut G, pos: u64, eval: i16) {
@@ -1148,25 +1151,41 @@ fn new_net(g: &mut G, pos: u64, eval: i16) {
 fn main_tree() -> MainTree {
     let mut g = G::new();
     let seen = |eval: i16, black: bool| P { eval: Some(eval), black, visits: 1, nodes: ONCE, ..Default::default() };
+    let fresh = |eval: i16, black: bool| P { eval: Some(eval), black, ..Default::default() };
+    let shown = |first: i16, last: i16| {
+        Some(json!([
+            {"move": "e8d8", "eval_cp": first, "pv": ["e8d8"], "_budget": ADOPT_BUDGET},
+            {"move": "e8d7", "eval_cp": last, "pv": ["e8d7"], "_budget": ADOPT_BUDGET},
+        ]))
+    };
     let root = g.pos(seen(300, false));
-    let shown = json!([{"move": "e8d8", "eval_cp": 300, "pv": ["e8d8"], "_budget": ADOPT_BUDGET}]);
-    let best = g.pos(P { analysis: Some(shown), ..seen(300, true) });
-    let near = g.pos(P { eval: Some(260), black: true, ..Default::default() });
-    let off = g.pos(P { eval: Some(240), black: true, ..Default::default() });
-    let quiet = g.pos(P { eval: Some(300), ..Default::default() });
-    let done = g.pos(seen(330, false));
-    let bad = g.pos(seen(380, false));
-    let blank = g.pos(P::default());
-    let won = g.pos(P { status: Some(Status::WhiteWin), ..Default::default() });
-    for (mv, child) in [("e1e2", best), ("e1d1", near), ("e1f1", off)] {
+    let best = g.pos(P { analysis: shown(300, 440), ..seen(300, true) });
+    let near = g.pos(P { analysis: shown(260, 380), ..seen(260, true) });
+    let far = g.pos(P { analysis: shown(140, 150), ..seen(140, true) });
+    for (mv, child) in [("e1e2", best), ("e1d1", near), ("e1f1", far)] {
         g.edge(root, mv, child);
     }
-    for (mv, child) in [("e8d8", quiet), ("e8d7", done), ("e8e7", bad), ("e8f7", blank), ("e8f8", won)] {
+    let (quiet, wide, bad) = (g.pos(fresh(300, false)), g.pos(fresh(440, false)), g.pos(fresh(460, false)));
+    let (blank, won) = (g.pos(P::default()), g.pos(P { status: Some(Status::WhiteWin), ..Default::default() }));
+    let (done, old) = (g.pos(seen(330, false)), g.pos(seen(320, false)));
+    for (mv, child) in [("e8d8", quiet), ("e8d7", wide), ("e8e7", bad), ("e8f7", blank), ("e8f8", won), ("h7h6", done), ("h7h5", old)] {
         g.edge(best, mv, child);
+    }
+    let mut below = Vec::new();
+    for (parent, eval) in [(done, 330), (old, 320)] {
+        for (mv, eval) in [("a2a3", eval), ("a2a4", eval - 10)] {
+            let child = g.pos(fresh(eval, true));
+            g.edge(parent, mv, child);
+            below.push(child);
+        }
+    }
+    let (low, high, none) = (g.pos(fresh(260, false)), g.pos(fresh(380, false)), g.pos(P::default()));
+    for (mv, child) in [("e8d8", low), ("e8d7", high), ("e8e7", none)] {
+        g.edge(near, mv, child);
     }
     new_net(&mut g, root, 300);
     new_net(&mut g, done, 330);
-    MainTree { g, root, best, near, off, quiet, done, bad, blank }
+    MainTree { g, root, best, quiet, wide, blank, after_old: below[2], low, high, none }
 }
 
 fn main_run(h: &mut H, g: &MemGraph, cfg: &RefillConfig, state: &mut RefillState) -> refill::RefillReport {
@@ -1186,37 +1205,48 @@ fn main_open(h: &H) -> Vec<u64> {
     v
 }
 
-/// The positions both sides reach with moves at most half a pawn worse, the
-/// best lines first; a search is never smaller than the one of the old net.
+/// The moves nobody searched under the evals of the old net, as long as both
+/// sides together gave away no more than the limit; the best lines first.
 #[test]
-fn the_main_lines_list_what_the_new_net_has_not_searched() {
+fn the_main_lines_list_the_moves_nobody_searched() {
     let t = main_tree();
     let mut h = H::new();
     let mut state = RefillState::default();
     let off = RefillConfig { held_root: Some(t.root), held_every: 0, ..Default::default() };
     assert_eq!(main_run(&mut h, &t.g.g, &off, &mut state).main_walked, 0, "off unless it is asked for");
-    let cfg = RefillConfig { main_every: HOUR, ..off };
+    let cfg = RefillConfig { main_every: HOUR, main_total: 150, ..off };
     let dry = main_run(&mut h, &t.g.g, &RefillConfig { dry_run: true, ..cfg.clone() }, &mut state.clone());
-    assert_eq!((dry.main_listed, dry.main_written, main_open(&h).len()), (4, 4, 0), "a dry run writes nothing");
+    assert_eq!((dry.main_listed, dry.main_written, main_open(&h).len()), (5, 5, 0), "a dry run writes nothing");
     let rep = main_run(&mut h, &t.g.g, &cfg, &mut state);
-    assert_eq!((rep.main_walked, rep.main_first, rep.main_listed, rep.main_written), (5, 2, 4, 4));
-    assert_eq!(rep.main_again, BTreeMap::from([(8_000_000, 1)]), "no ladder in this tree: its size is unknown");
-    assert_eq!(main_open(&h), [t.best, t.near, t.quiet, t.blank]);
-    assert!([t.off, t.done, t.bad].iter().all(|p| !main_open(&h).contains(p)));
+    assert_eq!((rep.main_walked, rep.main_old, rep.main_absent), (5, 3, 1), "`far` is over the limit");
+    assert_eq!((rep.main_listed, rep.main_written, rep.main_gone), (5, 5, 0));
+    // `blank` counts as 441; after `near` only `low` still fits: 40 + 120 is too much.
+    assert_eq!(main_open(&h), [t.quiet, t.wide, t.blank, t.after_old, t.low]);
     let adopt = Input::BacklogAdopt { now: h.now, account: "wolfie".into(), backlog: MAIN_LINES.into(), size: 25 };
     let Output::Adoption(o) = h.apply(adopt).output else { panic!() };
     let tasks: Vec<_> = o.task_ids.iter().map(|id| h.t(*id).clone()).collect();
-    assert_eq!((tasks.len(), tasks[3].pos), (4, t.near), "White gave something away there");
-    for task in &tasks {
-        let old = task.pos == t.best;
-        assert_eq!((task.budget > ADOPT_BUDGET, task.budget == B64), (old, !old), "{task:?}");
-        assert!(task.arm == MAIN_LINES_ARM && task.source == Source::User);
-    }
+    assert_eq!(tasks.iter().take(3).map(|t| t.pos).collect::<Vec<_>>(), [t.quiet, t.after_old, t.low], "least given away first");
+    assert_eq!(tasks.len(), 5);
+    assert!(tasks.iter().all(|t| t.budget == B64 && t.arm == MAIN_LINES_ARM && t.source == Source::User));
     assert_eq!(main_run(&mut h, &t.g.g, &cfg, &mut state).main_walked, 0, "the next walk waits for its hour");
     h.now += HOUR;
     assert_eq!(main_run(&mut h, &t.g.g, &cfg, &mut state).main_written, 0, "what waits in the queue is not listed again");
     h.q.check_invariants().unwrap();
     assert_eq!(QueueState::restore(&h.q.snapshot()).unwrap().digest(), h.q.digest());
+}
+
+/// A higher limit lists more, and what was listed stays.
+#[test]
+fn a_higher_limit_adds_lines() {
+    let t = main_tree();
+    let mut h = H::new();
+    let mut state = RefillState::default();
+    let cfg = RefillConfig { held_root: Some(t.root), held_every: 0, main_every: HOUR, main_total: 0, ..Default::default() };
+    main_run(&mut h, &t.g.g, &cfg, &mut state);
+    assert_eq!(main_open(&h), [t.quiet], "only the best line");
+    h.now += HOUR;
+    let rep = main_run(&mut h, &t.g.g, &RefillConfig { main_total: 161, ..cfg }, &mut state);
+    assert_eq!((rep.main_gone, main_open(&h).len()), (0, 8), "with `bad`, `high` and `none`");
 }
 
 /// It fills itself again: a new eval that drops brings the lines that are now
@@ -1226,27 +1256,22 @@ fn the_main_lines_follow_the_evals() {
     let mut t = main_tree();
     let mut h = H::new();
     let mut state = RefillState::default();
-    let cfg = RefillConfig { held_root: Some(t.root), held_every: 0, main_every: HOUR, ..Default::default() };
+    let cfg = RefillConfig { held_root: Some(t.root), held_every: 0, main_every: HOUR, main_total: 150, ..Default::default() };
     main_run(&mut h, &t.g.g, &cfg, &mut state);
-    // The new net searches `best`: 100 lower, so White now plays `near` and `off`.
+    // The new net searches `best`: 100 lower, so White now plays `near`.
     new_net(&mut t.g, t.best, 200);
     h.now += HOUR;
     let rep = main_run(&mut h, &t.g.g, &cfg, &mut state);
-    assert_eq!(main_open(&h), [t.near, t.off]);
-    assert_eq!((rep.main_written, rep.main_gone), (2, 3), "`off` is new and `near` moved up");
-    // A search that leaves the eval of the old net is not asked for again.
-    let mut c = t.g.g.core(PosId(t.near));
-    let mut x = t.g.g.ext(PosId(t.near)).unwrap();
-    (c.eval_cp, x.visits) = (255, 1);
-    t.g.g.put_core(PosId(t.near), c).unwrap();
-    t.g.g.put_ext(PosId(t.near), x).unwrap();
-    h.row(B64, |r| {
-        (r.pos, r.state, r.nodes_searched, r.arm) = (t.near, TState::Completed, ONCE, MAIN_LINES_ARM.into());
-    });
-    let adopt = Input::BacklogAdopt { now: h.now, account: "wolfie".into(), backlog: MAIN_LINES.into(), size: 25 };
+    assert_eq!(main_open(&h), [t.after_old, t.low, t.high, t.none], "nothing right after a search of the new net");
+    assert_eq!((rep.main_written, rep.main_gone), (4, 3), "`low` and `after_old` moved, `high` and `none` are new");
+    // Somebody searches `low` meanwhile: it is not searched again.
+    let mut x = t.g.g.ext(PosId(t.low)).unwrap();
+    x.visits = 1;
+    t.g.g.put_ext(PosId(t.low), x).unwrap();
     main_run(&mut h, &t.g.g, &RefillConfig { main_every: 0, ..cfg.clone() }, &mut state);
+    let adopt = Input::BacklogAdopt { now: h.now, account: "wolfie".into(), backlog: MAIN_LINES.into(), size: 25 };
     let Output::Adoption(o) = h.apply(adopt).output else { panic!() };
-    assert_eq!((o.adopted, o.dropped, h.t(o.task_ids[0]).pos), (1, 1, t.off));
+    assert_eq!((o.adopted, o.dropped), (3, 1));
     h.now += HOUR;
     assert_eq!(main_run(&mut h, &t.g.g, &cfg, &mut state).main_written, 0);
     h.q.check_invariants().unwrap();

@@ -53,7 +53,7 @@ use crate::backlog_load::*;
 use crate::env::QueueEnv;
 use crate::held::{HELD_BATCH, HELD_MAX_POSITIONS, HeldRow, HeldStep, HeldWalk, LAST, Rank, held_step};
 use crate::history_walk::HistoryRow;
-use crate::main_lines::{MainCounts, main_step};
+use crate::main_lines::{MainCounts, TOTAL_CP, main_step};
 use crate::{Input, Ms, Output, QueueState};
 use av2_model::GraphRead;
 use serde::{Deserialize, Serialize};
@@ -128,6 +128,8 @@ pub struct RefillConfig {
     pub held_every: Ms,
     /// The same of the main lines.
     pub main_every: Ms,
+    /// What both sides together may give away on them, in centipawns.
+    pub main_total: i64,
     /// Where both walks start; `None` = the start position.
     pub held_root: Option<u64>,
     /// Read only: count what would be written, send nothing (v1 `--dry-run`).
@@ -149,6 +151,7 @@ impl Default for RefillConfig {
             below_mate: false,
             held_every: 86_400_000,
             main_every: 0,
+            main_total: TOTAL_CP,
             held_root: None,
             dry_run: false,
         }
@@ -267,12 +270,12 @@ pub struct RefillReport {
     pub held_last: usize,
     pub held_written: usize,
     pub held_gone: usize,
-    /// The main lines: positions walked; those nobody searched; those the new
-    /// net has not, by the size of their search; the searches listed (Black's
-    /// replies without an eval too), rows opened or moved, rows dropped.
+    /// The main lines: positions walked; those whose own search is the old
+    /// net's; of these, those with replies that are not in the tree; the moves
+    /// listed, rows opened or moved, rows dropped.
     pub main_walked: usize,
-    pub main_first: usize,
-    pub main_again: BTreeMap<u64, usize>,
+    pub main_old: usize,
+    pub main_absent: usize,
     pub main_listed: usize,
     pub main_written: usize,
     pub main_gone: usize,
@@ -596,12 +599,13 @@ impl Run<'_> {
         }
         let mut counts = MainCounts::default();
         let add = |c: MainCounts| {
-            counts.first += c.first;
-            c.again.into_iter().for_each(|(rung, n)| *counts.again.entry(rung).or_default() += n);
+            counts.old += c.old;
+            counts.absent += c.absent;
         };
-        let Some(walk) = self.walk(true, main_step, add) else { return Ok(()) };
+        let most = self.cfg.main_total;
+        let Some(walk) = self.walk(true, |g, batch| main_step(g, batch, most), add) else { return Ok(()) };
         self.rep.main_walked = walk.positions();
-        (self.rep.main_first, self.rep.main_again) = (counts.first, counts.again);
+        (self.rep.main_old, self.rep.main_absent) = (counts.old, counts.absent);
         let complete = walk.complete();
         let found = walk.into_rows();
         self.rep.main_listed = found.len();

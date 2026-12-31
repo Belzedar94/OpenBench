@@ -262,18 +262,16 @@ pub fn best_line_shallow(analysis: Option<&Value>) -> Option<i128> {
 fn base_budget(backlog: &str) -> u64 {
     match backlog {
         DEEP_WINS => DEEP_BUDGET,
-        // A first search has no shown one to bid over; on the main lines
-        // [`adopt_budget`] bids over the one of the old net.
+        // A first search: no shown one to bid over.
         HELD_REPLIES | MAIN_LINES => FIRST_SEARCH_NODES,
         _ => ADOPT_BUDGET,
     }
 }
 
-/// `adopt_budget(backlog, last_analysis, base)`.  On the main lines it is never
-/// under the shown search: a smaller one decides no eval (EXP-2.6).
+/// `adopt_budget(backlog, last_analysis, base)`.
 pub fn adopt_budget(backlog: &str, analysis: Option<&Value>, base: Option<u64>) -> u64 {
     let base = base.unwrap_or_else(|| base_budget(backlog));
-    if backlog != MAIN_LINES && (!matches!(backlog, LOST_LINES | CLEAR_WINS | DEEP_WINS) || base < ADOPT_BUDGET) {
+    if !matches!(backlog, LOST_LINES | CLEAR_WINS | DEEP_WINS) || base < ADOPT_BUDGET {
         return base;
     }
     let shown = showcase_budget(analysis);
@@ -704,11 +702,8 @@ impl QueueState {
             }
             HELD_REPLIES | MAIN_LINES => {
                 let i = &row.info;
-                let done = match backlog {
-                    MAIN_LINES => i.new_net || repaired.contains(&row.pos),
-                    _ => !second_look(i.white_to_move, i.visits, i.backed_eval.or(i.eval_cp)),
-                };
-                if i.visits > 0 && done {
+                let again = backlog == HELD_REPLIES && second_look(i.white_to_move, i.visits, i.backed_eval.or(i.eval_cp));
+                if i.visits > 0 && !again {
                     return Some(DONE);
                 }
                 if !still_reachable(row.pos, env) {
@@ -801,7 +796,7 @@ impl QueueState {
         let mut places: f64 = 0.0;
         let mut capped = false;
         // First searches come in two sizes: no more of the small one than asked for.
-        let most = if backlog == HELD_REPLIES { size.min(room) } else { room };
+        let most = if matches!(backlog, HELD_REPLIES | MAIN_LINES) { size.min(room) } else { room };
         while places < want && (out.adopted as i64) < most && !capped && scanned < scan_max {
             let ceil = -((-(want - places)) / smallest).floor();
             let take = (ceil as i64 + ADOPT_SLACK).min(room - out.adopted as i64 + ADOPT_SLACK).min(scan_max - scanned);
@@ -824,7 +819,6 @@ impl QueueState {
             let repaired: BTreeSet<u64> = match backlog {
                 SHALLOW => rows.keys().copied().filter(|&p| self.arm_ran(p, ARM_REPAIR, true)).collect(),
                 DEEP_WINS => rows.keys().copied().filter(|&p| self.arm_ran(p, DEEP_ARM, false)).collect(),
-                MAIN_LINES => rows.keys().copied().filter(|&p| self.arm_ran(p, MAIN_LINES_ARM, false)).collect(),
                 _ => BTreeSet::new(),
             };
             for id in items {
@@ -839,7 +833,7 @@ impl QueueState {
                     let row = row.unwrap();
                     let base = match backlog {
                         CLEAR_WINS => clear_win_tier(&row.info),
-                        HELD_REPLIES if row.info.visits == 0 => Some(self.first_size(pos, env)),
+                        HELD_REPLIES | MAIN_LINES if row.info.visits == 0 => Some(self.first_size(pos, env)),
                         _ => None,
                     };
                     let budget = adopt_budget(backlog, row.analysis.as_ref(), base);
@@ -965,14 +959,10 @@ impl QueueState {
         Output::Tiered { held, opened, dropped }
     }
 
-    /// Is a search of `pos` waiting, running or just done?  (`HELD_REPLIES`
-    /// lists only positions nobody searched.)
-    fn held_waits(&self, backlog: &str, pos: u64) -> bool {
-        let done = || match backlog {
-            MAIN_LINES => self.arm_ran(pos, MAIN_LINES_ARM, false),
-            _ => self.slot(pos, 0).is_some_and(|t| t.state == TState::Completed),
-        };
-        self.is_dead(pos) || self.has_live_task(pos) || done()
+    /// Is a search of `pos` waiting, running or just done?  (`held` and
+    /// `main_lines` list only positions nobody searched.)
+    fn held_waits(&self, pos: u64) -> bool {
+        self.is_dead(pos) || self.has_live_task(pos) || self.slot(pos, 0).is_some_and(|t| t.state == TState::Completed)
     }
 
     /// What the walk of a list changes in it: `(rows to write, OPEN rows to
@@ -984,7 +974,7 @@ impl QueueState {
             .iter()
             .filter(|r| match row_of(r.pos) {
                 Some(i) if i.state == ItemState::Open => i.rank != r.rank,
-                _ => !self.held_waits(backlog, r.pos),
+                _ => !self.held_waits(r.pos),
             })
             .copied()
             .collect();
@@ -1003,7 +993,7 @@ impl QueueState {
         for r in rows {
             let old = self.backlog.by_key.get(&(backlog.to_string(), r.pos)).map(|id| self.backlog.items[id].clone());
             let open = old.as_ref().is_some_and(|i| i.state == ItemState::Open);
-            if (open && old.as_ref().is_some_and(|i| i.rank == r.rank)) || (!open && self.held_waits(backlog, r.pos)) {
+            if (open && old.as_ref().is_some_and(|i| i.rank == r.rank)) || (!open && self.held_waits(r.pos)) {
                 continue;
             }
             self.put_backlog_item(BacklogItem {

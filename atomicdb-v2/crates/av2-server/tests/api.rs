@@ -538,11 +538,10 @@ fn request_children_without_a_search_only_adds() {
     assert!(v.get("added").is_none(), "only a search=0 answer has it: {v}");
 }
 
-/// `AV2_ALL_LINES=black` (Torom, jean_heibig, 23-Dec-2026): a search with
-/// Black to move lists every legal move, and more than 32 lines land.
+/// A search with more than v1's 32 lines lands (23-Dec-2026).
 #[test]
-fn a_black_search_lists_every_reply() {
-    let s = server_with(false, |st, _| st.all_lines = api::AllLines::parse(Some("black")));
+fn a_search_with_34_lines_lands() {
+    let s = server(false);
     let mut t = HttpTransport::new(&s.base, 0.0, Duration::from_secs(60));
     let mut call = |door: &str, extra: &[(&str, &str)]| {
         let mut f: Vec<(String, String)> = vec![("username".into(), USER.into()), ("password".into(), PASSWORD.into())];
@@ -561,7 +560,6 @@ fn a_black_search_lists_every_reply() {
         assert_eq!((status, v["tasks"][0]["fen"].as_str()), (200, Some(fen)), "{v}");
         tasks.push(v["tasks"][0].clone());
     }
-    assert_eq!((tasks[0]["multipv"].as_i64(), tasks[1]["multipv"].as_i64()), (Some(5), Some(256)));
     let moves: Vec<String> = av2_landing::link::prepare_moves(black).unwrap().iter().map(|(m, _)| m.to_uci()).collect();
     assert!(moves.len() > 32, "{}", moves.len());
     let lines: Vec<serde_json::Value> = moves
@@ -628,6 +626,97 @@ fn a_worker_with_provari_is_asked_for_a_proof() {
             assert_eq!(v["tasks"][0]["prove"]["seconds"].as_i64(), wanted, "{v}");
         }
     }
+}
+
+/// `AV2_PROVE_WINS` (Max, 30-Dec-2026): one lease in two brings the next
+/// position of the list that is open, to a worker that says it has time.
+#[test]
+fn a_lease_can_bring_a_win_to_prove() {
+    let after = |m: &str| format!("rnbqkbnr/pppppppp/8/8/8/{m} b KQkq - 0 1");
+    let fens = [after("P7/1PPPPPPP/RNBQKBNR"), after("1P6/P1PPPPPP/RNBQKBNR"), after("2P5/PP1PPPPP/RNBQKBNR")];
+    let mut made = None;
+    let s = server_with(false, |st, dir| {
+        let w = Arc::new(api::wins::Wins::open(&dir.join("wins"), (60, 2)).unwrap());
+        st.wins = Some(w.clone());
+        made = Some((w, dir.join("wins")));
+    });
+    let (wins, dir) = made.unwrap();
+    let mut t = HttpTransport::new(&s.base, 0.0, Duration::from_secs(60));
+    let mut call = |door: &str, extra: &[(&str, &str)]| {
+        let mut f: Vec<(String, String)> = vec![("username".into(), USER.into()), ("password".into(), PASSWORD.into())];
+        f.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+        let r = t.send(&Request::post(&format!("/atomicdb/api/{door}"), f)).unwrap();
+        serde_json::from_str::<serde_json::Value>(&r.text()).unwrap()
+    };
+    for fen in &fens {
+        assert_eq!(call("request", &[("fen", fen)])["status"], "queued");
+    }
+    let reader = s.svc.reader();
+    assert!(!wins.step(&reader).unwrap(), "no list yet");
+    let key = |fen: &str| av2_chess::key_of(fen).to_hex();
+    // A key the tree does not have is passed over.
+    let list = format!("{} w-below x\n{} w-own y\n{} b-tables-own z\n", key(&after("8/PPPPPPPP/RNBQKBNR")), key(&fens[1]), key(&fens[2]));
+    std::fs::write(dir.join("list.txt"), &list).unwrap();
+    assert!(wins.step(&reader).unwrap() && !wins.step(&reader).unwrap());
+    let mut lease = |machine: &str, says: &str| {
+        let form = [("machine", machine), ("threads", "8"), ("worker_build", "2147483647"), ("lease_session", machine), ("wins", says)];
+        call("lease", &form)["tasks"][0].clone()
+    };
+    // The last one asks again, as after an answer that got lost.
+    let given = [lease("m1", "1"), lease("m2", ""), lease("m3", "1"), lease("m3", "1")];
+    let given = given.map(|t| (t["id"].is_u64(), t.get("win").cloned()));
+    let win = serde_json::json!({ "key": key(&fens[1]), "fen": fens[1], "attacker": "white", "seconds": 60, "memory_mb": 300 });
+    assert_eq!(given, [(true, None), (true, None), (true, Some(win.clone())), (true, Some(win))]);
+    assert_eq!(std::fs::read_to_string(dir.join("given.txt")).unwrap(), format!("{}\n", key(&fens[1])));
+    // It goes on there after a restart, and at the top of another list.
+    wins.save().unwrap();
+    let again = api::wins::Wins::open(&dir, (60, 1)).unwrap();
+    assert!(again.step(&reader).unwrap());
+    let said = |w: av2_view::json::Json, word: &str| w.get(word).unwrap().as_str().unwrap().to_string();
+    let next = || again.take(&reader, "token", 1, false).map(|w| said(w, "fen"));
+    // A browser that asks again at once gets the same one, and who wins.
+    let browse = |now: i64| again.browse(&reader, "ana", "", now).map(|w| said(w, "attacker"));
+    assert_eq!((browse(10_000), browse(14_999), browse(15_000)), (Some("black".into()), Some("black".into()), None));
+    assert_eq!(next(), None);
+    std::fs::write(dir.join("list.txt"), key(&fens[0])).unwrap();
+    assert!(again.step(&reader).unwrap());
+    assert_eq!((next(), again.place().given), (Some(fens[0].clone()), 1));
+}
+
+/// jean_heibig, 31-Dec-2026: a machine that only runs provari takes several
+/// wins at a time, when its account is trusted.
+#[test]
+fn a_trusted_account_takes_several_wins() {
+    let after = |m: &str| format!("rnbqkbnr/pppppppp/8/8/8/{m} b KQkq - 0 1");
+    let fens = [after("P7/1PPPPPPP/RNBQKBNR"), after("1P6/P1PPPPPP/RNBQKBNR"), after("2P5/PP1PPPPP/RNBQKBNR")];
+    let mut made = None;
+    let s = server_with(false, |st, dir| {
+        st.people.as_ref().unwrap().write().unwrap().trusted.insert(TRUSTED_USER.to_string());
+        let w = Arc::new(api::wins::Wins::open(&dir.join("wins"), (3, 6)).unwrap());
+        st.wins = Some(w.clone());
+        made = Some((w, dir.join("wins")));
+    });
+    let (wins, dir) = made.unwrap();
+    let mut t = HttpTransport::new(&s.base, 0.0, Duration::from_secs(60));
+    let mut call = |door: &str, user: &str, more: (&str, &str)| {
+        let form = [("username", user), ("password", PASSWORD), more].map(|(k, v)| (k.to_string(), v.to_string()));
+        let r = t.send(&Request::post(&format!("/atomicdb/api/{door}"), form.to_vec())).unwrap();
+        (r.status, serde_json::from_str::<serde_json::Value>(&r.text()).unwrap())
+    };
+    for fen in &fens {
+        assert_eq!(call("request", USER, ("fen", fen)).1["status"], "queued");
+    }
+    let list: String = fens.iter().map(|fen| format!("{} w-own\n", av2_chess::key_of(fen).to_hex())).collect();
+    std::fs::write(dir.join("list.txt"), list).unwrap();
+    assert!(wins.step(&s.svc.reader()).unwrap());
+    assert_eq!((call("prove-list", USER, ("n", "2")).0, wins.place().given), (403, 0));
+    let mut take = |n: &str| {
+        let (status, said) = call("prove-list", TRUSTED_USER, ("n", n));
+        let wins = said["wins"].as_array().unwrap().clone();
+        assert!(status == 200 && wins.iter().all(|w| w["seconds"] == 3 && w["attacker"] == "white"), "{said}");
+        wins.iter().map(|w| w["fen"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!((take("2"), take("64"), take("64")), (fens[..2].to_vec(), fens[2..].to_vec(), Vec::new()));
 }
 
 /// `next=1` in a submit (celierra, 29-Dec-2026): the answer brings the next
@@ -822,34 +911,6 @@ fn shown_evals_change_the_answers_and_not_the_store() {
     assert_eq!((own(), of_root().eval_cp), (50, 60));
     file.set_old_counts(100);
     assert_eq!(own(), 60);
-}
-
-/// The trial takes half of the positions, by the key's 23rd character.
-#[test]
-fn the_trial_of_all_lines_takes_half() {
-    let on = |raw: &str| api::AllLines::parse(Some(raw));
-    let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"; // key b1791d7fc9ae3d38966568...
-    let key = av2_model::Key::of_canonical_fen(start);
-    assert_eq!(api::AllLines::in_half(&key), "02468ace".contains(&key.to_string()[22..23]));
-    let mut taken = 0;
-    for file in 0..8 {
-        for rank in 2..8 {
-            let row = |n: usize| if n == 0 { String::new() } else { n.to_string() };
-            let mut rows = vec!["k7".to_string(), "8".into(), "8".into(), "8".into(), "8".into(), "8".into(), "8".into(), "7K".into()];
-            rows[rank - 1] = format!("{}q{}", row(file), row(7 - file));
-            let fen = format!("{} b - - 0 1", rows.join("/"));
-            let half = on("black-half").lines(5, true, true, &fen);
-            assert_eq!(half == 256, api::AllLines::in_half(&av2_model::Key::of_canonical_fen(&fen)));
-            assert_eq!(on("black").lines(5, true, true, &fen), 256);
-            taken += (half == 256) as u32;
-        }
-    }
-    assert!((12..=36).contains(&taken), "{taken} of 48");
-    // One line, a closed position, the other side and an unknown word: as asked.
-    assert_eq!(on("both").lines(1, true, true, start), 1);
-    assert_eq!(on("both").lines(5, false, false, start), 5);
-    assert_eq!((on("black").lines(5, true, false, start), on("both").lines(5, true, false, start)), (5, 256));
-    assert_eq!(on("yes"), api::AllLines::default());
 }
 
 /// `api/request` with `improve=1` (cz_eclipsia, 23-Dec-2026): one more search

@@ -361,7 +361,7 @@ Si el orden parece mal, se dice con los números delante y se espera.
 - SQLite aguantó lo que aguantó: la producción YA corre PostgreSQL en el VPS. Secuela
   operativa: tras cualquier reinicio de PG (incluye `unattended-upgrade` nocturnos),
   los procesos Django de larga vida quedan con la conexión rota y NO sanan solos —
-  reiniciar `openbench` y los servicios `atomicdb-*`.
+  reiniciar `openbench`.
 - `Config/config.json` no se valida al arranque (bug upstream): revísalo a mano.
 - **El score de un SPRT se audita POR MÁQUINA antes de creerlo** (un worker que
   crashea regala partidas al dev). Y un veredicto sin canal Discord correcto es un

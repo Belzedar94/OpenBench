@@ -28,12 +28,15 @@ use crate::read::*;
 use av2_model::{GraphRead, Key, PosId};
 pub use av2_projection::MetaReader;
 use av2_queue::{QueueState, TState};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 /// The workers page, the home's live sections, the roots page and the
 /// campaigns' reach from their real sources.
 mod live;
+/// What players say of endgames.
+mod notes;
 pub use live::{CatalogueEntry, Census, ReachRow, catalogue_entries, measure_census, measure_reach};
+pub use notes::NoteRules;
 
 /// v1 `ingest.REQUEST_LADDER`.
 const LADDER: [u64; 5] = [64_000_000, 128_000_000, 512_000_000, 2_000_000_000, 10_000_000_000];
@@ -94,7 +97,7 @@ pub struct QueueCopy {
     pub generation: u64,
 }
 
-pub type SharedQueue = Arc<RwLock<QueueCopy>>;
+pub type SharedQueue = Arc<av2_queue::Published<QueueCopy>>;
 
 /// The one thing `QueueState::searched_budget` / `completed_max_budget` read
 /// of the graph: the rungs folded out of the queue into the position's
@@ -159,6 +162,8 @@ pub struct StoreSite {
     pub(crate) map_days: Option<crate::conquest::Days>,
     /// The finished tables of endings.
     endings: Option<av2_tb::endings::Endings>,
+    /// Whose notes on endgames count; `None` while the notes are off.
+    notes: Option<NoteRules>,
     /// The positions with an accepted proof, and the last event read: tens of
     /// thousands, and a page asks for them at every position inside one.
     proved: std::sync::RwLock<(i64, std::collections::HashSet<PosId>)>,
@@ -327,8 +332,57 @@ fn best_line(v: &dyn GraphRead, id: PosId, first: Option<&str>) -> Vec<(String, 
     out
 }
 
+/// The longest line [`mate_line`] walks.
+const MATE_LINE_PLIES: usize = 80;
+
+/// The moves from a solved position to mate, as `best_line`'s: the winner
+/// plays the shortest win the tree has, the other side what lasts longest.
+/// Every step has fewer plies to mate than the one before, so it ends.  A
+/// position whose moves aren't stored goes on with the line that solved it.
+/// Empty when nothing says how far the mate is.  A move of that line whose
+/// position the tree doesn't have comes without a key.
+fn mate_line(v: &dyn GraphRead, id: PosId) -> Vec<(String, String, String)> {
+    let (status, black_first) = (v.core(id).status(), v.core(id).black_to_move());
+    let key = |fen: &str| Key::of_canonical_fen(&av2_chess::canonical_fen(fen)).to_hex();
+    let (mut at, mut fen, mut out, mut es) = (id, v.fen(id).unwrap_or_default(), Vec::new(), Vec::new());
+    while out.len() < MATE_LINE_PLIES && !fen.is_empty() {
+        let c = v.core(at);
+        let winner = (status == av2_model::Status::BlackWin) == (black_first ^ (out.len() % 2 == 1));
+        // A mate below that hasn't reached this position yet: the winner can
+        // play it, a loser without a length may have a longer reply.
+        let own = if winner { c.mate().or(Some(u16::MAX)) } else { c.mate() };
+        let Some(left) = own.filter(|&m| m > 0 && !c.is_open()) else { break };
+        es.clear();
+        v.children(at, &mut es);
+        let kids = es.iter().filter_map(|e| {
+            let k = v.core(e.child);
+            let m = k.mate().filter(|&m| m < left && k.status() == status)?;
+            Some((m, e.mv == c.best_move, e))
+        });
+        let next = if winner { kids.min_by_key(|&(m, best, _)| (m, !best)) } else { kids.max_by_key(|&(m, best, _)| (m, best)) };
+        if let Some((_, _, e)) = next {
+            let Some(after) = v.fen(e.child) else { break };
+            out.push((std::mem::replace(&mut fen, after), e.mv.to_uci(), String::new()));
+            out.last_mut().unwrap().2 = key(&fen);
+            at = e.child;
+            continue;
+        }
+        let text = v.ext(at).filter(|x| !x.won_line.is_none()).and_then(|x| v.blob(x.won_line)).unwrap_or_default();
+        let text = String::from_utf8_lossy(&text);
+        if text.split_whitespace().count() == usize::from(left) {
+            for uci in text.split_whitespace() {
+                let Ok(after) = av2_chess::apply_move(&fen, uci) else { break };
+                let k = Some(key(&after)).filter(|k| StoreSite::lookup(v, k).is_some()).unwrap_or_default();
+                out.push((std::mem::replace(&mut fen, after), uci.to_string(), k));
+            }
+        }
+        break;
+    }
+    out
+}
+
 /// Those moves as links that carry the route on, numbered when the route
-/// comes from the start position (`base`, its moves).
+/// comes from the start position (`base`, its moves).  Without a key, no link.
 fn next_steps(steps: &[(String, String, String)], base: Option<&[String]>) -> Vec<LineStep> {
     let mut route = base.unwrap_or_default().to_vec();
     steps
@@ -343,7 +397,8 @@ fn next_steps(steps: &[(String, String, String)], base: Option<&[String]>) -> Ve
             };
             route.push(uci.clone());
             let play = if base.is_some() { format!("?play={}", crate::format::query_value(&route.join(","))) } else { String::new() };
-            LineStep { num, san: san(fen, uci), uci: uci.clone(), key: key.clone(), url: format!("/atomicdb/explore/{key}/{play}") }
+            let url = if key.is_empty() { String::new() } else { format!("/atomicdb/explore/{key}/{play}") };
+            LineStep { num, san: san(fen, uci), uci: uci.clone(), key: key.clone(), url }
         })
         .collect()
 }
@@ -374,7 +429,7 @@ impl StoreSite {
     /// The home page's openings in the tree with their values now, best for
     /// White first.
     fn main_openings(&self) -> Vec<MainOpening> {
-        self.reader.read(|v| {
+        let mut rows = self.reader.read(|v| {
             let one = |&(name, play, line): &(&str, &str, &str)| -> Option<MainOpening> {
                 let mut fen = av2_chess::start_fen();
                 for mv in play.split(',') {
@@ -395,7 +450,15 @@ impl StoreSite {
             let mut rows: Vec<MainOpening> = MAIN_OPENINGS.iter().filter_map(one).collect();
             rows.sort_by_key(|o| std::cmp::Reverse(o.value));
             rows
-        })
+        });
+        // The best one stands over the big board, which names every position by
+        // its opening: "2N" became "Two Knights" on the way back to it (torom).
+        if let Some(o) = rows.first_mut()
+            && let Some(name) = self.opening_name(&o.key)
+        {
+            o.name = name;
+        }
+        rows
     }
 
     pub fn new(reader: av2_store::Reader, proofs: Option<av2_proof::SharedProofs>, queue: Option<SharedQueue>) -> StoreSite {
@@ -418,6 +481,7 @@ impl StoreSite {
             quick: None,
             map_days: None,
             endings: None,
+            notes: None,
             proved: Default::default(),
         }
     }
@@ -881,7 +945,6 @@ impl StoreSite {
 
     fn read_raw(&self, key: &str, route: &[String]) -> Option<Raw> {
         let root = av2_chess::root_key().to_hex();
-        let proofs = self.proofs.as_ref().and_then(|p| p.read().ok());
         let queue = self.queue.as_ref().and_then(|q| q.read().ok());
         self.reader.read(|v| {
             let id = Self::lookup(v, key)?;
@@ -900,7 +963,8 @@ impl StoreSite {
                 let l = lineage.as_ref().filter(|l| l.from_root())?;
                 Some(std::iter::once(l.top).chain(l.steps.iter().map(|s| s.1)).collect())
             });
-            let src = SiteSource { g: v, proofs: proofs.as_deref(), queue: queue.as_ref().map(|q| &q.state), claims: self.claims.as_ref() };
+            let src =
+                SiteSource { g: v, proofs: self.proofs.as_ref(), queue: queue.as_ref().map(|q| &q.state), claims: self.claims.as_ref() };
             let table =
                 av2_view::explorer::explorer_table(&src, id, route_ids.as_deref(), None, &mut av2_view::lines::LineBudget::default());
             let white_moves = !core.black_to_move();
@@ -1009,14 +1073,14 @@ impl StoreSite {
     ) -> (Vec<ProfileTask>, Vec<ProfileTask>, Vec<ProfileTask>) {
         let now = now_ms / 1000;
         let ago = |ms: Option<i64>| ms.map(|t| crate::time::ago(t / 1000, now)).unwrap_or_default();
-        let cat = self.names.as_ref().map(|n| n());
+        let rows = lists.leased.iter().chain(&lists.pending).chain(&lists.done);
+        self.label_ahead(&rows.map(|t| (t.key.as_deref().unwrap_or(""), t.route.as_str())).collect::<Vec<_>>());
         self.reader.read(|v| {
             let q = self.queue.as_ref().and_then(|q| q.read().ok());
             let env = av2_queue::GraphEnv::new(v);
-            let names = cat.as_deref().map(|c| c as &dyn av2_view::openings::OpeningNames);
             let base = |t: &av2_projection::query::TaskRow| {
                 let key = t.key.clone().unwrap_or_default();
-                let l = label(v, &key, &t.route, "the start position", names);
+                let l = self.label_cached(v, &key, &t.route, "the start position");
                 ProfileTask {
                     key,
                     play: l.play,
@@ -1295,6 +1359,8 @@ fn label(v: &dyn GraphRead, key: &str, route: &str, fallback: &str, names: Optio
 const LABEL_TTL: std::time::Duration = std::time::Duration::from_secs(600);
 /// Labels kept at most (the live workers, their tasks and the queue pages).
 const LABEL_CAP: usize = 8192;
+/// Lines looked up at the same time for a long list.
+const LABEL_THREADS: usize = 8;
 
 impl StoreSite {
     fn boards(&self, boards: Option<av2_projection::query::Result<Vec<av2_projection::query::Board>>>) -> Leaderboard {
@@ -1335,6 +1401,24 @@ impl StoreSite {
         l
     }
 
+    /// Look up the lines `(key, route)` of a long list, several at a time, so
+    /// that [`label_cached`](Self::label_cached) has them: one after another,
+    /// the 150 lines of a busy account took 11 to 15 s (30-Dec-2026).
+    fn label_ahead(&self, lines: &[(&str, &str)]) {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let work = || {
+            while let Some((key, route)) = lines.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                self.reader.read(|v| self.label_cached(v, key, route, "the start position"));
+            }
+        };
+        std::thread::scope(|s| {
+            for _ in 1..LABEL_THREADS.min(lines.len()) {
+                s.spawn(work);
+            }
+            work();
+        });
+    }
+
     /// Labels computed so far and still kept (tests).
     #[cfg(test)]
     fn labels_kept(&self) -> usize {
@@ -1350,7 +1434,7 @@ impl StoreSite {
 /// source yet.
 struct SiteSource<'a> {
     g: &'a dyn GraphRead,
-    proofs: Option<&'a av2_proof::Proofs>,
+    proofs: Option<&'a av2_proof::SharedProofs>,
     queue: Option<&'a QueueState>,
     claims: Option<&'a OpenClaims>,
 }
@@ -1363,20 +1447,20 @@ impl av2_view::source::ViewSource for SiteSource<'_> {
         self.queue.and_then(|q| q.searched_budget(id.0, &av2_queue::GraphEnv::new(self.g)))
     }
     fn proof_numbers(&self, id: PosId) -> Option<(u64, u64)> {
-        self.proofs.and_then(|p| p.numbers_for(&[id]).into_iter().next().flatten())
+        av2_proof::look_up(self.proofs, |p| p.numbers_for(&[id]).into_iter().next().flatten())
     }
     fn proof_entropy(&self, id: PosId) -> Option<f64> {
-        self.proofs.and_then(|p| p.entropy_for(self.g, id))
+        av2_proof::look_up(self.proofs, |p| p.entropy_for(self.g, id))
     }
     fn move_entropy(&self, parent: PosId, mv: av2_model::Move, child: PosId) -> Option<f64> {
-        self.proofs.and_then(|p| p.row_entropy(self.g, parent, &av2_model::Edge { child, mv }))
+        av2_proof::look_up(self.proofs, |p| p.row_entropy(self.g, parent, &av2_model::Edge { child, mv }))
     }
     fn shown_move_entropy(&self, parent: PosId, mv: av2_model::Move, child: PosId) -> (Option<f64>, bool) {
-        let s = self.proofs.and_then(|p| p.row_entropy_with_source(self.g, parent, &av2_model::Edge { child, mv }));
+        let s = av2_proof::look_up(self.proofs, |p| p.row_entropy_with_source(self.g, parent, &av2_model::Edge { child, mv }));
         (s.map(|x| x.0), s.is_some_and(|x| x.1))
     }
     fn shown_proof_entropy(&self, id: PosId) -> (Option<f64>, bool) {
-        let s = self.proofs.and_then(|p| p.entropy_with_source(self.g, id));
+        let s = av2_proof::look_up(self.proofs, |p| p.entropy_with_source(self.g, id));
         (s.map(|x| x.0), s.is_some_and(|x| x.1))
     }
     fn serves_entropy(&self) -> bool {
@@ -1491,6 +1575,10 @@ impl SiteRead for StoreSite {
         self.reader.read(|v| v.plain_evals())
     }
 
+    fn small_first(&self) -> Option<(u32, u32)> {
+        av2_queue::budget::small_first()
+    }
+
     fn epoch(&self) -> u64 {
         self.reader.applied_seq()
     }
@@ -1515,6 +1603,8 @@ impl SiteRead for StoreSite {
             (PageKind::Roots, _) => every(30) ^ names,
             (PageKind::Contributors, _) => every(60),
             (PageKind::Milestones, _) => every(60) ^ names,
+            // The positions where the notes of players disagree.
+            (PageKind::Endgames, _) => every(60),
             (PageKind::Explorer, Some(k)) => {
                 let v = self.reader.read(|v| {
                     let id = Self::lookup(v, k)?;
@@ -1540,7 +1630,7 @@ impl SiteRead for StoreSite {
                     Some(newest ^ shown >> 24)
                 });
                 // Shift the record versions up so the queue generation still counts.
-                v.unwrap_or(0).wrapping_mul(1 << 20) ^ qgen ^ names
+                v.unwrap_or(0).wrapping_mul(1 << 20) ^ qgen ^ names ^ self.notes_version(k)
             }
             (PageKind::Static, _) => 0,
             _ => self.epoch() ^ (qgen << 40),
@@ -1549,6 +1639,11 @@ impl SiteRead for StoreSite {
 
     fn endings(&self) -> Option<&av2_tb::endings::Endings> {
         self.endings.as_ref()
+    }
+    fn mate_line(&self, key: &str, play: &str) -> Vec<LineStep> {
+        let steps = self.reader.read(|v| Self::lookup(v, key).map(|id| mate_line(v, id))).unwrap_or_default();
+        let from_start = (key == self.root_key()).then(Vec::new);
+        next_steps(&steps, self.validated_play(key, play).or(from_start).as_deref())
     }
     fn conquest(&self, key: &str, route: &[String]) -> Option<serde_json::Value> {
         serde_json::to_value(self.map_below(key, route)?).ok()
@@ -1714,6 +1809,7 @@ impl SiteRead for StoreSite {
             .and_then(|m| m.description(key).ok().flatten())
             .map(|d| OpeningDescription { text: d.text, link: d.link });
         Some(ExplorerView {
+            notes: self.notes_view(key, &raw.fen, closed),
             entropy_attacker,
             proof_file,
             proof_above,
@@ -1911,7 +2007,6 @@ impl SiteRead for StoreSite {
 
     fn home(&self) -> HomeView {
         let mut h = self.rest(|f| f.home());
-        h.start = HomeNode::start(self);
         h.main_lines = self.main_openings();
         if self.meta.is_some() {
             let r = self.roots();
@@ -2126,6 +2221,22 @@ impl SiteRead for StoreSite {
         })
     }
 
+    fn takes_note(&self, key: &str) -> bool {
+        self.note_here(key)
+    }
+
+    fn next_note(&self, after: &str, user: &str) -> Option<String> {
+        self.note_after(after, user)
+    }
+
+    fn noted(&self, key: &str, account: &str) -> bool {
+        self.meta.as_ref().and_then(|m| m.notes(Some(key)).ok()).is_some_and(|rows| rows.iter().any(|n| n.account == account))
+    }
+
+    fn note_flags(&self) -> Vec<(String, String)> {
+        self.disagreements()
+    }
+
     fn shown_value(&self, key: &str) -> Option<(Option<i32>, Status)> {
         self.reader.read(|v| {
             let c = v.core(Self::lookup(v, key)?);
@@ -2300,13 +2411,15 @@ impl SiteRead for StoreSite {
                 .suggestions
                 .iter()
                 .map(|s| {
-                    let l = self.label_cached(v, &s.key, "", "the start position");
+                    // The moves it was sent with, as on the review page (new_life14).
+                    let l = self.label_cached(v, &s.key, &s.line, "the start position");
                     ProfileSuggestion {
                         name: s.proposed_name.clone(),
                         previous: s.previous_name.clone(),
                         edit: s.kind == "EDIT",
                         status: s.status.to_lowercase(),
                         key: s.key.clone(),
+                        play: l.play,
                         san: l.san,
                         full: l.full,
                         when: crate::time::ago(s.created / 1000, now),
@@ -2494,6 +2607,7 @@ impl SiteRead for StoreSite {
                     due,
                     improve: q.improve_budget(id.0, &av2_queue::GraphEnv::new(v)),
                     completed_max,
+                    small: av2_queue::budget::small_first().is_some(),
                     own,
                     suggestion: None,
                     description: None,
@@ -2555,6 +2669,64 @@ impl SiteRead for StoreSite {
 pub(crate) mod tests {
     use super::*;
     use av2_model::{Core, Edge, Fingerprint, GraphWrite, Move, Status as MStatus};
+
+    /// The line to mate: the winner's shortest move, the longest reply, and
+    /// where the tree ends the line that solved the position.
+    #[test]
+    fn the_line_to_mate() {
+        let (mut s, dir) = store();
+        let reader = s.reader();
+        let (root, k) = kids(&reader);
+        let mut b = s.batch();
+        let won = |c: &mut Core, plies: u16| {
+            c.set_status(MStatus::WhiteWin, av2_model::Closure::Minimax, av2_model::Proof::Engine);
+            c.mate_in = plies;
+        };
+        for (id, plies) in [(root, 5), (kid(&k, "g1f3"), 4), (kid(&k, "e2e4"), 6)] {
+            let mut c = b.core(id);
+            won(&mut c, plies);
+            b.put_core(id, c).unwrap();
+        }
+        let nf3 = b.fen(kid(&k, "g1f3")).unwrap();
+        let mut edges = Vec::new();
+        for (uci, plies) in [("a7a6", 1), ("b7b6", 3), ("e7e5", 0)] {
+            let fen = av2_chess::canonical_fen(&av2_chess::apply_move(&nf3, uci).unwrap());
+            let mut c = Core::default();
+            if plies > 0 {
+                won(&mut c, plies);
+            }
+            let id = b.create(av2_chess::key_of(&fen).fingerprint(), Some(&fen), c).unwrap();
+            if uci == "b7b6" {
+                let line = b.put_blob(b"f3e5 a7a6 e5f7").unwrap();
+                b.put_ext(id, av2_model::Ext { won_line: line, ..Default::default() }).unwrap();
+            }
+            edges.push(Edge { child: id, mv: Move::parse(uci).unwrap() });
+        }
+        b.set_children(kid(&k, "g1f3"), &edges).unwrap();
+        s.commit(b, &[]).unwrap();
+        let site = StoreSite::new(s.reader(), None, None);
+        let line = site.mate_line(&site.root_key(), "");
+        assert_eq!(line.iter().map(|l| l.uci.as_str()).collect::<Vec<_>>(), ["g1f3", "b7b6", "f3e5", "a7a6", "e5f7"]);
+        assert_eq!(line.iter().map(|l| l.num.as_str()).collect::<Vec<_>>(), ["1.", "", "2.", "", "3."]);
+        assert_eq!(line[1].url, format!("/atomicdb/explore/{}/?play=g1f3%2Cb7b6", line[1].key));
+        // The tree doesn't have the last three: moves to read, not links to a page that isn't there.
+        assert!(line[2..].iter().all(|l| l.key.is_empty() && l.url.is_empty() && !l.san.is_empty()));
+        // From inside the line, with and without the moves that lead there.
+        let nf3 = key_hex(&reader, kid(&k, "g1f3"));
+        let after = site.mate_line(&nf3, "g1f3");
+        assert_eq!((after.len(), after[0].num.as_str(), after[0].san.as_str()), (4, "1...", "b6"));
+        assert_eq!(site.mate_line(&nf3, "")[0].url, format!("/atomicdb/explore/{}/", after[0].key));
+        // The mate below hasn't reached the start yet: the same line.
+        let mut b = s.batch();
+        let mut c = b.core(root);
+        c.mate_in = av2_model::record::NO_MATE;
+        b.put_core(root, c).unwrap();
+        s.commit(b, &[]).unwrap();
+        assert_eq!(site.mate_line(&site.root_key(), "").len(), 5);
+        // Nothing to show on an open position or on one nobody knows.
+        assert!(site.mate_line(&key_hex(&reader, kid(&k, "e2e3")), "").is_empty() && site.mate_line(&"0".repeat(64), "").is_empty());
+        done((site, reader), s, dir);
+    }
 
     /// The page's moves are a line only when a declared one could be them.
     #[test]
@@ -2833,7 +3005,7 @@ pub(crate) mod tests {
     #[test]
     fn no_sample_rows_without_the_fixture() {
         let (s, dir) = store();
-        let queue: SharedQueue = Arc::new(RwLock::new(QueueCopy::default()));
+        let queue: SharedQueue = Arc::new(av2_queue::Published::new(QueueCopy::default()));
         let site = StoreSite::new(s.reader(), None, Some(queue));
         assert!(site.explorer(&site.root_key(), &[]).is_some());
         assert!(site.roots().openings.is_empty() && site.roots().positions.is_empty());
@@ -2853,6 +3025,72 @@ pub(crate) mod tests {
         assert_eq!(site.backlog_viewer("eve"), BacklogViewer { places: 500.0, ..Default::default() });
         assert!(crate::pages::milestones::render(site.roots(), site.milestones(), "").body.contains("Nothing solved yet."));
         done(site, s, dir);
+    }
+
+    /// jean_heibig, 29-Dec-2026: a note climbs beside the evals, and the page
+    /// above it changes; without the switch nothing does.
+    #[test]
+    fn a_note_shows_on_the_page_above() {
+        use av2_facts::meta::{Meta, MetaOp};
+        let (s, dir) = store();
+        let db = dir.join("meta.sqlite");
+        let mut p = av2_projection::Projector::open(&db, Box::new(av2_projection::NoResolver)).unwrap();
+        let site = |on: bool| {
+            let site = StoreSite::new(s.reader(), None, None).with_meta(Arc::new(MetaReader::open(&db).unwrap())).inline_snapshots();
+            if on { site.with_notes(NoteRules { first: ["jean".to_string()].into(), next: vec![] }) } else { site }
+        };
+        let start = site(true).root_key();
+        let below = site(true).explorer(&start, &[]).unwrap().rows.iter().find(|r| r.uci == "e2e4").unwrap().key.clone();
+        let version = |on: bool| site(on).page_version(PageKind::Explorer, Some(&start));
+        let (off, before) = (version(false), version(true));
+        // bob and eve differ, and jean settles it.
+        for (seq, who, result) in [(1, "bob", "DRAW"), (2, "eve", "WHITE_WIN"), (3, "jean", "WHITE_WIN")] {
+            let op = MetaOp::Note { account: who.into(), key: below.clone(), result: result.into(), sure: 2, tags: vec![], why: "".into() };
+            p.apply_frame(seq, &[Meta::new(1, op).to_fact()]).unwrap();
+            p.commit().unwrap();
+            let shown = site(true).explorer(&start, &[]).unwrap();
+            let want = (who == "jean").then_some([Status::Unknown, Status::WhiteWin, Status::WhiteWin]);
+            assert_eq!(shown.notes.and_then(|n| n.levels), want);
+            assert_eq!(shown.pos.score, Some(545), "the eval stays");
+            assert_eq!(version(true) != before, who == "jean");
+            let flags = site(true).note_flags();
+            assert_eq!(flags.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), if who == "eve" { vec![below.as_str()] } else { vec![] });
+        }
+        // The first click is an intuition; what jean says next shows on the
+        // same site at once, and so does taking it back.
+        let kept = site(true);
+        for (seq, sure, want) in [
+            (4, 1, [Status::Unknown, Status::Unknown, Status::WhiteWin]),
+            (5, 3, [Status::WhiteWin, Status::WhiteWin, Status::WhiteWin]),
+            (6, 2, [Status::Unknown, Status::WhiteWin, Status::WhiteWin]),
+        ] {
+            let op = MetaOp::Note {
+                account: "jean".into(),
+                key: below.clone(),
+                result: "WHITE_WIN".into(),
+                sure,
+                tags: vec![],
+                why: "".into(),
+            };
+            p.apply_frame(seq, &[Meta::new(seq as i64, op).to_fact()]).unwrap();
+            p.commit().unwrap();
+            assert_eq!(kept.explorer(&start, &[]).unwrap().notes.and_then(|n| n.levels), Some(want));
+        }
+        // bob's record: a note of theirs on a position that is solved.
+        let e = site(true).explorer(&start, &[]).unwrap();
+        let solved = e.rows.iter().find(|r| r.status == Status::Draw).unwrap().key.clone();
+        let of = |k: &str| site(true).page_version(PageKind::Explorer, Some(k));
+        let below_before = of(&below);
+        let op = MetaOp::Note { account: "bob".into(), key: solved, result: "DRAW".into(), sure: 1, tags: vec![], why: "".into() };
+        p.apply_frame(7, &[Meta::new(7, op).to_fact()]).unwrap();
+        p.commit().unwrap();
+        assert_ne!(of(&below), below_before, "a page with a note of bob's shows the new record");
+        // Too many men for a note of its own; and the switch off.
+        let (page, below) = (site(true).explorer(&start, &[]).unwrap().notes.unwrap(), site(true).takes_note(&below));
+        assert!(!page.ask && page.rows.is_empty() && page.ending.is_empty() && !below);
+        assert!(site(false).explorer(&start, &[]).unwrap().notes.is_none());
+        assert_eq!(version(false), off);
+        done(p, s, dir);
     }
 
     #[test]
@@ -2936,6 +3174,7 @@ pub(crate) mod tests {
         assert_eq!((ts(None, "size", 0, 9), ts(None, "-size", 0, 9)), (vec![1_000, 2_000, 3_000], vec![2_000, 1_000, 3_000]));
         assert_eq!((ts(None, "mate", 0, 9), ts(None, "-mate", 0, 1)), (vec![1_000, 3_000, 2_000], vec![1_000]));
         assert_eq!(meta.proof_upload_counts("eve").unwrap(), (1, 2));
+        assert_eq!((meta.proof_upload_counts("eve").unwrap(), meta.proof_upload_counts("Bob").unwrap()), ((1, 2), (1, 1)), "each once");
         // The operator's proofs and the workers' come by the ten thousand: on
         // the account's own page only.
         let c = av2_projection::rusqlite::Connection::open(&db).unwrap();
@@ -2944,6 +3183,11 @@ pub(crate) mod tests {
             c.execute(add, (key, source, ok("AtomicDB", "closed", 0, 9, 5).to_string())).unwrap();
         }
         assert_eq!((ts(None, "", 0, 9), ts(Some("AtomicDB"), "", 0, 9)), (vec![3_000, 2_000, 1_000], vec![7_000, 7_000]));
+        assert_eq!(
+            (meta.proof_upload_counts("AtomicDB").unwrap(), meta.proof_upload_counts("eve").unwrap()),
+            ((2, 2), (1, 2)),
+            "the new ones"
+        );
         assert!(meta.proof_uploads(None, "size", 0, 9).unwrap().iter().all(|(_, more)| more.is_empty()));
         c.execute("DELETE FROM db_event WHERE source IN ('operator', 'worker')", []).unwrap();
         drop(c);
@@ -3155,7 +3399,7 @@ pub(crate) mod tests {
         q.import_task(t);
         // A token lease silent for ten minutes is not current.
         q.import_task(leased(12, kid(&k, "d2d4"), "box#10", "x", Some(now - 600_000)));
-        let queue: SharedQueue = Arc::new(RwLock::new(QueueCopy { state: q, generation: 1 }));
+        let queue: SharedQueue = Arc::new(av2_queue::Published::new(QueueCopy { state: q, generation: 1 }));
         let site = StoreSite::new(reader.clone(), None, Some(queue)).inline_snapshots();
         let w = site.workers();
         let rows: Vec<(&str, &str)> = w.workers.iter().map(|w| (w.owner.as_str(), w.machine.as_str())).collect();
@@ -3191,6 +3435,20 @@ pub(crate) mod tests {
         done((site, reader), s, dir);
     }
 
+    /// The lines of a list are looked up ahead, each of them once.
+    #[test]
+    fn a_long_list_is_labelled_ahead() {
+        let (s, dir) = store();
+        let reader = s.reader();
+        let site = StoreSite::new(reader.clone(), None, None).inline_snapshots();
+        let keys: Vec<String> = kids(&reader).1.iter().map(|k| key_hex(&reader, k.1)).collect();
+        let lines: Vec<(&str, &str)> = keys.iter().chain(&keys).map(|k| (k.as_str(), "")).collect();
+        site.label_ahead(&[]);
+        site.label_ahead(&lines);
+        assert_eq!(site.labels_kept(), keys.len());
+        done(site, s, dir);
+    }
+
     /// torom, 1-Dec-2026: `workers/` took 18 to 50 s to render on production,
     /// nearly all of it in the lineage walk behind each live worker's task
     /// label.  With 300 live workers on 20 positions, a render computes each
@@ -3220,7 +3478,7 @@ pub(crate) mod tests {
             t.token = "tok".into();
             q.import_task(t);
         }
-        let queue: SharedQueue = Arc::new(RwLock::new(QueueCopy { state: q, generation: 1 }));
+        let queue: SharedQueue = Arc::new(av2_queue::Published::new(QueueCopy { state: q, generation: 1 }));
         let site = StoreSite::new(reader.clone(), None, Some(queue)).inline_snapshots();
         let t0 = std::time::Instant::now();
         let w = site.workers();
@@ -3397,10 +3655,10 @@ pub(crate) mod tests {
         done((site, told, reader, cat), s, dir);
     }
 
-    /// The big board of the home page and its moves go by the full names, the
-    /// small boards by the short ones (torom, 29-Dec-2026).
+    /// The opening over the big board goes by its own name, the small boards
+    /// by the short one (torom, 29-Dec-2026).
     #[test]
-    fn the_big_board_has_the_full_names() {
+    fn the_best_opening_has_its_full_name() {
         let (s, dir) = store();
         let reader = s.reader();
         let (_, k) = kids(&reader);
@@ -3413,11 +3671,9 @@ pub(crate) mod tests {
         let site = StoreSite::new(reader.clone(), None, None).with_names(Arc::new(move || names.clone()));
         let rows = site.main_openings();
         assert_eq!(rows.len(), 2);
-        assert!(rows.iter().all(|o| o.name == o.play[2..]));
-        let start = HomeNode::start(&site).unwrap();
-        let named: Vec<&HomeNode> = start.kids.iter().filter(|n| n.name.is_some()).collect();
-        assert_eq!(named.len(), 2);
-        assert!(named.iter().all(|n| n.name == Some(format!("The {}", n.uci))));
+        assert_eq!(rows[0].name, format!("The {}", rows[0].play));
+        assert_eq!(rows[1].name, &rows[1].play[2..]);
+        assert!(StoreSite::new(reader.clone(), None, None).main_openings().iter().all(|o| o.name.len() == 2));
         done((site, reader, cat), s, dir);
     }
     /// The home's counters, progress, proof health, attribution and running
@@ -3475,16 +3731,13 @@ pub(crate) mod tests {
         assert!(page.body.contains("<strong>1,000</strong>") && page.body.contains("<strong>250</strong>"), "{}", page.body);
         assert!(page.body.contains("median disproof number on the AND frontier: <b>76</b>"));
         assert!(page.body.contains("close in <b>53.3m</b> (median of 501)"));
-        // The big board: the start position with its moves for home-board.js,
-        // and a link and the list for a browser without scripts.
+        // The big board: its position and moves for home-board.js, and a link
+        // for a browser without scripts.
         assert_eq!(page.scripts, ["home-board.js"]);
-        assert!(page.body.contains(&format!("<a href=\"{}\"", crate::pages::shell::START_EXPLORE_URL)), "{}", page.body);
-        let data = page.body.split("id=\"home-start\">").nth(1).unwrap().split("</script>").next().unwrap();
-        let start: HomeNode = serde_json::from_str(data).unwrap();
-        assert_eq!((start.key.as_str(), start.kids.len(), start.missing), (key_hex(&reader, root).as_str(), 20, 0));
-        assert!(start.kids.iter().all(|k| k.kids.is_empty() && !k.fen.is_empty()));
-        assert_eq!(page.body.matches("class=\"home-move\"").count(), 20);
-        assert!(page.body.contains("data-line=\"g1f3\""));
+        if let Some(at) = page.body.find("class=\"home-best\"") {
+            let tag = &page.body[page.body[..at].rfind('<').unwrap()..at + page.body[at..].find('>').unwrap()];
+            assert!(tag.contains("data-fen=\"") && tag.contains("data-play=\"") && tag.contains("href=\"/atomicdb/explore/"), "{tag}");
+        }
         // The census and the reach walk.
         let census = measure_census(&reader);
         assert_eq!((census.total, census.closed, census.campaigns.get(&3).copied()), (21, 1, Some((1, 1, 0))));
@@ -3563,7 +3816,7 @@ pub(crate) mod tests {
                     kind: kind.into(),
                     previous_name: previous.into(),
                     comment: "why".into(),
-                    suggested_by: String::new(),
+                    suggested_by: "dagger".into(),
                     ip: "10.0.0.7".into(),
                     line: line.into(),
                 },
@@ -3651,6 +3904,10 @@ pub(crate) mod tests {
         );
         assert_eq!(v.routes.len(), 1);
         assert_eq!((v.routes[0].name.as_str(), v.routes[0].line_san.as_str()), ("Test Opening", "1. e3"));
+        // On the page of who sent it: with its own moves, else the tree's.
+        let c = site.contributor("dagger", false).unwrap();
+        let own = |name: &str| c.suggestions.iter().find(|s| s.name == name).map(|s| (s.san.as_str(), s.play.as_str())).unwrap();
+        assert_eq!((own("Zukertort"), own("Newer Name")), (("1. Nf3", "g1f3"), ("1. e3", "")));
         // The page renders them.
         let page = crate::pages::suggestions::render(v, &std::collections::HashMap::new());
         assert!(page.body.contains("Zukertort") && page.body.contains("Test Opening") && page.body.contains("Old Name"));

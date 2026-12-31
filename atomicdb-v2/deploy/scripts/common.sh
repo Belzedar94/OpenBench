@@ -59,48 +59,6 @@ print("" if v is None else (json.dumps(v) if isinstance(v, (dict, list)) else v)
 ' "$1"
 }
 
-# One value from v1's Postgres, read-only, with a statement timeout.
-v1_sql() {  # SQL (must be cheap: keys or small tables only)
-  if [ -n "${AV2_PSQL:-}" ]; then "$AV2_PSQL" "$1"; return; fi
-  sudo -u postgres psql -d atomicdb -AtqX -v ON_ERROR_STOP=1 \
-    -c "SET statement_timeout = '30s'" -c "$1" | tail -n 1
-}
-
-# A v1 management command in v1's environment.
-v1_manage() {
-  if [ -n "${AV2_V1_MANAGE:-}" ]; then "$AV2_V1_MANAGE" "$@"; return; fi
-  (
-    cd "${V1_DIR:-/opt/openbench}"
-    set -a
-    # shellcheck disable=SC1090
-    . "${V1_ENV:-/etc/openbench/atomicdb-pg.env}"
-    set +a
-    OPENBENCH_SECRET_KEY="$(cat Config/secret.key)"
-    export OPENBENCH_SECRET_KEY
-    "${V1_PYTHON:-/opt/openbench/.venv/bin/python}" manage.py "$@"
-  )
-}
-
-# The units of a space-separated list that are active now.
-active_units() {
-  local u out=""
-  for u in $1; do
-    if "$AV2_SYSTEMCTL" is-active --quiet "$u" 2>/dev/null; then out="$out $u"; fi
-  done
-  echo "${out# }"
-}
-
-# Wait until COMMAND prints something non-empty and not "0", or time out.
-wait_until() {  # TIMEOUT_SECONDS DESCRIPTION COMMAND...
-  local deadline=$(( $(date +%s) + $1 )) what=$2
-  shift 2
-  while :; do
-    if "$@"; then return 0; fi
-    [ "$(date +%s)" -ge "$deadline" ] && { log "timed out waiting for: $what"; return 1; }
-    sleep 5
-  done
-}
-
 # Confirmation for the steps that change production, unless --yes.
 confirm() {
   [ "${AV2_YES:-0}" = 1 ] && return 0

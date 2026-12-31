@@ -55,18 +55,18 @@
 //!   AV2_AUTO_REBUY_GUARD=0                 (automatic searches may re-buy a budget already searched, as v1; on by default)
 //!   AV2_COMPLETE_DISCREPANCIES=0           (a complete branch records no discrepancy, as v1; on by default)
 //!   AV2_SMALL_FIRST=2-12                   (the first search of a position with 2 to 12 pieces is 8M nodes, not 64M; `all`: of every position; off by default)
+//!   AV2_WHITE_LINES=1                      (searches with White to move go out with 2 lines from 128M on and 1 from 2B on; off by default)
 //!   AV2_THREE_RULES=1                      (a position is worth its best move once every move has a number, its own search before; off by default)
-//!   AV2_ALL_LINES=black                    (searches with Black to move list every legal move; `both`: White's too; `-half` after either: half of the positions; off by default)
 //!   AV2_CONNECTION_PART=1                  (accounts that ask from the same connection share the turns of one account; off by default)
 //!   AV2_LOOK_NODES=10000                   (after a search with Black to move the worker gives every reply it did not list this many nodes and sends the mates; off by default)
 //!   AV2_LOOK_BLOCKS=256                    (a worker that can gets this many replies nobody searched with a big search and gives each AV2_LOOK_NODES nodes, 10000 without it; what it saw is kept in looks/, next to the store; off by default)
 //!   AV2_LOOK_MATES=100                     (the mates that those looks saw close their positions once proven, at most this many a second; off by default)
 //!   AV2_LEASE_BATCH=4                      (a worker that says it can hold them gets up to 4 searches of 8M nodes or less at once; off by default)
 //!   AV2_WORKER_PROVARI=10                  (after a search that ends with a win the site cannot check by itself, a worker that can gives provari this many seconds and sends the proof; off by default)
+//!   AV2_PROVE_WINS="60 20"                 (one lease in 20 brings a worker that can a shown win from prove-wins/list.txt, next to the store, and provari 60 seconds for it; off by default)
 //!   AV2_WALKED_ONE_PLY=0                   (a walked value climbs any number of plies, as v1; on by default)
 //!   AV2_REPLIES_SEARCHED=0                 (a Black position nobody searched is a floor even with every reply searched, as v1; on by default)
 //!   AV2_PN_LOOPS=exact                     (a move that comes back is never the minimum of a proof number and costs nothing extra in a sum; off by default, as v1)
-//!   AV2_LINE_STANDS=1                      (the parent's line stands over a child's shallower search; off by default, as v1)
 //!   AV2_LENGTHS_DIR=DIR                    (aiorla's `*.atomic.dtw.vbt` tables: a TB closure of so few men gets its mate length; off by default)
 //!   AV2_ENDGAMES_DIR=DIR                   (the finished tables of endings that the page endgames/ shows, `.sure` and `.could`; none by default)
 //!   AV2_ENDGAMES_SYZYGY=DIR[;DIR]          (the Syzygy tables of up to 5 men, for the captures on that page)
@@ -76,7 +76,6 @@
 //!   AV2_MANIFEST_EVERY=240                 (checkpoints between two passes of the page checksums; 0 = never)
 //!   AV2_PACK_BLOBS=1                       (write analyses packed; older builds then refuse the store)
 //!   AV2_SHOWN_EVALS=FILE                  (pages and answers show the evals av2-shown keeps in FILE; the rules, the queue and the store keep theirs; off by default)
-//!   AV2_TB_LINE_ENTRY=1                    (a TB line refused for no clock margin at its end stands when it does where it enters the tables; off by default)
 //! ``
 
 // The release's allocator (feature mimalloc-override, docs/ops.md 11.2).
@@ -183,6 +182,10 @@ fn main() {
     });
     av2_queue::budget::set_small_first(small);
     eprintln!("av2-server: numbers of pieces whose first search is 8M: {small:?}");
+    // math_god, 31-Dec-2026: fewer lines for the big searches with White to move.
+    let lines = std::env::var("AV2_WHITE_LINES").is_ok_and(|v| v.trim() == "1");
+    av2_queue::budget::set_white_lines(lines);
+    eprintln!("av2-server: two lines from 128M and one from 2B with White to move: {lines}");
     // MoKy / jean, 20-Dec-2026 (BKD-5.6): a complete branch records its
     // discrepancies too, only to buy the child; `AV2_COMPLETE_DISCREPANCIES=0`.
     let complete = std::env::var("AV2_COMPLETE_DISCREPANCIES").map(|v| v.trim() != "0").unwrap_or(true);
@@ -194,13 +197,6 @@ fn main() {
     let walked = std::env::var("AV2_WALKED_ONE_PLY").map(|v| v.trim() != "0").unwrap_or(true);
     av2_rules::config::set_walked_one_ply(walked);
     eprintln!("av2-server: a walked value counts for one ply: {walked}");
-    // math_god / Eclipsia / jean, 20-Dec-2026 (BKD-1.5): the parent's line
-    // stands over a child searched shallower than it; `AV2_LINE_STANDS=1`
-    // turns it on (off since 23-Dec-2026: the child decides, as in v1).  Set
-    // before anything decides a value.
-    let line_rule = std::env::var("AV2_LINE_STANDS").is_ok_and(|v| v.trim() == "1");
-    av2_rules::config::set_line_stands(line_rule);
-    eprintln!("av2-server: the parent's line stands over a shallower child: {line_rule}");
     // jean, 22-Dec-2026 (BKD-3.5): a Black position whose every reply is
     // searched needs no search of its own; `AV2_REPLIES_SEARCHED=0`.
     let replies = std::env::var("AV2_REPLIES_SEARCHED").map(|v| v.trim() != "0").unwrap_or(true);
@@ -216,7 +212,7 @@ fn main() {
     let cfg = Config {
         // Simulation of a slower disk (production: 16 ms per fdatasync).
         fsync_delay: Duration::from_secs_f64(arg("--fsync-delay-ms").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) / 1e3),
-        // The page checksums are for a scrub of this store (`av2-check`);
+        // The page checksums are for a scrub of this store;
         // backups do not carry them.  At every checkpoint they re-read about
         // 21 GB of changed chunks, 12 TB in 58 hours (22-Dec-2026).
         manifest_every: std::env::var("AV2_MANIFEST_EVERY").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(MANIFEST_EVERY),
@@ -344,20 +340,6 @@ fn main() {
             Service::start_classified(store, rules, scfg, |i| !matches!(i, PipelineInput::Queue(_) | PipelineInput::Maint(_)))
                 .expect("start");
         register_projection(&svc, _projection.as_ref());
-        // The one-off v1 reconcile (`reconcile.rs`): files under
-        // `<store>/../reconcile/`, `POST /admin/reconcile` on the listener.
-        {
-            let weak = Arc::downgrade(&svc);
-            let dir = db.parent().map(|p| p.join("reconcile")).unwrap_or_else(|| db.join("reconcile"));
-            svc.add_admin(
-                "/admin/reconcile",
-                Box::new(move |q: &str| {
-                    let Some(s) = weak.upgrade() else { return Err((503, "stopping".into())) };
-                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
-                    av2_server::reconcile::admin(&s, &dir, q, now as _)
-                }),
-            );
-        }
         // The trusted-account list (`trust_admin.rs`): `POST /admin/trust-add`
         // and `/admin/trust-remove` on the listener; with `--django-db` an
         // add is checked against the active accounts.
@@ -369,20 +351,11 @@ fn main() {
             av2_server::trust_admin::register(&svc, trust_people, accounts);
             svc.add_metrics(Box::new(move || line_counts.metrics_text()));
         }
-        // The one-off v1 ladder backfill (`ladder_backfill.rs`): files under
-        // `<store>/../ladder-backfill/`, `POST /admin/ladder-backfill` and
-        // `POST /admin/absorb-covered` on the listener.
+        // Doors that read a list from `<store>/../ladder-backfill/`:
+        // `POST /admin/new-net` and `POST /admin/absorb-covered`.
         {
             let dir = db.parent().map(|p| p.join("ladder-backfill")).unwrap_or_else(|| db.join("ladder-backfill"));
             let now_ms = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
-            let (weak, d) = (Arc::downgrade(&svc), dir.clone());
-            svc.add_admin(
-                "/admin/ladder-backfill",
-                Box::new(move |q: &str| {
-                    let Some(s) = weak.upgrade() else { return Err((503, "stopping".into())) };
-                    av2_server::ladder_backfill::admin(&s, &d, q, now_ms() as _)
-                }),
-            );
             let (weak, d) = (Arc::downgrade(&svc), dir.clone());
             svc.add_admin(
                 "/admin/new-net",
@@ -396,7 +369,7 @@ fn main() {
                 "/admin/absorb-covered",
                 Box::new(move |q: &str| {
                     let Some(s) = weak.upgrade() else { return Err((503, "stopping".into())) };
-                    av2_server::ladder_backfill::admin_absorb(&s, &dir, q, now_ms() as _)
+                    av2_server::admin_file::admin_absorb(&s, &dir, q, now_ms() as _)
                 }),
             );
         }
@@ -716,15 +689,10 @@ fn server_tables() -> Option<Arc<av2_prepare::tb::ServerTables>> {
                 "av2-server: a tablebase margin comes from the server's own DTZ tables (up to {} men): {server_dtz}",
                 av2_prepare::tb::SERVER_DTZ_MEN
             );
-            // TB-3.1 at the tables' entry (jean's fifty-move question,
-            // 21-Dec-2026): off until decided; the rejection events say
-            // what it would find either way.
-            let tb_line_entry = std::env::var("AV2_TB_LINE_ENTRY").map(|v| v.trim() == "1").unwrap_or(false);
-            eprintln!("av2-server: a tablebase line refused at its end is checked where it enters the tables: {tb_line_entry}");
             if !tb.is_open() {
                 return None;
             }
-            let tables = av2_prepare::tb::ServerTables::new(tb, max_men).with_tb_line_entry(tb_line_entry);
+            let tables = av2_prepare::tb::ServerTables::new(tb, max_men);
             let tables = if server_dtz { tables } else { tables.with_worker_dtz() };
             Some(Arc::new(tables.with_lengths(table_lengths()).with_own(own_tables().map(|t| t.0))))
         })
@@ -746,8 +714,9 @@ fn server_tables() -> Option<Arc<av2_prepare::tb::ServerTables>> {
 /// (`04:30-07:15` UTC, or `off`); `--maint-backlog-below-mate` is v1's
 /// `load-deep-wins --below-mate`; `--maint-backlog-held-every-secs` (86400,
 /// 0 = off) is how often the list of unsearched replies is made again, and
-/// `--maint-backlog-main-every-secs` (0, off) the one of the main lines the new
-/// net has not searched.  With it on, `POST /admin/backlog-refill`
+/// `--maint-backlog-main-every-secs` (0, off) the one of the main lines that
+/// still end in evals of the old net, up to `--maint-backlog-main-total-cp`
+/// (150) given away on a line.  With it on, `POST /admin/backlog-refill`
 /// starts a run now and `?dry_run=1` says what one would write.
 ///
 /// The mate lengths of the positions the tables closed before
@@ -757,9 +726,6 @@ fn server_tables() -> Option<Arc<av2_prepare::tb::ServerTables>> {
 /// The mate lengths of the positions provari proofs closed, where a shorter
 /// mate is known (`maintenance::proof_lengths`): `POST /admin/proof-lengths`,
 /// the same way.
-///
-/// The stored lines that end in the tables (`maintenance::table_lines`), by
-/// hand only: `POST /admin/table-lines?file=NAME`, `?dry_run=1` counts.
 ///
 /// The one-off own-mate pass (`maintenance::own_mate`), by hand only: `POST
 /// /admin/own-mate-pass` starts it, `?dry_run=1` reports what it would close,
@@ -834,11 +800,16 @@ fn start_maintenance(
     // most looked up of a proof, counted with the winner to move; 0 is off.
     let most = std::env::var("AV2_PROOF_POSITIONS").ok().and_then(|v| v.trim().parse().ok());
     let cfg = m::proof_positions::Config::default();
-    let cfg = m::proof_positions::Config { most: most.unwrap_or(cfg.most), ..cfg };
+    let cfg = m::proof_positions::Config { most: most.unwrap_or(cfg.most), at_once: 4, ..cfg };
     eprintln!("av2-server: a provari proof writes the positions the tree has and its longest line, out of up to {}", cfg.most);
     if cfg.most > 0 {
         let tables = arg("--tb-paths").map(|p| av2_tb::Tablebases::open_list_with(&p, av2_tb::Access::Mmap));
-        let job = m::proof_positions::ProofPositions::new(cfg, tables);
+        let mut job = m::proof_positions::ProofPositions::new(cfg, tables);
+        let men = arg("--tb-server-max-men").and_then(|v| v.parse().ok()).unwrap_or(6);
+        match av2_server::api::proof::released_checker(&|k| std::env::var(k).ok(), arg("--tb-paths").as_deref(), men) {
+            Ok(c) => job.line = Some(Box::new(move |blob: &[u8]| c.line(blob, m::proof_positions::LINE_WALL))),
+            Err(why) => eprintln!("av2-server: a proof too large to read writes nothing: {why}"),
+        }
         let every = Duration::from_secs(60);
         jobs.push(Job::new("proof_positions", Cadence::Every { first: every, every }, move |ctx| job.run(ctx)));
     }
@@ -859,6 +830,7 @@ fn start_maintenance(
                 below_mate: flag("--maint-backlog-below-mate"),
                 held_every: arg("--maint-backlog-held-every-secs").and_then(|v| v.parse::<i64>().ok()).map_or(d.held_every, |s| s * 1000),
                 main_every: arg("--maint-backlog-main-every-secs").and_then(|v| v.parse::<i64>().ok()).map_or(d.main_every, |s| s * 1000),
+                main_total: arg("--maint-backlog-main-total-cp").and_then(|v| v.parse().ok()).unwrap_or(d.main_total),
                 ..d
             },
             quiet,
@@ -903,13 +875,6 @@ fn start_maintenance(
         let (h, s, mm) = (host.clone(), stop.clone(), metrics.clone());
         svc.add_admin("/admin/table-lengths", Box::new(move |q: &str| m::table_lengths::admin(&job, &h, &s, &mm, q)));
         svc.add_metrics(Box::new(move || m::metrics_text(&[("table_lengths", metrics.clone())])));
-    }
-    if let Some(tables) = server_tables() {
-        let dir = std::path::PathBuf::from(arg("--db").unwrap_or_default()).with_file_name("ladder-backfill");
-        let (job, metrics) = (Arc::new(m::table_lines::TableLines::new(tables, dir)), Arc::new(m::JobMetrics::default()));
-        let (h, s, mm) = (host.clone(), stop.clone(), metrics.clone());
-        svc.add_admin("/admin/table-lines", Box::new(move |q: &str| m::table_lines::admin(&job, &h, &s, &mm, q)));
-        svc.add_metrics(Box::new(move || m::metrics_text(&[("table_lines", metrics.clone())])));
     }
     if let Some((own, dir)) = own_tables() {
         // Beyond Syzygy's 6 men only our own tables answer.
@@ -1182,7 +1147,7 @@ fn run<I: Send + 'static, O: Send + Clone + 'static>(svc: Arc<Service<I, O>>, mk
 mod web {
     use super::{PipelineRules, arg};
     use av2_web::store_site::{QueueCopy, SharedQueue, StoreSite};
-    use std::sync::{Arc, RwLock};
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     /// How often the queue copy is refreshed at most (a clone of the queue
@@ -1243,7 +1208,7 @@ mod web {
         if arg("--web").is_none() {
             return (None, None);
         }
-        let queue: SharedQueue = Arc::new(RwLock::new(QueueCopy::default()));
+        let queue: SharedQueue = Arc::new(av2_queue::Published::new(QueueCopy::default()));
         let copy = queue.clone();
         let mut last: Option<Instant> = None;
         rules.publish = Some(Box::new(move |q, seq| {
@@ -1251,10 +1216,7 @@ mod web {
                 return;
             }
             last = Some(Instant::now());
-            if let Ok(mut c) = copy.write() {
-                c.state = q.clone();
-                c.generation = seq;
-            }
+            copy.set(QueueCopy { state: q.clone(), generation: seq });
         }));
         (Some(rules.proofs.clone()), Some(queue))
     }
@@ -1430,6 +1392,10 @@ mod web {
                 MetaWrite::Follow { account, key, route, value, status, on } => {
                     PeopleInput::Meta { now, op: MetaOp::Follow { account, key, route, value, status, on } }
                 }
+                MetaWrite::Note { account, key, result, sure, tags, why } => {
+                    PeopleInput::Meta { now, op: MetaOp::Note { account, key, result, sure, tags, why } }
+                }
+                MetaWrite::NoteGone { account, key } => PeopleInput::Meta { now, op: MetaOp::NoteGone { account, key } },
                 MetaWrite::CampaignVote { campaign, token, name } => {
                     PeopleInput::Meta { now, op: MetaOp::CampaignVote { campaign, token, name } }
                 }
@@ -1552,11 +1518,25 @@ mod web {
         // The relational projection (--meta FILE): the people pages,
         // leaderboards, clubs, milestones and campaigns.
         if let Some(meta) = meta {
+            // The first count reads every proof upload: not while somebody waits.
+            let count = meta.clone();
+            std::thread::spawn(move || count.proof_upload_counts("").map(|_| ()));
             site = site.with_meta(meta);
         }
         if let Some(endings) = av2_tb::endings::Endings::from_env() {
             println!("av2-server: {} tables of endings on the site", endings.list.len());
             site = site.with_endings(endings);
+        }
+        // Notes on endgames (jean_heibig, 29-Dec-2026): `AV2_NOTES` names the
+        // accounts whose notes come before all others; the file next to the
+        // store, the positions "Next one" goes through.
+        let first: std::collections::HashSet<String> =
+            std::env::var("AV2_NOTES").unwrap_or_default().split(',').map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect();
+        if !first.is_empty() {
+            let file = arg("--db").and_then(|db| std::fs::read_to_string(std::path::Path::new(&db).with_file_name("notes-next.keys")).ok());
+            let next: Vec<String> = file.unwrap_or_default().split_whitespace().map(str::to_string).collect();
+            println!("av2-server: notes on endgames, {} accounts come first, {} positions wait", first.len(), next.len());
+            site = site.with_notes(av2_web::store_site::NoteRules { first, next });
         }
         let min_votes = av2_server::moderation::min_votes_setting(std::env::var("ATOMICDB_NAME_REVIEW_MIN_VOTES").ok().as_deref());
         site = site.with_min_votes(u32::try_from(min_votes).unwrap_or(u32::MAX));
@@ -1580,8 +1560,11 @@ mod web {
             .spawn(move || {
                 let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().expect("runtime");
                 rt.block_on(async move {
-                    let listener = tokio::net::TcpListener::bind(&addr).await.expect("bind --web");
-                    eprintln!("av2-server: website on http://{addr}/atomicdb/");
+                    let (listener, kept) = av2_server::listen::listen(&addr).expect("bind --web");
+                    listener.set_nonblocking(true).expect("--web");
+                    let listener = tokio::net::TcpListener::from_std(listener).expect("--web");
+                    let how = if kept { ", its port open since before the restart" } else { "" };
+                    eprintln!("av2-server: website on http://{addr}/atomicdb/{how}");
                     let site = av2_web::server::router(state);
                     tokio::spawn(av2_web::server::keep_ready(site.clone()));
                     let app = match api {
@@ -1755,11 +1738,9 @@ mod api_main {
         let mut st = ApiState::new(svc.clone(), queue);
         st.reader = svc.reader().showing(super::shown_evals());
         // my-queue's `max_queue_tasks`: the trusted accounts the writer's cap reads.
-        st.all_lines = api::AllLines::parse(std::env::var("AV2_ALL_LINES").ok().as_deref());
         st.look_nodes = std::env::var("AV2_LOOK_NODES").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
         st.lease_batch = std::env::var("AV2_LEASE_BATCH").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(1).max(1);
         st.prove_seconds = std::env::var("AV2_WORKER_PROVARI").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
-        eprintln!("av2-server: searches that list every legal move: {:?}", st.all_lines);
         eprintln!("av2-server: small searches in one lease: up to {}", st.lease_batch);
         st.people = Some(people.clone());
         // The display-only proof entropy of `api/query` (est_proof_mn, entropy_bits).
@@ -1869,6 +1850,21 @@ mod api_main {
                     }
                 }
                 Err(e) => eprintln!("av2-server: quick looks: {}: {e}", dir.display()),
+            }
+        }
+        // Shown wins that the workers' provari tries to prove (`api/wins.rs`):
+        // `prove-wins/`, next to the store; off until AV2_PROVE_WINS says for
+        // how long and how often.
+        if let Some(said) = std::env::var("AV2_PROVE_WINS").ok().and_then(|v| api::wins::parse(&v))
+            && let Some(db) = arg("--db").map(std::path::PathBuf::from)
+        {
+            let dir = db.with_file_name("prove-wins");
+            match api::wins::Wins::open(&dir, said).map(Arc::new) {
+                Ok(w) => match api::wins::spawn(w.clone(), svc.reader()) {
+                    Ok(_) => st.wins = Some(w),
+                    Err(e) => eprintln!("av2-server: no thread for the wins to prove ({e})"),
+                },
+                Err(e) => eprintln!("av2-server: wins to prove: {}: {e}", dir.display()),
             }
         }
         // "Verify PV" one move at a time with Black to move

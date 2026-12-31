@@ -1,6 +1,6 @@
 [package]
 name = "av2-ops"
-description = "AtomicDB v2 operations: rollback export of accepted worker payloads, restore verification, explain on a stopped store, rehearsal injection"
+description = "AtomicDB v2 operations: restore verification, explain on a stopped store"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

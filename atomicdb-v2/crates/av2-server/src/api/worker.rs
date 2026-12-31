@@ -70,6 +70,20 @@ fn auth(st: &ApiState, f: &Form) -> Option<Account> {
     st.auth(f.str("username"), f.str("password"))
 }
 
+/// Who calls a worker's door: a worker signs in with every call; a browser
+/// that searches the page it shows ("Search here") has the site's session, and
+/// then the call must come from the site's own pages.
+fn who(st: &ApiState, req: &Req, f: &Form) -> Result<Account, Resp> {
+    let signs_in = !f.str("username").is_empty() || !f.str("password").is_empty();
+    if signs_in || req.method != "POST" || req.cookie("sessionid").is_none() {
+        return auth(st, f).ok_or_else(bad_credentials);
+    }
+    match super::site::csrf_check(st, req) {
+        Some(refused) => Err(refused),
+        None => super::site::session_user(st, req).ok_or_else(bad_credentials),
+    }
+}
+
 /// `request.POST.get('machine', user.username)[:64]` (`_touch_worker`).
 fn machine_of(f: &Form, user: &Account) -> String {
     cut(f.get("machine").unwrap_or(&user.username), 64)
@@ -128,9 +142,21 @@ pub fn live_moves(g: &dyn GraphRead, pos: PosId) -> Vec<String> {
 /// the same code with an empty form and is answered 403.
 pub fn lease(st: &ApiState, req: &Req) -> Resp {
     let f = req.form();
-    let Some(user) = auth(st, &f) else { return bad_credentials() };
+    let user = match who(st, req, &f) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
     match next_tasks(st, &f, &user) {
-        Ok(tasks) => Resp::json(200, &obj(vec![("tasks", Json::Arr(tasks))])),
+        Ok(tasks) => {
+            // Else a browser's worker would wait for a position that never
+            // comes; the others hear it at their next heartbeat.
+            let stop = tasks.is_empty() && told_to_stop(st, &f, &user);
+            let mut out = vec![("tasks", Json::Arr(tasks))];
+            if stop {
+                out.push(("stop", Json::Bool(true)));
+            }
+            Resp::json(200, &obj(out))
+        }
         Err(r) => r,
     }
 }
@@ -148,6 +174,13 @@ fn next_tasks(st: &ApiState, f: &Form, user: &Account) -> Result<Vec<Json>, Resp
     if told_to_stop(st, f, user) {
         return Ok(Vec::new());
     }
+    let only = match f.get("only") {
+        None => None,
+        Some(key) => match st.reader.read(|g| super::public::by_key(g, key)) {
+            Some(id) => Some(id.0),
+            None => return Err(Resp::error(404, "no position with that key")),
+        },
+    };
     let input = Input::Lease(LeaseReq {
         now: st.now(),
         account: user.username.clone(),
@@ -159,6 +192,7 @@ fn next_tasks(st: &ApiState, f: &Form, user: &Account) -> Result<Vec<Json>, Resp
         max_budget,
         tb: f.get("tb") == Some("1"),
         batch: f.str("batch").parse::<usize>().unwrap_or(1).min(st.lease_batch),
+        only,
     });
     match queue_input(st, input)?.0 {
         Output::Lease(LeaseOut::Task { grant }) => Ok(vec![task_of(st, f, grant, looks_for(f), user)]),
@@ -181,18 +215,18 @@ const PROVE_MEMORY_MB: i64 = 150;
 /// One granted task as the worker reads it; `looks`: with a block of quick
 /// looks, when the search is a big one and there is a block.
 fn task_of(st: &ApiState, f: &Form, grant: LeaseGrant, looks: bool, user: &Account) -> Json {
-    let (fen, searchmoves, multipv, look) = st.reader.read(|v| {
+    let (fen, searchmoves, look) = st.reader.read(|v| {
         let (id, c) = (PosId(grant.pos), v.core(PosId(grant.pos)));
         let fen = v.fen(id).unwrap_or_default();
-        let multipv = st.all_lines.lines(grant.multipv, c.is_open(), c.black_to_move(), &fen);
         let look = c.is_open() && c.black_to_move() && !grant.improve && grant.multipv > 1;
-        (fen, live_moves(v, id), multipv, look)
+        (fen, live_moves(v, id), look)
     });
+    let lease = (grant.token.clone(), grant.id, grant.replayed);
     let mut task = vec![
         ("id", Json::Int(grant.id as i64)),
         ("fen", Json::str(fen)),
         ("budget_nodes", Json::Int(grant.budget as i64)),
-        ("multipv", Json::Int(multipv as i64)),
+        ("multipv", Json::Int(grant.multipv as i64)),
         ("searchmoves", Json::Arr(searchmoves.into_iter().map(Json::Str).collect())),
         ("lease_token", Json::str(grant.token)),
         ("source", Json::str(source_word(grant.source))),
@@ -218,6 +252,12 @@ fn task_of(st: &ApiState, f: &Form, grant: LeaseGrant, looks: bool, user: &Accou
     if st.prove_seconds > 0 && !grant.improve && f.get("prover") == Some("1") {
         let asked = vec![("seconds", Json::Int(i64::from(st.prove_seconds))), ("memory_mb", Json::Int(PROVE_MEMORY_MB))];
         task.push(("prove", obj(asked)));
+    }
+    // A shown win for the same provari, when it has nothing to do.
+    if f.get("wins") == Some("1")
+        && let Some(win) = st.wins.as_ref().and_then(|w| w.take(&st.reader, &lease.0, lease.1, lease.2))
+    {
+        task.push(("win", win));
     }
     // Workers from build 2026123102 on answer it with the result.
     if looks
@@ -266,7 +306,10 @@ pub fn heartbeat(st: &ApiState, req: &Req) -> Resp {
         return post_required();
     }
     let f = req.form();
-    let Some(user) = auth(st, &f) else { return bad_credentials() };
+    let user = match who(st, req, &f) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
     let Ok(nps) = parse_nps(f.get("nps")) else { return Resp::error(400, "invalid nps") };
     let raw_task = f.str("task_id");
     let task = if raw_task.is_empty() {
@@ -336,7 +379,10 @@ fn check_lines(raw: &str) -> Result<(), String> {
 pub fn submit(st: &ApiState, req: &Req) -> Resp {
     let started = Instant::now();
     let f = req.form();
-    let Some(user) = auth(st, &f) else { return bad_credentials() };
+    let user = match who(st, req, &f) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
     // `int(request.POST['task_id'])`, `request.POST['lines']`, then the rules.
     let Some(raw_task) = f.get("task_id") else { return malformed("'task_id'") };
     let task = match py_int_wide(raw_task) {
@@ -453,7 +499,10 @@ pub fn release(st: &ApiState, req: &Req) -> Resp {
         return post_required();
     }
     let f = req.form();
-    let Some(user) = auth(st, &f) else { return bad_credentials() };
+    let user = match who(st, req, &f) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
     let machine = machine_of(&f, &user);
     // `json.loads(raw or '[]')`.
     let raw = f.get("leases").filter(|s| !s.is_empty());

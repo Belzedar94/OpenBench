@@ -66,8 +66,7 @@ pub const MAX_SUBMIT_LINES_BYTES: usize = 512 * 1024;
 /// `views.MAX_SUBMIT_PV_PLIES`.
 pub const MAX_SUBMIT_PV_PLIES: usize = 512;
 ///
-/// 32 in v1; a search may list every legal move since 23-Dec-2026
-/// (`AV2_ALL_LINES`), and no position has 256.
+/// 32 in v1; since 23-Dec-2026 room for every legal move (no position has 256).
 pub const MAX_SUBMIT_LINES: usize = 256;
 pub const MAX_SUBMIT_MOVE_LEN: usize = 16;
 pub const MAX_SUBMIT_RAW_LEN: usize = 65_536;
@@ -138,6 +137,10 @@ pub const AUTO_INTERIOR_MAX_NODES: u64 = FIRST_SEARCH_NODES;
 pub const DEPTH_BUDGET_THRESHOLD: u64 = 512_000_000;
 /// `ingest.DEPTH_MULTIPV` (PRI-5.5).
 pub const DEPTH_MULTIPV: u32 = 2;
+/// `budget::white_lines`: at most two lines from this budget on ...
+pub const WHITE_TWO_LINES_FROM: u64 = 128_000_000;
+/// ... and one from this one on.
+pub const WHITE_ONE_LINE_FROM: u64 = 2_000_000_000;
 /// `ingest.MATE_BAND` / `score_bands.BIG_LOW` (PRI-1.1), from av2-proof.
 pub use av2_proof::gate::MATE_BAND;
 /// `ingest.TB_CLAMP_CEILING` (PRI-5.4).

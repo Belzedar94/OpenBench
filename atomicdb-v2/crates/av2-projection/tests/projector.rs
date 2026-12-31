@@ -271,6 +271,8 @@ fn the_bell_tells_that_workers_stopped() {
     apply_all(&mut p, &[vec![meta(T0, off)]]);
     let all = [("a", "alice"), ("b#0", "alice"), ("b#1", "alice"), ("c", "alice"), ("d", "dan"), ("e", "eve")];
     run(&mut p, 0, 40, &all);
+    // A closed page of the site is no computer that stopped.
+    apply_all(&mut p, &[beat(39, &[("browser-1f2e", "eve")])]);
     assert_eq!(rows(&p), [], "all alive");
     // One of alice's stops, and dan's; another one runs one job less.
     run(&mut p, 40, 69, &[all[0], all[1], all[5]]);
@@ -1273,12 +1275,21 @@ fn the_hourly_capture_reads_v1s_numbers() {
     let db = dir.path().join("m.sqlite");
     p.conn().execute("VACUUM INTO ?1", [db.to_str().unwrap()]).unwrap();
     let r = MetaReader::open(&db).unwrap();
-    let t = r.task_totals().unwrap();
+    let t = r.task_totals(i64::MAX).unwrap();
     assert_eq!((t.engine_nodes_total, t.engine_seconds_total, t.analyses_completed), (3_700, 51.5, 2));
     assert_eq!((t.tasks_pending, t.tasks_leased, t.tasks_retried, t.lease_retries_total), (1, 1, 2, 3));
+    // Up to a moment, and what came after it: together, the whole.
+    let cut = now - 86_400_000;
+    let (before, after) = (r.task_totals(cut).unwrap(), r.task_totals_between(cut, i64::MAX).unwrap());
+    assert_eq!((before.engine_nodes_total, before.engine_seconds_total, before.analyses_completed), (700, 1.5, 1));
+    assert_eq!((after.engine_nodes_total, after.engine_seconds_total, after.analyses_completed), (3_000, 50.0, 1));
+    assert_eq!((after.tasks_pending, after.tasks_leased, after.tasks_retried), (1, 1, 0));
+    assert_eq!(r.task_totals_between(cut, cut).unwrap().analyses_completed, 0);
     assert_eq!(r.event_count("TB_REJECTED").unwrap(), 1);
-    let by = r.closures_by_source().unwrap();
+    let by = r.closures_by_source(i64::MIN, i64::MAX).unwrap();
     assert_eq!((by[&Some("USER".to_string())], by[&Some("AUTO".to_string())], by[&Some("NONE".to_string())]), (4, 1, 1));
+    let user = |from, to| r.closures_by_source(from, to).unwrap().get(&Some("USER".to_string())).copied();
+    assert_eq!((user(i64::MIN, cut), user(cut, i64::MAX), user(now, i64::MAX)), (Some(1), Some(3), None));
     // 10: first requested 300.5 s before the closure that counts (its
     // oldest in the window), truncated to 300; 13: 20 s; 11 was requested
     // after it closed, 12 never.
@@ -1320,6 +1331,36 @@ fn the_request_default_and_the_account_names() {
     assert_eq!(r.request_default("bob").unwrap(), None, "cleared: every reply");
     assert_eq!(r.request_default("nobody").unwrap(), None, "no row: every reply");
     assert_eq!(r.account_names().unwrap(), vec!["alice".to_string(), "Torom".to_string()]);
+}
+
+/// jean_heibig, 29-Dec-2026: one note per account and position, written again
+/// when it changes, gone when it is taken back.
+#[test]
+fn a_note_is_kept_changed_and_taken_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("meta.sqlite");
+    let mut p = Projector::open(&db, resolver()).unwrap();
+    let note = |a: &str, k: u64, result: &str, sure: u8, why: &str| {
+        let (account, result, tags) = (a.into(), result.into(), vec!["Pawn race".into(), "Zugzwang".into()]);
+        meta(T0 + i64::from(sure), MetaOp::Note { account, key: key(k), result, sure, tags, why: why.into() })
+    };
+    apply_all(
+        &mut p,
+        &[
+            vec![note("jean", 7, "DRAW", 1, "")],
+            vec![note("bob", 7, "WHITE_WIN", 2, "one move earlier")],
+            vec![note("jean", 7, "WHITE_WIN", 3, "h4 loses too")],
+            vec![note("bob", 8, "DRAW", 1, "")],
+            vec![meta(T0 + 9, MetaOp::NoteGone { account: "bob".into(), key: key(8) })],
+        ],
+    );
+    drop(p);
+    let r = MetaReader::open(&db).unwrap();
+    let rows = r.notes(Some(&key(7))).unwrap();
+    let short: Vec<_> = rows.iter().map(|n| (n.account.as_str(), n.result.as_str(), n.sure, n.why.as_str())).collect();
+    assert_eq!(short, [("jean", "WHITE_WIN", 3, "h4 loses too"), ("bob", "WHITE_WIN", 2, "one move earlier")]);
+    assert_eq!(rows[0].tags, ["Pawn race", "Zugzwang"]);
+    assert_eq!(r.notes(None).unwrap(), rows);
 }
 
 /// "Discreet requests" (jean_heibig, 21-Dec-2026): on, off, on again.

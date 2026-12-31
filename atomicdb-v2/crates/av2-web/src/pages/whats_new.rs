@@ -26,27 +26,45 @@ const START: &str = crate::pages::shell::START_EXPLORE_URL;
 const NF3: &str = "/atomicdb/explore/05d0959198faa0410b36326cccb84d3b1f4ccbaf9824f9d5088bda723e97cf61/?play=g1f3";
 
 /// Newest first.
-const CHANGES: [Change; 37] = [
+const CHANGES: [Change; 40] = [
     change(
         "2026-12-31",
+        "here",
+        START,
+        "Your own browser can search a position or look for a proof: \"On this computer\", under the board.",
+    ),
+    change(
+        "2026-12-30",
+        "browser-worker",
+        "/atomicdb/docs/contributing/",
+        "You can run a worker in your browser: one click, and nothing to install.",
+    ),
+    change(
+        "2026-12-30",
+        "notes",
+        "/atomicdb/endgames/",
+        "You can say who wins an ending, and why. The notes climb the tree next to the evals and do not change them.",
+    ),
+    change(
+        "2026-12-30",
         "new-position",
         START,
         "The position page has a new look, with the best line on top. The old colours are in Settings: \"Classic\".",
     ),
     change(
-        "2026-12-31",
+        "2026-12-30",
         "first-moves",
         "/atomicdb/roots/",
         "The openings page starts with the 20 first moves: their evals today and in the last 30 days.",
     ),
     change(
-        "2026-12-31",
+        "2026-12-30",
         "contributors",
         "/atomicdb/contributors/",
         "The contributors page counts the positions that your searches solved, and shows the longest mate.",
     ),
     change(
-        "2026-12-31",
+        "2026-12-30",
         "queue-top",
         "/atomicdb/queue/",
         "The queue page says when your requests will be done, and who the workers searched for.",

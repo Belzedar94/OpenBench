@@ -40,10 +40,6 @@ pub struct Meta {
     pub extra_scripts: String,
     /// The page has islands: load the WASM bundle.
     pub islands: bool,
-    /// The nav carries the approvers' "Suggestions (N)" link (v1: the views
-    /// that merge `_suggestions_badge`): home, explorer, contributors,
-    /// clubs, milestones.
-    pub suggestions_link: bool,
 }
 
 /// Where the approvers' moderation link goes in the shared head: replaced
@@ -166,6 +162,16 @@ const PREPAINT: &str = r##"<script>
   root.style.colorScheme = theme;
   document.getElementById("atomicdb-theme-color").content =
     theme === "light" ? "#f4f3f1" : "#0e0f11";
+  try {
+    // Opened from a phone's home screen, or with /atomicdb/app/ (phone.js).
+    if ((((window.navigator.standalone === true ||
+           window.matchMedia("(display-mode: standalone)").matches) &&
+          document.querySelector("link[rel=manifest]")) ||
+         window.localStorage.getItem("atomicdb-app") === "1") &&
+        window.matchMedia("(max-width: 820px)").matches) {
+      root.classList.add("phone-app");
+    }
+  } catch (_error) {}
   try {
     if (window.localStorage.getItem("atomicdb-look") === "classic") {
       root.dataset.look = "classic";
@@ -296,12 +302,7 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
         <span class="visually-hidden">Settings</span>
       </button>
       <div class="settings-panel" id="settings-panel" hidden>
-        <div class="settings-tabs" role="tablist" aria-label="Settings">
-          <button type="button" role="tab" id="settings-tab-look" data-settingstab="look" aria-controls="settings-look" aria-selected="true">Look</button>
-          <button type="button" role="tab" id="settings-tab-moves" data-settingstab="moves" aria-controls="settings-moves" aria-selected="false" tabindex="-1">Moves</button>
-          <button type="button" role="tab" id="settings-tab-buttons" data-settingstab="buttons" aria-controls="settings-buttons" aria-selected="false" tabindex="-1">Buttons</button>
-        </div>
-        <div class="settings-group" id="settings-look" role="tabpanel" aria-labelledby="settings-tab-look">
+        <div class="settings-panel-head">Settings</div>
         <fieldset class="settings-row">
           <legend>Theme</legend>
           <div class="settings-choice">
@@ -324,25 +325,14 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
           </div>
         </fieldset>
         <fieldset class="settings-row" title="The colours of won and lost: green and red, or blue and orange (easier to tell apart if you are colour-blind)">
-          <legend>Won and lost</legend>
+          <legend>Won / lost colours</legend>
           <div class="settings-choice">
             <label><input type="radio" name="settings-palette" value="std" checked><span>Green / red</span></label>
             <label><input type="radio" name="settings-palette" value="cb"><span>Blue / orange</span></label>
           </div>
         </fieldset>
-        <fieldset class="settings-row settings-board">
-          <legend>Board</legend>
-          <div class="settings-colours">
-            <label><input type="color" id="settings-board-l" value="#d6b98f"><span>Light</span></label>
-            <label><input type="color" id="settings-board-d" value="#7d5839"><span>Dark</span></label>
-            <label title="Colour of the engine's best-move arrow"><input type="color" id="settings-board-arrow" value="#ff9d2e"><span>Arrow</span></label>
-            <button type="button" class="settings-reset" id="settings-board-reset">Reset</button>
-          </div>
-        </fieldset>
-        </div>
-        <div class="settings-group" id="settings-moves" role="tabpanel" aria-labelledby="settings-tab-moves" hidden>
         <fieldset class="settings-row">
-          <legend>Notation</legend>
+          <legend>Move notation</legend>
           <div class="settings-choice">
             <label><input type="radio" name="settings-notation" value="san" checked><span>SAN</span></label>
             <label><input type="radio" name="settings-notation" value="uci"><span>UCI</span></label>
@@ -362,13 +352,6 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
             <label><input type="radio" name="settings-eval" value="white" checked><span>Pawns</span></label>
           </div>
         </fieldset>
-        <fieldset class="settings-row" title="Order of the explorer's move table: by value (the default), or by entropy from the side to move: cheapest first for the campaign's side, hardest first (no estimate first) for the defender">
-          <legend>Sort moves</legend>
-          <div class="settings-choice">
-            <label><input type="radio" name="settings-movesort" value="eval" checked><span>By eval</span></label>
-            <label><input type="radio" name="settings-movesort" value="est"><span>By entropy</span></label>
-          </div>
-        </fieldset>
         <fieldset class="settings-row" title="What the explorer's proof column shows: the proof / disproof numbers, or the entropy: log10 of the estimated number of positions in the finished proof (display only)">
           <legend>Proof column</legend>
           <div class="settings-choice">
@@ -376,37 +359,18 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
             <label><input type="radio" name="settings-proofcol" value="pn"><span>pn / dn</span></label>
           </div>
         </fieldset>
-        <fieldset class="settings-row" title="Columns shown in the explorer's move table">
-          <legend>Columns</legend>
-          <div class="settings-cols">
-            <label><input type="checkbox" class="settings-col" value="pn" checked><span>Proof</span></label>
-            <label><input type="checkbox" class="settings-col" value="depth" checked><span>Depth</span></label>
-            <label title="The bar under each move's eval"><input type="checkbox" class="settings-col" value="wdl" checked><span>Bars</span></label>
-          </div>
-        </fieldset>
-        <fieldset class="settings-row" title="The bar under each move's eval. Against the best move: the best move has a full bar, and a move 3 pawns behind it has half a bar">
-          <legend>Bars</legend>
+        <fieldset class="settings-row" title="Order of the explorer's move table: by value (the default), or by entropy from the side to move: cheapest first for the campaign's side, hardest first (no estimate first) for the defender">
+          <legend>Sort moves</legend>
           <div class="settings-choice">
-            <label><input type="radio" name="settings-bars" value="best" checked><span>Against best move</span></label>
-            <label><input type="radio" name="settings-bars" value="wdl"><span>W/D/L</span></label>
+            <label><input type="radio" name="settings-movesort" value="eval" checked><span>By eval</span></label>
+            <label><input type="radio" name="settings-movesort" value="est"><span>By entropy</span></label>
           </div>
         </fieldset>
-        </div>
-        <div class="settings-group" id="settings-buttons" role="tabpanel" aria-labelledby="settings-tab-buttons" hidden>
-        <fieldset class="settings-row" title="Buttons under the board of an open position. The keys keep working">
-          <legend>Show</legend>
-          <div class="settings-cols">
-            <label><input type="checkbox" class="settings-btn" value="pv" checked><span>Verify PV</span></label>
-            <label><input type="checkbox" class="settings-btn" value="sweep" checked><span>Sweep line</span></label>
-            <label><input type="checkbox" class="settings-btn" value="all" checked><span>Request unanalysed</span></label>
-            <label><input type="checkbox" class="settings-btn" value="add" checked><span>Add all replies</span></label>
-          </div>
-        </fieldset>
-        <fieldset class="settings-row" title="What the explorer shows under the board: also the texts (keys, visits, engine output), or only the buttons">
-          <legend>Under the board</legend>
+        <fieldset class="settings-row" title="Signed in, you can tick moves of a position and request them together: on open positions only, or on solved positions too">
+          <legend>Tick moves</legend>
           <div class="settings-choice">
-            <label><input type="radio" name="settings-under" value="all" checked><span>Everything</span></label>
-            <label><input type="radio" name="settings-under" value="buttons"><span>Buttons only</span></label>
+            <label><input type="radio" name="settings-ticks" value="open" checked><span>Open positions</span></label>
+            <label><input type="radio" name="settings-ticks" value="always"><span>Always</span></label>
           </div>
         </fieldset>
         <fieldset class="settings-row" title="What one click on Verify PV checks: one line, or every engine line that is at most this many centipawns behind the best one (50 centipawns = 0.50 pawns)">
@@ -424,18 +388,50 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
             <label><input type="radio" name="settings-then-verify" value="1"><span>Verify the line</span></label>
           </div>
         </fieldset>
-        <fieldset class="settings-row" title="Signed in, you can tick moves of a position and request them together: on open positions only, or on solved positions too">
-          <legend>Tick moves</legend>
+        <fieldset class="settings-row" title="Columns shown in the explorer's move table">
+          <legend>Explorer columns</legend>
+          <div class="settings-cols">
+            <label><input type="checkbox" class="settings-col" value="pn" checked><span>Entropy or pn / dn</span></label>
+            <label><input type="checkbox" class="settings-col" value="depth" checked><span>Depth</span></label>
+            <label title="The bar under each move's eval"><input type="checkbox" class="settings-col" value="wdl" checked><span>Bars under evals</span></label>
+          </div>
+        </fieldset>
+        <fieldset class="settings-row" title="The bar under each move's eval. Against the best move: the best move has a full bar, and a move 3 pawns behind it has half a bar">
+          <legend>Bars show</legend>
           <div class="settings-choice">
-            <label><input type="radio" name="settings-ticks" value="open" checked><span>Open positions</span></label>
-            <label><input type="radio" name="settings-ticks" value="always"><span>Always</span></label>
+            <label><input type="radio" name="settings-bars" value="best" checked><span>Against best move</span></label>
+            <label><input type="radio" name="settings-bars" value="wdl"><span>W/D/L</span></label>
+          </div>
+        </fieldset>
+        <fieldset class="settings-row" title="Buttons under the board of an open position. The keys keep working">
+          <legend>Explorer buttons</legend>
+          <div class="settings-cols">
+            <label><input type="checkbox" class="settings-btn" value="pv" checked><span>Verify PV</span></label>
+            <label><input type="checkbox" class="settings-btn" value="sweep" checked><span>Sweep line</span></label>
+            <label><input type="checkbox" class="settings-btn" value="all" checked><span>Request unanalysed</span></label>
+            <label><input type="checkbox" class="settings-btn" value="add" checked><span>Add all replies</span></label>
+          </div>
+        </fieldset>
+        <fieldset class="settings-row" title="What the explorer shows under the board: also the texts (keys, visits, engine output), or only the buttons">
+          <legend>Under the board</legend>
+          <div class="settings-choice">
+            <label><input type="radio" name="settings-under" value="all" checked><span>Everything</span></label>
+            <label><input type="radio" name="settings-under" value="buttons"><span>Buttons only</span></label>
           </div>
         </fieldset>
         <fieldset class="settings-row settings-keys">
           <legend>Keyboard</legend>
           <button type="button" class="settings-reset" data-keysedit>Change keys</button>
         </fieldset>
-        </div>
+        <fieldset class="settings-row settings-board">
+          <legend>Board</legend>
+          <div class="settings-colours">
+            <label><input type="color" id="settings-board-l" value="#d6b98f"><span>Light</span></label>
+            <label><input type="color" id="settings-board-d" value="#7d5839"><span>Dark</span></label>
+            <label title="Colour of the engine's best-move arrow"><input type="color" id="settings-board-arrow" value="#ff9d2e"><span>Arrow</span></label>
+            <button type="button" class="settings-reset" id="settings-board-reset">Reset</button>
+          </div>
+        </fieldset>
 "##;
 
 const HEADER_END: &str = r##"      </div>
@@ -486,22 +482,9 @@ const FOOTER: &str = r##"<footer>AtomicDB, a practical solving effort for Atomic
   };
   // Display-only: with check marks hidden, the + / # after a SAN move goes
   // from the page (data-san keeps the marked SAN; the API is unchanged).
-  // Shown again, the text that lost a mark gets it back.
-  var bared = [];
   var SAN_MARK = /((?:[KQRBN][a-h]?[1-8]?x?[a-h][1-8]|[a-h](?:x[a-h])?[1-8](?:=[QRBN])?|O-O(?:-O)?))[+#](?=$|[^\w])/g;
   window.atomicdbMarks = function () {
-    if (root.dataset.checkmarks !== "off") {
-      bared.forEach(function (b) { if (b[0].nodeValue === b[2]) b[0].nodeValue = b[1]; });
-      bared = [];
-      if (root.dataset.notation !== "uci") {
-        Array.prototype.forEach.call(document.querySelectorAll("[data-san]"), function (node) {
-          var san = node.getAttribute("data-san");
-          if (node.textContent !== san) node.textContent = san;
-        });
-      }
-      return;
-    }
-    bared = bared.filter(function (b) { return b[0].isConnected; });
+    if (root.dataset.checkmarks !== "off") return;
     if (root.dataset.notation !== "uci") {
       Array.prototype.forEach.call(document.querySelectorAll("[data-san]"), function (node) {
         var bare = node.getAttribute("data-san").replace(/[+#]$/, "");
@@ -516,9 +499,7 @@ const FOOTER: &str = r##"<footer>AtomicDB, a practical solving effort for Atomic
       var v = t.nodeValue;
       if (v.indexOf("+") < 0 && v.indexOf("#") < 0) continue;
       var bare2 = v.replace(SAN_MARK, "$1");
-      if (bare2 === v) continue;
-      t.nodeValue = bare2;
-      bared.push([t, v, bare2]);
+      if (bare2 !== v) t.nodeValue = bare2;
     }
   };
   window.atomicdbNotation(root.dataset.notation === "uci" ? "uci" : "san");
@@ -640,12 +621,6 @@ const COLUMNS_SCRIPT: &str = r##"<script>
     });
   }
   apply(hidden());
-  // A setting shows on the page behind the panel at once, without a reload
-  // (Max, 30-Dec-2026).  This one is read when the position is drawn.
-  function renew() {
-    if (window.atomicdbRenew) window.atomicdbRenew();
-    else window.location.reload();
-  }
   // seaside_cliff, 28-Dec-2026: which buttons stand under the board.
   var btns = document.querySelectorAll(".settings-btn");
   Array.prototype.forEach.call(btns, function (box) {
@@ -670,9 +645,13 @@ const COLUMNS_SCRIPT: &str = r##"<script>
         if (input.value === "off") window.localStorage.setItem("atomicdb-checkmarks", "off");
         else window.localStorage.removeItem("atomicdb-checkmarks");
       } catch (_error) {}
-      if (input.value === "off") root.dataset.checkmarks = "off";
-      else delete root.dataset.checkmarks;
-      if (window.atomicdbMarks) window.atomicdbMarks();
+      if (input.value === "off") {
+        root.dataset.checkmarks = "off";
+        if (window.atomicdbMarks) window.atomicdbMarks();
+      } else {
+        // The marks were taken out of the page's text: put them back.
+        window.location.reload();
+      }
     });
   });
   // The tick boxes of a solved position.
@@ -701,9 +680,7 @@ const COLUMNS_SCRIPT: &str = r##"<script>
         root.dataset.ticks = "always";
         if (window.atomicdbMultiSelect) window.atomicdbMultiSelect();
       } else {
-        delete root.dataset.ticks;
-        // The boxes stand in the moves of a solved position.
-        if (document.querySelector(".ms-host")) renew();
+        window.location.reload();
       }
     });
   });
@@ -783,8 +760,8 @@ const COLUMNS_SCRIPT: &str = r##"<script>
         if (close) window.localStorage.setItem("atomicdb-pvwithin", String(n));
         else window.localStorage.removeItem("atomicdb-pvwithin");
       } catch (_error) {}
-      // The button names its number of lines when the position is drawn.
-      if (document.getElementById("pvbtn")) renew();
+      // The button names its number of lines when the page loads.
+      if (document.getElementById("pvbtn")) window.location.reload();
     }
   })();
   // The site's colours, and "verify the line" of the explorer's requests.
@@ -802,10 +779,7 @@ const COLUMNS_SCRIPT: &str = r##"<script>
   }
   choice("settings-look", root.dataset.look === "classic" ? "classic" : "new", function (look) {
     keep("atomicdb-look", look === "classic" ? look : "");
-    if (look === "classic") root.dataset.look = look;
-    else delete root.dataset.look;
-    // The pickers and the board's arrow have their own colour in each.
-    window.dispatchEvent(new CustomEvent("atomicdb-look"));
+    window.location.reload();
   });
   var verify = "0";
   try { if (window.localStorage.getItem("atomicdb-then-verify") === "1") verify = "1"; } catch (_error) {}
@@ -1017,6 +991,43 @@ pub fn identity_zone(id: &Identity) -> String {
     s
 }
 
+/// Who gets the site as an app on a phone (Max and jean_heibig, 30-Dec-2026).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PhoneApp {
+    Off,
+    /// `AV2_PHONE_APP=try`: who opens its link, `/atomicdb/app/`, until it has
+    /// its icon.
+    Link,
+    /// `AV2_PHONE_APP=1`: every page offers it to a phone.
+    Everybody,
+}
+
+pub fn phone_app() -> PhoneApp {
+    static WHO: std::sync::OnceLock<PhoneApp> = std::sync::OnceLock::new();
+    *WHO.get_or_init(|| phone_app_of(&std::env::var("AV2_PHONE_APP").unwrap_or_default()))
+}
+
+fn phone_app_of(v: &str) -> PhoneApp {
+    match v.trim() {
+        "1" => PhoneApp::Everybody,
+        "try" => PhoneApp::Link,
+        _ => PhoneApp::Off,
+    }
+}
+
+/// What a phone reads before it adds the site to the home screen.  Safari has
+/// its own words for it.
+pub(super) fn app_links(v: &str) -> String {
+    [
+        format!("<link rel=\"manifest\" href=\"/static/atomicdb/app.webmanifest{v}\">\n"),
+        format!("<link rel=\"apple-touch-icon\" href=\"/static/atomicdb/app-180.png{v}\">\n"),
+        "<meta name=\"apple-mobile-web-app-capable\" content=\"yes\">\n".into(),
+        "<meta name=\"apple-mobile-web-app-title\" content=\"AtomicDB\">\n".into(),
+        "<meta name=\"apple-mobile-web-app-status-bar-style\" content=\"black\">\n".into(),
+    ]
+    .concat()
+}
+
 /// Render the document around `main_html` (the content of `<main>`).
 pub fn document(meta: &Meta, assets: &Assets, main_class: &str, main_html: &str) -> Rendered {
     let v = assets.v();
@@ -1031,6 +1042,9 @@ pub fn document(meta: &Meta, assets: &Assets, main_class: &str, main_html: &str)
         head.push_str(&format!("<link rel=\"canonical\" href=\"{}{}\">\n", esc(&assets.origin), esc(c)));
     }
     head.push_str(&format!("<link rel=\"icon\" type=\"image/svg+xml\" href=\"/static/atomicdb/favicon.svg{v}\">\n"));
+    if phone_app() == PhoneApp::Everybody {
+        head.push_str(&app_links(&v));
+    }
     head.push_str(PREPAINT);
     head.push('\n');
     head.push_str(&format!(
@@ -1042,13 +1056,10 @@ pub fn document(meta: &Meta, assets: &Assets, main_class: &str, main_html: &str)
     }
     head.push_str("</head>\n<body>\n");
     head.push_str(&HEADER_START.replace("{{newest}}", &super::whats_new::newest()));
-    // v1 base.html: the moderation link's line, filled per visitor
-    // (`Rendered::with_identity`) on the pages whose view passes
-    // `_suggestions_badge`.
+    // The moderation link's line, filled per visitor
+    // (`Rendered::with_identity`), on every page (math_god, 30-Dec-2026).
     head.push_str("    ");
-    if meta.suggestions_link {
-        head.push_str(SUGGESTIONS_MARK);
-    }
+    head.push_str(SUGGESTIONS_MARK);
     head.push('\n');
     head.push_str(HEADER_NAV_REST);
     let mut tail = String::with_capacity(main_html.len() + 8 * 1024);
@@ -1084,6 +1095,24 @@ mod tests {
         assert_eq!(esc(r#"a<b>&"c'"#), "a&lt;b&gt;&amp;&quot;c&#x27;");
     }
 
+    /// The app's files are there, and the manifest names them.
+    #[test]
+    fn the_phone_app_has_its_files() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../atomicdb/static/atomicdb/");
+        let m: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(format!("{dir}app.webmanifest")).unwrap()).unwrap();
+        assert_eq!(m["display"], "standalone");
+        assert_eq!(m["start_url"], "/atomicdb/app/");
+        assert_eq!([phone_app_of("1"), phone_app_of("try"), phone_app_of("")], [PhoneApp::Everybody, PhoneApp::Link, PhoneApp::Off]);
+        for i in m["icons"].as_array().unwrap() {
+            let name = i["src"].as_str().unwrap().strip_prefix("/static/atomicdb/").unwrap();
+            assert!(std::path::Path::new(&format!("{dir}{name}")).exists(), "{name}");
+        }
+        let links = app_links("?v=1");
+        assert!(links.contains("/static/atomicdb/app.webmanifest?v=1") && links.contains("/static/atomicdb/app-180.png?v=1"));
+        assert!(std::path::Path::new(&format!("{dir}app-180.png")).exists());
+        assert!(PREPAINT.contains("display-mode: standalone") && PREPAINT.contains("phone-app"));
+    }
+
     #[test]
     fn identity_zone_switches() {
         let anon = identity_zone(&Identity::anonymous("/atomicdb/roots/?sort=name"));
@@ -1101,7 +1130,7 @@ mod tests {
 
     #[test]
     fn suggestions_link_per_visitor() {
-        let meta = Meta { title: "T".into(), suggestions_link: true, ..Default::default() };
+        let meta = Meta { title: "T".into(), ..Default::default() };
         let r = document(&meta, &Assets::default(), "", "");
         let anon = r.with_identity(&Identity::anonymous("/atomicdb/"));
         assert!(!anon.contains("Suggestions") && !anon.contains(SUGGESTIONS_MARK));
@@ -1116,9 +1145,6 @@ mod tests {
         );
         let none_waiting = Identity { suggestions_pending: Some(0), ..Identity::anonymous("/atomicdb/") };
         assert!(r.with_identity(&none_waiting).contains(">Suggestions</a>"));
-        // A page without the link never shows it.
-        let plain = document(&Meta { title: "T".into(), ..Default::default() }, &Assets::default(), "", "");
-        assert!(!plain.with_identity(&approver).contains("Suggestions"));
     }
 
     #[test]

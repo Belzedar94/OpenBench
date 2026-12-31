@@ -15,9 +15,6 @@ av2-rules.workspace = true
 av2-chess.workspace = true
 av2-proof = { path = "../av2-proof" }
 av2-queue = { path = "../av2-queue" }
-# `reconcile` and `seeds` read v1's COPY text.
-av2-tools = { path = "../av2-tools" }
-csv.workspace = true
 av2-landing = { path = "../av2-landing" }
 av2-closure = { path = "../av2-closure" }
 av2-prepare = { path = "../av2-prepare" }
@@ -81,9 +78,13 @@ api = [
     "dep:regex",
 ]
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 tempfile = "3"
 av2-compat = { path = "../av2-compat" }
+av2-tools = { path = "../av2-tools" }
 
 [[example]]
 name = "api_bench"

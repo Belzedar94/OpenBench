@@ -1,77 +1,94 @@
-//! The main lines the new net has not searched (math_god, 28-Dec-2026; v2
-//! only): what is left to search again, or for the first time, where both
-//! sides play well.
+//! The main lines, with the new net (math_god, 28-Dec-2026; v2 only): where
+//! the best lines from the start still end in a search of the old net, one
+//! move further is searched, and the evals above follow by themselves.
 //!
 //! # The walk
 //!
-//! From the start position, open positions only.  Each side plays its best
-//! known move and every move at most [`WINDOW_CP`] worse.  The walk itself is
-//! [`HeldWalk`](crate::held::HeldWalk): `lost` is what both sides gave away on
-//! the way, and the lines where they gave away the least come first.  It reads
-//! the evals the pages show, so an eval of the old net counts as they do.
+//! From the start position, open positions only, by the evals the pages show.
+//! `lost` is what both sides together gave away on the way: the sum of how
+//! much worse than the best one each move is.  The walk itself is
+//! [`HeldWalk`](crate::held::HeldWalk), the least `lost` first, and it goes on
+//! up to the caller's limit (math_god and jean_heibig, 31-Dec-2026: a limit on
+//! the whole line, not on each move).
 //!
 //! # What it lists
 //!
-//! 1. a position on these lines that nobody searched;
-//! 2. one whose eval comes from a search of the old net;
-//! 3. at a position with Black to move, every reply nobody searched that has
-//!    no eval: to prove a White win each of them needs an answer.
+//! Only moves that nobody searched, under positions whose own search is the
+//! old net's; nothing is searched again (math_god, 31-Dec-2026):
+//!
+//! 1. with White to move, the best move;
+//! 2. with Black to move, the replies whose eval keeps the line within the
+//!    limit.  A reply without an eval counts as the last line of that search
+//!    plus 1, as in the evals of the pages.
 //!
 //! When a new eval moves the lines, the next walk lists what is on them now.
 
-use crate::budget::rung_matching;
 use crate::held::{HeldRow, HeldStep, rank_of};
 use av2_model::record::F_NEW_NET;
 use av2_model::{GraphRead, PosId};
-use std::collections::BTreeMap;
+use av2_rules::backed::showcase_from_graph;
+use av2_rules::conv::best_known_eval;
 
-/// A move this many centipawns worse than the best known one is still played.
-pub const WINDOW_CP: i64 = 50;
+/// The most that both sides together give away on a line, in centipawns.
+pub const TOTAL_CP: i64 = 150;
 
-/// The positions of one read that need a search.
+/// What one read met.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MainCounts {
-    /// Searched, and not by the new net: how many by the size of that search.
-    pub again: BTreeMap<u64, usize>,
-    /// Never searched.
-    pub first: usize,
+    /// Positions whose own search is the old net's.
+    pub old: usize,
+    /// Of those, with Black to move and replies within the limit that are not
+    /// in the tree yet: no list can hold them.
+    pub absent: usize,
 }
 
 /// Read one batch of `(lost, position)`; no side effects, so a retried read is
-/// the same step again.
-pub fn main_step(g: &dyn GraphRead, batch: &[(i64, u64)]) -> (HeldStep, MainCounts) {
+/// the same step again.  `most` is the limit of a line.
+pub fn main_step(g: &dyn GraphRead, batch: &[(i64, u64)], most: i64) -> (HeldStep, MainCounts) {
     let (mut out, mut counts, mut edges) = (HeldStep::default(), MainCounts::default(), Vec::new());
-    let searched = |id: PosId| g.ext(id).filter(|x| x.visits > 0);
     for &(lost, pos) in batch {
         let id = PosId(pos);
         let c = g.core(id);
         if !c.is_open() {
             continue;
         }
-        let row = |pos: u64| HeldRow { pos, rank: rank_of(lost) };
-        match searched(id) {
-            None => counts.first += 1,
-            Some(x) if !c.flag(F_NEW_NET) => *counts.again.entry(rung_matching(x.searched_nodes().unwrap_or(0))).or_default() += 1,
-            Some(_) => {}
-        }
-        if searched(id).is_none() || !c.flag(F_NEW_NET) {
-            out.rows.push(row(pos));
-        }
+        let (black, old) = (c.black_to_move(), !c.flag(F_NEW_NET));
+        counts.old += usize::from(old);
         edges.clear();
         g.children(id, &mut edges);
-        let mut known = Vec::new();
+        // Its open moves without an eval, and `(eval, move, open)` of the rest.
+        let (mut bare, mut known) = (Vec::new(), Vec::new());
         for e in &edges {
             let k = g.edge_core(id, e);
-            match av2_rules::conv::best_known_eval(&k) {
-                Some(v) => known.push((i64::from(v), e.child.0, k.is_open())),
-                None if c.black_to_move() && searched(e.child).is_none() => out.rows.push(row(e.child.0)),
+            match best_known_eval(&k) {
+                Some(v) => known.push((i64::from(v), e.child, k.is_open())),
+                None if k.is_open() => bare.push(e.child),
                 None => {}
             }
         }
-        let evals = known.iter().map(|k| k.0);
-        let Some(best) = (if c.black_to_move() { evals.min() } else { evals.max() }) else { continue };
-        let worse = known.iter().map(|&(v, child, open)| ((v - best).abs(), child, open));
-        out.next.extend(worse.filter(|&(by, _, open)| open && by <= WINDOW_CP).map(|(by, child, _)| (lost + by, child)));
+        let absent = black && !c.expanded();
+        let bound = (black && (absent || !bare.is_empty()))
+            .then(|| showcase_from_graph(g, id).bound.and_then(|b| i16::try_from(b).ok()))
+            .flatten()
+            .map(|b| i64::from(g.of_search(id, b)) + 1);
+        let evals = known.iter().map(|k| k.0).chain(bound);
+        let Some(best) = (if black { evals.min() } else { evals.max() }) else { continue };
+        let total = |v: i64| lost + (v - best).abs();
+        if let Some(t) = bound.map(total).filter(|&t| old && t <= most) {
+            out.rows.extend(bare.iter().map(|p| HeldRow { pos: p.0, rank: rank_of(t) }));
+            counts.absent += usize::from(absent);
+        }
+        for (v, child, open) in known {
+            let t = total(v);
+            if !open || t > most {
+                continue;
+            }
+            if g.ext(child).is_some_and(|x| x.visits > 0) || g.core(child).expanded() {
+                out.next.push((t, child.0));
+            } else if old && (black || t == lost) {
+                out.rows.push(HeldRow { pos: child.0, rank: rank_of(t) });
+            }
+        }
     }
     (out, counts)
 }

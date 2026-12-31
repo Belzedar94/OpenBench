@@ -30,7 +30,7 @@ const CAMPAIGN_NAME_MAX: u32 = 64;
 
 /// The proof column switch (Settings, "Proof column"): pn / dn by default;
 /// with `data-proofcol="est"` the entropy column, right after it, takes its
-/// place.  The "Proof" tick of "Columns" hides whichever of the
+/// place.  The "pn" checkbox of "Explorer columns" hides whichever of the
 /// two is shown.  `atomicdb.css` hides pn / dn by position (4), depth is
 /// hidden by class here (`.depthcol`).
 pub const EST_COL_CSS: &str = ".movecols table tr > .estcol{display:none}:root[data-hidecols~=\"depth\"] .movecols table tr > .depthcol{display:none}:root[data-proofcol=\"est\"] .movecols table tr > :nth-child(4){display:none}:root[data-proofcol=\"est\"]:not([data-hidecols~=\"pn\"]) .movecols table tr > .estcol{display:table-cell}";
@@ -590,6 +590,9 @@ fn line_box(e: &ExplorerView) -> impl IntoView + use<> {
 /// The page's title: the opening's name.
 fn opening_title(e: &ExplorerView) -> AnyView {
     let Some(o) = &e.opening else {
+        if let Some(n) = e.notes.as_ref().filter(|n| !n.ending.is_empty()) {
+            return view! { <h2 id="opening-name">{n.ending.clone()}<small>{n.tags.join(", ")}</small></h2> }.into_any();
+        }
         let words = if e.line.is_empty() && e.line_from_root { "Starting position" } else { "Position" };
         return view! { <h2 id="opening-name">{words}</h2> }.into_any();
     };
@@ -913,6 +916,8 @@ fn held_note(p: &PositionView) -> Option<impl IntoView + use<>> {
     })
 }
 
+/// The words stand here only (cz_eclipsia, 30-Dec-2026): a move and every
+/// other result is `+M5`.
 fn verdict(e: &ExplorerView) -> Option<impl IntoView + use<>> {
     let p = &e.pos;
     if !p.status.is_closed() {
@@ -925,9 +930,9 @@ fn verdict(e: &ExplorerView) -> Option<impl IntoView + use<>> {
         Some(t) => format!("practical verdict, closed via {closure}. {t}"),
         None => format!("practical verdict, closed via {closure}"),
     };
-    let title = format!("{}: {title}", result_words(p.status.v1()));
-    let who = solved_text(p.status, p.mate_in);
-    Some(view! { <div class=format!("verdict {css}")><span title=title>{format!("{who} \u{b7} {closure}")}</span></div> })
+    let who = result_words(p.status.v1());
+    let mate = p.mate_in.map(|m| format!(" \u{b7} {}", crate::format::verdict_mate(m))).unwrap_or_default();
+    Some(view! { <div class=format!("verdict {css}")><span title=title>{format!("{who}{mate} \u{b7} {closure}")}</span></div> })
 }
 
 fn won_line(e: &ExplorerView, play: &str) -> Option<AnyView> {
@@ -1025,6 +1030,8 @@ fn fen_box(fen: &str) -> impl IntoView + use<> {
 #[derive(Clone, Debug, Default)]
 pub struct Viewer {
     pub v: ViewerExplorer,
+    pub name: String,
+    pub staff: bool,
     /// The receipt of a queue button (`views._queue_receipt`) and the task
     /// its Undo puts back.
     pub receipt: Option<(String, Option<String>)>,
@@ -1241,7 +1248,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
         (true, false) if !terminal => Ticks::Setting,
         _ => Ticks::None,
     };
-    let multi_bar = (ticks != Ticks::None).then(|| super::viewer::multi_bar(&p.key, &p.fen, viewer.is_some_and(|v| v.v.may_choose), !open));
+    let multi_bar = (ticks != Ticks::None).then(|| super::viewer::multi_bar(&p.key, &p.fen, viewer.map(|v| &v.v), !open));
 
     let stats_title = "searched = an engine looked at that move itself \u{b7} from lines only = the value was seeded from an engine line through here, and every pass seeds the top moves it reports, so they pile up over passes \u{b7} queued = analysis already requested and waiting";
     let summary = (!p.moves_summary.is_empty()).then(|| {
@@ -1267,6 +1274,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
         view! { {tree}{off} }.into_any()
     };
 
+    let notes = e.notes.as_ref();
     let map_play = route_str.clone();
     // A bar in every row says nothing when all of them are as long.
     let bars: Vec<u32> =
@@ -1291,6 +1299,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
                 {thanks(answers)}
                 {opening_by(&e)}
                 {e.description.as_ref().map(opening_about)}
+                {notes.filter(|_| e.opening.is_some()).and_then(super::notes::kind)}
                 <div class="board-keep">
                     <div class="board-row">
                         <span class="evalbar" aria-hidden="true"><span style=format!("height:{}%", white_share(&p))></span></span>
@@ -1325,9 +1334,13 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
                     </div>
                     <div class="fen-here" id="fen-here">{fen_box(&p.fen)}</div>
                 </div>
+                {notes.and_then(|n| super::notes::ask(n, &p.key, &back, viewer.map(|v| v.name.as_str())))}
                 {own_row}
                 {receipt}
-                {prove_here().map(|web| prove_line(&p, web, viewer.is_some()))}
+                {(prove_here().is_some() || search_on_page().is_some()).then(|| {
+                    let offer = |web| search_offer(&p, web, &e.request.due_label, e.request.frontier_exhausted, viewer.is_some());
+                    browser_line(&p, prove_here(), search_on_page().and_then(offer), viewer.is_some(), prove_next())
+                })}
                 {open.then(|| view! { <p class="dim under-text pos-small" id="cascade" hidden=true></p> })}
                 {proof_link(&e)}
                 {improve}
@@ -1340,6 +1353,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
             </div>
             <div class="moves-panel">
                 {hero(&e, &play)}
+                {notes.and_then(super::notes::levels)}
                 {held_note(&p)}
                 <h2 class="visually-hidden" id="moves-heading">"Moves"</h2>
                 <style inner_html=EST_COL_CSS></style>
@@ -1366,12 +1380,12 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
                     </table>
                 </div>
                 {multi_bar}
+                {notes.and_then(|n| super::notes::list(n, &p.key, &back, viewer.map(|v| (v.name.as_str(), v.staff))))}
             </div>
         </div>
     };
     Page {
         meta: Meta {
-            suggestions_link: true,
             title,
             description: Some(description),
             canonical: Some(format!("/atomicdb/explore/{}/", p.key)),
@@ -1391,50 +1405,109 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
             } else {
                 vec!["explore.js", "explore-nav.js", "conquest.js"]
             };
-            if prove_here().is_some() {
+            if search_on_page().is_some() && viewer.is_some() {
+                s.push("search-here.js");
+            }
+            if prove_here().is_some() || search_on_page().is_some() {
                 s.push("prove-here.js");
+            }
+            // With the notes on, the next position may take one.
+            if super::notes::on() {
+                s.push("notes.js");
+            }
+            // After the others: it takes the page as they left it.
+            if super::shell::phone_app() != super::shell::PhoneApp::Off {
+                s.push("phone.js");
             }
             s
         },
     }
 }
 
-/// provari's browser build, which the position page may run (jean_heibig and
-/// Max, 29-Dec-2026): where it is served, and the megabytes a first visit
-/// downloads.
+/// A program that the position page may run in the browser (jean_heibig and
+/// Max, 29-Dec-2026): where its build is served, and the megabytes a first
+/// visit downloads.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProveHere {
+pub struct InBrowser {
     pub base: String,
     pub megabytes: u32,
 }
 
-impl ProveHere {
-    /// `AV2_PROVE_HERE`: `/atomicdb/engines/provari-web/0.10.0/ 70`.
-    fn parse(v: &str) -> Option<ProveHere> {
+impl InBrowser {
+    /// `/atomicdb/engines/provari-web/0.10.0/ 70`.
+    fn parse(v: &str) -> Option<InBrowser> {
         let (base, mb) = v.trim().split_once(' ')?;
         let ours = base.starts_with("/atomicdb/") && base.ends_with('/') && !base.contains("..");
         ours.then_some(())?;
-        Some(ProveHere { base: base.into(), megabytes: mb.trim().parse().ok()? })
+        Some(InBrowser { base: base.into(), megabytes: mb.trim().parse().ok()? })
+    }
+
+    fn switch(name: &str) -> Option<InBrowser> {
+        std::env::var(name).ok().and_then(|v| InBrowser::parse(&v))
     }
 }
 
-/// "Prove here" is on: the server's own switch, read once.
-pub fn prove_here() -> Option<&'static ProveHere> {
-    static ON: std::sync::OnceLock<Option<ProveHere>> = std::sync::OnceLock::new();
-    ON.get_or_init(|| std::env::var("AV2_PROVE_HERE").ok().and_then(|v| ProveHere::parse(&v))).as_ref()
+/// provari, "Prove here" (`AV2_PROVE_HERE`): the server's own switch, read once.
+pub fn prove_here() -> Option<&'static InBrowser> {
+    static ON: std::sync::OnceLock<Option<InBrowser>> = std::sync::OnceLock::new();
+    ON.get_or_init(|| InBrowser::switch("AV2_PROVE_HERE")).as_ref()
 }
 
-/// The line under the buttons that proves the position in the browser:
-/// empty and hidden, prove-here.js fills it.  It is there on a solved
-/// position too, where it only says how the search of another one goes.
-fn prove_line(p: &PositionView, web: &ProveHere, signed: bool) -> impl IntoView + use<> {
+/// The workers' engine, "Search here" (`AV2_SEARCH_HERE`).
+pub fn search_here() -> Option<&'static InBrowser> {
+    static ON: std::sync::OnceLock<Option<InBrowser>> = std::sync::OnceLock::new();
+    ON.get_or_init(|| InBrowser::switch("AV2_SEARCH_HERE")).as_ref()
+}
+
+/// "Search here" stands on the position page too (`AV2_SEARCH_ON_PAGE=1`).  Off
+/// until the admins say yes to one more button there (30-Dec-2026); the worker
+/// of the page "Run a worker" does not need it.
+fn search_on_page() -> Option<&'static InBrowser> {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    search_here().filter(|_| switched_on(&ON, "AV2_SEARCH_ON_PAGE"))
+}
+
+fn switched_on(once: &std::sync::OnceLock<bool>, name: &str) -> bool {
+    *once.get_or_init(|| std::env::var(name).is_ok_and(|v| v == "1"))
+}
+
+/// After a proof the line offers the next shown win (`AV2_PROVE_NEXT=1`, for a
+/// site that hands them out: `AV2_PROVE_WINS`, av2-server's `api/wins.rs`).
+/// Its own switch, for the same reason as `AV2_SEARCH_ON_PAGE`.
+pub fn prove_next() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    switched_on(&ON, "AV2_PROVE_NEXT")
+}
+
+/// The engine and the size of its search, where "Search here" is offered:
+/// signed in, on an open position whose own search comes next (after the 2B
+/// one a request searches the lines below).  With six men or fewer the engine
+/// needs the tables, which a browser does not have.
+fn search_offer<'a>(p: &PositionView, web: &'a InBrowser, due: &'a str, exhausted: bool, signed: bool) -> Option<(&'a InBrowser, &'a str)> {
+    let men = p.fen.split(' ').next().unwrap_or("").chars().filter(char::is_ascii_alphabetic).count();
+    let own = !exhausted && !due.is_empty() && due != crate::format::budget_label(super::viewer::SUBTREE_REQUEST_NODES);
+    (signed && p.status == Status::Unknown && own && men > 6).then_some((web, due))
+}
+
+/// The line under the buttons for what runs in the browser: empty and hidden,
+/// prove-here.js fills it.  It is there on a solved position too, where it
+/// only says how the search of another one goes.
+fn browser_line(
+    p: &PositionView,
+    prove: Option<&InBrowser>,
+    engine: Option<(&InBrowser, &str)>,
+    signed: bool,
+    next: bool,
+) -> impl IntoView + use<> {
     // The side the eval prefers, White when it prefers none.
     let black = p.score.is_some_and(|s| (s < 0) == p.white_to_move() && s != 0);
     view! {
         <div class="provehere" id="provehere" hidden=true
             data-key=p.key.clone() data-fen=p.fen.clone() data-open=(p.status == Status::Unknown).then_some("1")
             data-attacker=if black { "black" } else { "white" } data-signed=signed.then_some("1")
-            data-base=web.base.clone() data-mb=web.megabytes.to_string()></div>
+            data-base=prove.map(|w| w.base.clone()) data-mb=prove.map(|w| w.megabytes.to_string())
+            data-engine=engine.map(|(w, _)| w.base.clone()) data-emb=engine.map(|(w, _)| w.megabytes.to_string())
+            data-search=engine.map(|(_, depth)| depth.to_string()) data-next=(signed && next).then_some("1")></div>
     }
 }
 
@@ -1931,31 +2004,61 @@ mod lost_to_move_tests {
 
     #[test]
     fn the_line_that_proves_in_the_browser() {
-        let web = ProveHere::parse("/atomicdb/engines/provari-web/0.10.0/ 70").unwrap();
+        let web = InBrowser::parse("/atomicdb/engines/provari-web/0.10.0/ 70").unwrap();
         assert_eq!((web.base.as_str(), web.megabytes), ("/atomicdb/engines/provari-web/0.10.0/", 70));
         for bad in
             ["", "/atomicdb/engines/x/", "https://example.org/atomicdb/ 7", "/atomicdb/../x/ 7", "/atomicdb/x 7", "/atomicdb/x/ seven"]
         {
-            assert_eq!(ProveHere::parse(bad), None, "{bad}");
+            assert_eq!(InBrowser::parse(bad), None, "{bad}");
         }
         // Black to move and winning, by a search of its own.
         let mut p = lost(0).pos;
         (p.status, p.score) = (Status::Unknown, Some(250));
-        let html = prove_line(&p, &web, true).to_html();
+        let html = browser_line(&p, Some(&web), None, true, true).to_html();
+        assert!(html.contains("data-next=\"1\""), "{html}");
+        assert!(!browser_line(&p, Some(&web), None, true, false).to_html().contains("data-next"));
         assert!(html.contains("id=\"provehere\"") && html.contains("hidden"), "{html}");
         for has in ["data-open=\"1\"", "data-attacker=\"black\"", "data-signed=\"1\"", "data-mb=\"70\""] {
             assert!(html.contains(has), "{has}: {html}");
         }
         p.score = Some(-250);
-        assert!(prove_line(&p, &web, false).to_html().contains("data-attacker=\"white\""));
+        assert!(browser_line(&p, Some(&web), None, false, false).to_html().contains("data-attacker=\"white\""));
         p.score = None;
-        assert!(prove_line(&p, &web, false).to_html().contains("data-attacker=\"white\""));
+        assert!(browser_line(&p, Some(&web), None, false, false).to_html().contains("data-attacker=\"white\""));
         // On a solved position the line only speaks of another one.
         p.status = Status::WhiteWin;
-        let html = prove_line(&p, &web, false).to_html();
+        // Only a signed-in visitor's proofs are saved.
+        let html = browser_line(&p, Some(&web), None, false, true).to_html();
+        assert!(!html.contains("data-next"), "{html}");
         assert!(!html.contains("data-open") && !html.contains("data-signed"), "{html}");
         // Off, the page has none of it.
         assert!(!render_for(lost(3), &[], Some(&signed_in())).body.contains("provehere"));
+    }
+
+    #[test]
+    fn the_search_in_the_browser() {
+        let web = InBrowser::parse("/atomicdb/engines/engine-web/1/ 98").unwrap();
+        let mut p = lost(0).pos;
+        p.fen = "rnbqkbnr/pppppppp/8/8/8/5N2/PPPPPPPP/RNBQKB1R b KQkq - 0 1".into();
+        p.status = Status::Unknown;
+        let offer = search_offer(&p, &web, "64M", false, true);
+        let html = browser_line(&p, None, offer, true, false).to_html();
+        for has in ["data-engine=\"/atomicdb/engines/engine-web/1/\"", "data-emb=\"98\"", "data-search=\"64M\""] {
+            assert!(html.contains(has), "{has}: {html}");
+        }
+        assert!(!html.contains("data-base") && !html.contains("data-mb"), "{html}");
+        // Signed out, or when the next request searches the lines below.
+        assert_eq!(search_offer(&p, &web, "64M", false, false), None);
+        assert_eq!(search_offer(&p, &web, "64M", true, true), None);
+        assert_eq!(search_offer(&p, &web, "10B", false, true), None);
+        assert!(search_offer(&p, &web, "2B", false, true).is_some());
+        // Six men: the workers have the tables.
+        p.fen = "8/8/p7/P5Pp/1P6/3k4/8/7K b - - 0 1".into();
+        assert!(search_offer(&p, &web, "64M", false, true).is_some());
+        p.fen = "8/8/p7/P6p/1P6/3k4/8/7K b - - 0 1".into();
+        assert_eq!(search_offer(&p, &web, "64M", false, true), None);
+        (p.fen, p.status) = ("8/8/p7/P5Pp/1P6/3k4/8/7K b - - 0 1".into(), Status::WhiteWin);
+        assert_eq!(search_offer(&p, &web, "64M", false, true), None);
     }
 
     #[test]
@@ -2095,14 +2198,17 @@ mod lost_to_move_tests {
             let mut e = won("MINIMAX", None);
             e.pos.trust = Some(t.into());
             let html = render(e, &[]).body;
-            let want = format!("<span title=\"White wins: practical verdict, closed via {word}. {tip}\">White wins \u{b7} {word}</span>");
+            let want = format!("<span title=\"practical verdict, closed via {word}. {tip}\">White wins \u{b7} {word}</span>");
             assert!(html.contains(&want), "{want} in {html}");
             assert!(!html.contains("trust-label") && !html.contains("MINIMAX \u{b7} "), "{html}");
         }
         let mut e = won("MATE_PV", Some(9));
         e.pos.trust = Some("ENGINE".into());
         let html = render(e, &[]).body;
-        assert!(html.contains("<span title=\"White wins: practical verdict, closed via MATE_PV\">+M5 \u{b7} MATE_PV</span>"), "{html}");
+        assert!(
+            html.contains("<span title=\"practical verdict, closed via MATE_PV\">White wins \u{b7} M5 \u{b7} MATE_PV</span>"),
+            "{html}"
+        );
         // The move row says it in the tooltip of the result.
         let title = |closure: &str, trust: Option<&str>| {
             let row = ChildRow {

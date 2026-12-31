@@ -26,7 +26,7 @@ use super::http::{Req, Resp, obj};
 use crate::door::{DoorInput, DoorOutput, DoorProof};
 use crate::pipeline::{PipelineInput, PipelineOutput};
 use av2_model::GraphRead;
-use av2_prepare::provari_check::{Checker, MAX_PROOF_BYTES, PROVARI_VERSION, Sandbox, Verdict};
+use av2_prepare::provari_check::{Checker, MAX_PROOF_BYTES, PROVARI_VERSION, Sandbox, Verdict, parse_header};
 use av2_view::json::Json;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -46,9 +46,22 @@ pub struct Limits {
 }
 pub const UNTRUSTED_LIMITS: Limits = Limits { at_once: 1, hour_ms: 10 * 60_000 };
 pub const TRUSTED_LIMITS: Limits = Limits { at_once: 2, hour_ms: 40 * 60_000 };
+/// The proofs of a machine that works through the list of shown wins
+/// (`--provari-only`): as many as it finds, with a place left for the others.
+const LIST_LIMITS: Limits = Limits { at_once: 2, hour_ms: u64::MAX };
 /// The operator's files ([`admin_files`]) come one after the other, at the
 /// pace of whoever sends them.
 const OPERATOR_LIMITS: Limits = Limits { at_once: 1, hour_ms: u64::MAX };
+/// How long the check of one of them may take, and of a file that a trusted
+/// account uploads: nginx does not wait for it.  MoKy1978's proof of 42
+/// million positions takes 500 s (30-Dec-2026).
+const LONG_WALL: Duration = Duration::from_secs(1_800);
+/// When the answer comes at the latest: nginx waits 300 s.  A check that is
+/// not over goes on without the request.
+const ANSWER_WITHIN: Duration = Duration::from_secs(270);
+/// The most men of a proof's tables when they are ours: the header counts the
+/// men of the biggest table that a line ends in.
+const OWN_TABLES_MEN: u32 = 16;
 /// What a check costs at least: the upload has a price beyond its check (the
 /// writer's part, the stored file), and this caps the number of uploads.
 const MIN_COST_MS: u64 = 1_000;
@@ -104,9 +117,34 @@ impl Book {
     }
 }
 
+/// The released provari of the deploy config (see [`ProvariDoor::from_env`]),
+/// or why there is none.
+pub fn released_checker(get: &dyn Fn(&str) -> Option<String>, tb_paths: Option<&str>, tb_max_men: u32) -> Result<Checker, String> {
+    if get("AV2_PROVARI").as_deref().map(str::trim) != Some("1") {
+        return Err("AV2_PROVARI is not 1".into());
+    }
+    let bin = get("AV2_PROVARI_BIN").filter(|s| !s.trim().is_empty()).ok_or("AV2_PROVARI_BIN is not set")?;
+    let sha = get("AV2_PROVARI_SHA256").ok_or("AV2_PROVARI_SHA256 is not set")?;
+    let default_sandbox = if cfg!(target_os = "linux") { "namespaces" } else { "none" };
+    let word = get("AV2_PROVARI_SANDBOX").unwrap_or_else(|| default_sandbox.into());
+    let sandbox = Sandbox::parse(&word).ok_or_else(|| format!("AV2_PROVARI_SANDBOX={word}: namespaces or none"))?;
+    let mut checker = Checker::new(PathBuf::from(bin.trim()), &sha, sandbox)?;
+    if let Some(dir) = get("AV2_PROVARI_WORK").filter(|s| !s.trim().is_empty()) {
+        checker.work_dir = PathBuf::from(dir.trim());
+    }
+    if let Some(paths) = tb_paths {
+        checker.tablebases = paths.split(';').map(str::trim).filter(|p| !p.is_empty()).map(PathBuf::from).collect();
+        checker.tb_max_men = tb_max_men;
+    }
+    Ok(checker)
+}
+
 /// The open door: the checker and the admission book.
 pub struct ProvariDoor {
     pub checker: Checker,
+    /// The provari that also reads our own pawn tables, for the operator's
+    /// proofs that end in them (jean_heibig, 31-Dec-2026).
+    own: Option<Checker>,
     pub max_running: usize,
     book: Mutex<Book>,
 }
@@ -127,7 +165,7 @@ impl Drop for Slot<'_> {
 
 impl ProvariDoor {
     pub fn new(checker: Checker) -> ProvariDoor {
-        ProvariDoor { checker, max_running: MAX_RUNNING, book: Mutex::new(Book::default()) }
+        ProvariDoor { checker, own: None, max_running: MAX_RUNNING, book: Mutex::new(Book::default()) }
     }
 
     /// The door from the deploy config, `None` (closed) unless
@@ -138,7 +176,10 @@ impl ProvariDoor {
     /// - `AV2_PROVARI_SHA256`: its pinned sha256;
     /// - `AV2_PROVARI_SANDBOX`: `namespaces` (the default on Linux) or `none`;
     /// - `AV2_PROVARI_SLOTS`: checks at once (default 1: the writer's memory is shared);
-    /// - `AV2_PROVARI_WORK`: the scratch directory (default the temp dir).
+    /// - `AV2_PROVARI_WORK`: the scratch directory (default the temp dir);
+    /// - `AV2_PROVARI_OWN_BIN`, `AV2_PROVARI_OWN_SHA256`, `AV2_PROVARI_OWN_TABLES`
+    ///   (`;` between folders): the provari that reads our own pawn tables, and
+    ///   the tables.  Unset or wrong: proofs that end in them are refused.
     ///
     /// `tb_paths` / `tb_max_men` are the server's own tables (`--tb-paths`,
     /// `--tb-server-max-men`), for proofs whose lines end in them.
@@ -147,35 +188,53 @@ impl ProvariDoor {
             eprintln!("av2-server: provari proof uploads closed (AV2_PROVARI is not 1)");
             return None;
         }
-        let closed = |why: String| {
-            eprintln!("error: provari proof uploads stay closed: {why}");
-            None
-        };
-        let Some(bin) = get("AV2_PROVARI_BIN").filter(|s| !s.trim().is_empty()) else { return closed("AV2_PROVARI_BIN is not set".into()) };
-        let Some(sha) = get("AV2_PROVARI_SHA256") else { return closed("AV2_PROVARI_SHA256 is not set".into()) };
-        let default_sandbox = if cfg!(target_os = "linux") { "namespaces" } else { "none" };
-        let word = get("AV2_PROVARI_SANDBOX").unwrap_or_else(|| default_sandbox.into());
-        let Some(sandbox) = Sandbox::parse(&word) else { return closed(format!("AV2_PROVARI_SANDBOX={word}: namespaces or none")) };
-        let mut checker = match Checker::new(PathBuf::from(bin.trim()), &sha, sandbox) {
+        let checker = match released_checker(get, tb_paths, tb_max_men) {
             Ok(c) => c,
-            Err(e) => return closed(e),
+            Err(why) => {
+                eprintln!("error: provari proof uploads stay closed: {why}");
+                return None;
+            }
         };
-        if let Some(dir) = get("AV2_PROVARI_WORK").filter(|s| !s.trim().is_empty()) {
-            checker.work_dir = PathBuf::from(dir.trim());
-        }
-        if let Some(paths) = tb_paths {
-            checker.tablebases = paths.split(';').map(str::trim).filter(|p| !p.is_empty()).map(PathBuf::from).collect();
-            checker.tb_max_men = tb_max_men;
-        }
+        let sandbox = checker.sandbox;
         let mut door = ProvariDoor::new(checker);
+        door.own = get("AV2_PROVARI_OWN_BIN").filter(|s| !s.trim().is_empty()).and_then(|bin| {
+            let sha = get("AV2_PROVARI_OWN_SHA256").unwrap_or_default();
+            let tables = get("AV2_PROVARI_OWN_TABLES").unwrap_or_default();
+            let tables: Vec<PathBuf> = tables.split(';').map(str::trim).filter(|p| !p.is_empty()).map(PathBuf::from).collect();
+            if tables.is_empty() {
+                eprintln!("error: proofs that end in our own tables stay closed: AV2_PROVARI_OWN_TABLES is not set");
+                return None;
+            }
+            match Checker::new(PathBuf::from(bin.trim()), &sha, sandbox) {
+                Ok(c) => {
+                    eprintln!("av2-server: proofs that end in our own tables: provari sha256 {}, {} folders", c.sha256, tables.len());
+                    let like = &door.checker;
+                    let (tablebases, work_dir) = (like.tablebases.clone(), like.work_dir.clone());
+                    Some(Checker { own_tables: tables, tb_max_men: OWN_TABLES_MEN, tablebases, work_dir, ..c })
+                }
+                Err(e) => {
+                    eprintln!("error: proofs that end in our own tables stay closed: {e}");
+                    None
+                }
+            }
+        });
         if let Some(n) = get("AV2_PROVARI_SLOTS").and_then(|v| v.trim().parse::<usize>().ok()).filter(|n| *n > 0) {
             door.max_running = n;
         }
         eprintln!(
-            "av2-server: provari proof uploads open: provari {PROVARI_VERSION} sha256 {} sandbox {word}, {} checks at once",
+            "av2-server: provari proof uploads open: provari {PROVARI_VERSION} sha256 {} sandbox {sandbox:?}, {} checks at once",
             door.checker.sha256, door.max_running
         );
         Some(Arc::new(door))
+    }
+
+    /// Who checks this proof: the released provari, and the one with our own
+    /// tables for a proof of the operator's that ends in bigger ones.
+    fn checker_for(&self, account: &str, blob: &[u8]) -> &Checker {
+        match &self.own {
+            Some(own) if account == OPERATOR && parse_header(blob).is_ok_and(|h| h.tablebases > self.checker.tb_max_men) => own,
+            _ => &self.checker,
+        }
     }
 
     /// A place for one check by `account`, or the refusal.  The check's time
@@ -264,12 +323,51 @@ pub fn upload(st: &ApiState, req: &Req) -> Resp {
             Err(e) => return Resp::error(400, &e.detail),
         }
     };
-    let trusted =
-        user.is_staff || st.people.as_ref().is_some_and(|p| p.read().unwrap_or_else(|e| e.into_inner()).trusted.contains(&user.username));
-    let limits = if trusted { TRUSTED_LIMITS } else { UNTRUSTED_LIMITS };
+    let trusted = st.trusts(&user);
     let worker = f.get("worker") == Some("1");
-    let from = Sender { account: &user.username, worker, limits, ip: req.client_ip(), now: st.now() };
-    check_and_apply(&door, &|i| st.write(i).map(|a| a.output), from, &fen, blob)
+    let list = trusted && worker && f.get("list") == Some("1");
+    let limits = match (list, trusted) {
+        (true, _) => LIST_LIMITS,
+        (_, true) => TRUSTED_LIMITS,
+        _ => UNTRUSTED_LIMITS,
+    };
+    let from = |account| Sender { account, worker, list, limits, ip: req.client_ip(), now: st.now(), wall: door.checker.limits.wall };
+    if !trusted || worker {
+        return check_and_apply(&door, &|i| st.write(i).map(|a| a.output), from(&user.username), &fen, blob);
+    }
+    // The proofs people work on for hours may take longer than a request
+    // (MoKy1978's second one, 31-Dec-2026).
+    let key = av2_model::Key::of_canonical_fen(&av2_chess::canonical_fen(&fen)).to_hex();
+    let Sender { ip, now, .. } = from("");
+    let (door, svc, blob, account) = (door.clone(), st.svc.clone(), blob.to_vec(), user.username.clone());
+    answer_within(ANSWER_WITHIN, &key, move || {
+        let from = Sender { account: &account, worker: false, list: false, limits, ip, now, wall: LONG_WALL };
+        check_and_apply(&door, &|i| submit(&svc, i), from, &fen, &blob)
+    })
+}
+
+/// The writer's answer to a proof whose request may be gone.
+fn submit(svc: &super::Svc, i: PipelineInput) -> Result<PipelineOutput, Resp> {
+    svc.submit_wait(i).map(|a| a.output).map_err(|e| Resp::error(503, &format!("writer refused the proof: {e}")))
+}
+
+/// The answer of `check`, or after `limit` that it goes on.
+fn answer_within(limit: Duration, key: &str, check: impl FnOnce() -> Resp + Send + 'static) -> Resp {
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    let (tx, rx) = channel();
+    let started = std::thread::Builder::new().name("av2-proof".into()).spawn(move || {
+        // Nobody listens any more after `limit`.
+        let _ = tx.send(check());
+    });
+    match started.map(|_| rx.recv_timeout(limit)) {
+        Ok(Ok(r)) => r,
+        Ok(Err(RecvTimeoutError::Timeout)) => {
+            let reason =
+                "this proof takes longer to check: the check goes on, for 30 minutes at most, and the position closes when it is over";
+            Resp::json(202, &obj(vec![("status", Json::str("checking")), ("key", Json::str(key)), ("reason", Json::str(reason))]))
+        }
+        Ok(Err(RecvTimeoutError::Disconnected)) | Err(_) => Resp::error(500, "the check of the proof ended without an answer"),
+    }
 }
 
 /// Who sends a proof, and when.
@@ -277,9 +375,13 @@ struct Sender<'a> {
     account: &'a str,
     /// One of the account's workers, after a search (`AV2_WORKER_PROVARI`).
     worker: bool,
+    /// A worker that runs provari and nothing else.
+    list: bool,
     limits: Limits,
     ip: String,
     now: i64,
+    /// How long the check may take.
+    wall: Duration,
 }
 
 /// Checks a proof of `fen` and hands the verdict to the writer: the same for
@@ -297,17 +399,20 @@ fn check_and_apply(
     let now = from.now;
     // The operator's proofs and the workers' may come by the ten thousand, a
     // fraction of a second each, and are sent again: an upload waits for its
-    // turn between them.
-    let mut waits = if from.worker || from.account == OPERATOR { 0 } else { 50 };
+    // turn between them.  So does a machine that only makes proofs, whose
+    // places are its own: its other searches keep theirs.
+    let mut waits = if from.worker && !from.list || from.account == OPERATOR { 0 } else { 50 };
+    let book = if from.list { format!("{} (list)", from.account) } else { from.account.to_string() };
     let slot = loop {
-        match door.admit(from.account, from.limits, now) {
+        match door.admit(&book, from.limits, now) {
             Ok(s) => break s,
-            Err(r) if r.status == 503 && waits > 0 => waits -= 1,
+            Err(r) if (r.status == 503 || from.list) && waits > 0 => waits -= 1,
             Err(r) => return r,
         }
         std::thread::sleep(Duration::from_millis(100));
     };
-    let verdict = door.checker.check(blob, &new.fen);
+    let checker = door.checker_for(from.account, blob);
+    let verdict = checker.check_within(blob, &new.fen, from.wall);
     drop(slot);
     let key = new.key.to_hex();
     let accepted = matches!(verdict, Verdict::Accepted(_));
@@ -319,7 +424,7 @@ fn check_and_apply(
         new: new.clone(),
         moves,
         verdict: verdict.clone(),
-        sha256: door.checker.sha256.clone(),
+        sha256: checker.sha256.clone(),
         blob: if accepted { blob.to_vec() } else { Vec::new() },
     };
     let output = match write(PipelineInput::Api(Box::new(DoorInput::Proof(Box::new(input))))) {
@@ -386,9 +491,8 @@ pub fn admin_files(
         return Err((400, format!("the proof is empty or larger than {MAX_PROOF_BYTES} bytes")));
     }
     let fen = av2_chess::checked_fen(String::from_utf8_lossy(&fen).trim()).map_err(|e| (400, e.detail.to_string()))?;
-    let write = |i| svc.submit_wait(i).map(|a| a.output).map_err(|e| Resp::error(503, &format!("writer refused the proof: {e}")));
-    let from = Sender { account: OPERATOR, worker: false, limits: OPERATOR_LIMITS, ip: String::new(), now };
-    let r = check_and_apply(door, &write, from, &fen, &blob);
+    let from = Sender { account: OPERATOR, worker: false, list: false, limits: OPERATOR_LIMITS, ip: String::new(), now, wall: LONG_WALL };
+    let r = check_and_apply(door, &|i| submit(svc, i), from, &fen, &blob);
     let body = serde_json::from_slice(&r.body).unwrap_or_else(|_| String::from_utf8_lossy(&r.body).into());
     if r.status == 200 { Ok(body) } else { Err((r.status, body.to_string())) }
 }
@@ -412,6 +516,51 @@ mod tests {
         assert_eq!(room(UNTRUSTED_LIMITS, Duration::from_secs(120)), 5);
         assert_eq!(room(TRUSTED_LIMITS, Duration::from_secs(120)), 20);
         assert_eq!(room(OPERATOR_LIMITS, Duration::from_secs(120)), 10_000, "its own pace");
+        assert_eq!(room(LIST_LIMITS, Duration::from_secs(1)), 10_000, "a machine that only makes proofs");
+    }
+
+    /// MoKy1978, 31-Dec-2026: a check may take longer than nginx waits.
+    #[test]
+    fn a_long_check_goes_on_without_the_request() {
+        let ms = Duration::from_millis;
+        let quick = answer_within(ms(60_000), "k", || Resp::error(400, "read"));
+        assert_eq!(quick.status, 400);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let slow = answer_within(ms(20), "k", move || {
+            std::thread::sleep(ms(200));
+            tx.send("over").unwrap();
+            Resp::error(400, "nobody reads this")
+        });
+        assert_eq!(slow.status, 202);
+        let said: serde_json::Value = serde_json::from_slice(&slow.body).unwrap();
+        assert_eq!((said["status"].as_str(), said["key"].as_str()), (Some("checking"), Some("k")));
+        assert_eq!(rx.recv_timeout(ms(60_000)), Ok("over"));
+        assert_eq!(answer_within(ms(60_000), "k", || panic!("a check that breaks")).status, 500);
+    }
+
+    /// jean_heibig, 31-Dec-2026: the operator's proofs may end in our tables.
+    #[test]
+    fn only_the_operator_s_bigger_tables_go_to_the_other_checker() {
+        let checker = |sha: &str, tb_max_men| Checker {
+            bin: PathBuf::new(),
+            sha256: sha.into(),
+            sandbox: Sandbox::None,
+            limits: Default::default(),
+            tablebases: Vec::new(),
+            tb_max_men,
+            own_tables: Vec::new(),
+            work_dir: PathBuf::new(),
+        };
+        let mut door = ProvariDoor::new(checker("released", 6));
+        let proof = |men: u32| {
+            format!(r#"{{"provari":3,"variant":"atomic","root":"x","attacker":"white","tablebases":{men},"moves":5,"positions":9}}"#) + "\n"
+        };
+        let who = |door: &ProvariDoor, account: &str, men| door.checker_for(account, proof(men).as_bytes()).sha256.clone();
+        assert_eq!(who(&door, OPERATOR, 8), "released", "no such provari in the config");
+        door.own = Some(checker("ours", OWN_TABLES_MEN));
+        assert_eq!([6, 7, 8].map(|men| who(&door, OPERATOR, men)), ["released", "ours", "ours"]);
+        assert_eq!(who(&door, "bob", 8), "released");
+        assert_eq!(door.checker_for(OPERATOR, b"no header").sha256, "released");
     }
 
     #[test]

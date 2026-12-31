@@ -201,12 +201,7 @@ pub fn render(roots: RootsView, events: Vec<Milestone>, sort: &str) -> Page {
             <section class="solved-latest"><h3>"Solved just now"</h3>{list}</section>
         }
     });
-    Page {
-        meta: Meta { title: "Milestones \u{b7} AtomicDB".into(), suggestions_link: true, ..Default::default() },
-        main_class: "",
-        body,
-        scripts: vec![],
-    }
+    Page { meta: Meta { title: "Milestones \u{b7} AtomicDB".into(), ..Default::default() }, main_class: "", body, scripts: vec![] }
 }
 
 #[cfg(test)]

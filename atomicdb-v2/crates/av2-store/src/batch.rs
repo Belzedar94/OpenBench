@@ -15,7 +15,7 @@ use av2_model::fen::FEN_SIZE;
 use av2_model::graph::GraphError;
 use av2_model::id::{get_u40, put_u40};
 use av2_model::record::{CORE_SIZE, EXT_SIZE};
-use av2_model::{BlobRef, Claim, Core, Edge, Ext, Fingerprint, GraphRead, GraphWrite, MAX_ID, Move, PackedFen, PosId};
+use av2_model::{BlobRef, Claim, Core, Edge, Ext, Fingerprint, GraphRead, GraphWrite, MAX_ID, Move, PackedFen, PosId, Status};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -538,6 +538,15 @@ impl Batch {
         }
         if let Some(on) = self.claim_mode {
             op(&mut f, F_CTL, C_CLAIM_MODE as u64, &(on as u64).to_le_bytes());
+        }
+        // The open positions, by the records this frame replaces.
+        let open = |c: &Core| u64::from(c.status() == Status::Unknown);
+        let mut opened = self.new_cores.iter().map(open).sum::<u64>();
+        for (id, c) in &self.cores {
+            opened = opened.wrapping_add(open(c)).wrapping_sub(open(&v.stored(PosId(*id))));
+        }
+        if opened != 0 {
+            op(&mut f, F_CTL, C_OPEN as u64, &v.counter(C_OPEN).wrapping_add(opened).to_le_bytes());
         }
         if self.format != v.counter(C_FORMAT) {
             op(&mut f, F_CTL, C_FORMAT as u64, &self.format.to_le_bytes());

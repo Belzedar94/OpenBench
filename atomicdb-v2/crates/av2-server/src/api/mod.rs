@@ -32,6 +32,7 @@ pub mod site;
 pub mod time;
 pub mod worker;
 pub mod trails;
+pub mod wins;
 pub mod worker_stop;
 
 use crate::metrics::{Family, Histogram};
@@ -42,7 +43,7 @@ use av2_queue::gate::GateFiles;
 use av2_store::Reader;
 use http::{Req, Resp, SECURITY_HEADERS};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub type Svc = Service<PipelineInput, PipelineOutput>;
@@ -61,7 +62,7 @@ impl Default for QueueCopy {
     }
 }
 
-pub type SharedQueue = Arc<RwLock<QueueCopy>>;
+pub type SharedQueue = Arc<av2_queue::Published<QueueCopy>>;
 
 /// How often the queue copy is refreshed at most: a clone of the queue per
 /// commit would cost the writer.  A commit inside the window marks the copy
@@ -92,7 +93,7 @@ pub fn publish_every_from(v: Option<&str>) -> Duration {
 /// Install the queue publisher on the rules before the service starts.
 /// Returns the shared copy and the flag the flusher watches.
 pub fn install_publisher(rules: &mut PipelineRules) -> (SharedQueue, Arc<AtomicBool>) {
-    let queue: SharedQueue = Arc::new(RwLock::new(QueueCopy { state: rules.queue.clone(), generation: 0 }));
+    let queue: SharedQueue = Arc::new(av2_queue::Published::new(QueueCopy { state: rules.queue.clone(), generation: 0 }));
     let stale = Arc::new(AtomicBool::new(false));
     let (copy, flag) = (queue.clone(), stale.clone());
     let mut last: Option<Instant> = None;
@@ -108,10 +109,7 @@ pub fn install_publisher(rules: &mut PipelineRules) -> (SharedQueue, Arc<AtomicB
         }
         last = Some(Instant::now());
         flag.store(false, Ordering::Relaxed);
-        if let Ok(mut c) = copy.write() {
-            c.state = q.clone();
-            c.generation = seq;
-        }
+        copy.set(QueueCopy { state: q.clone(), generation: seq });
     }));
     (queue, stale)
 }
@@ -285,8 +283,6 @@ pub struct ApiState {
     /// `POST /atomicdb/api/proof` (`proof.rs`): `None` keeps the door closed
     /// (`AV2_PROVARI`, off by default).
     pub provari: Option<Arc<proof::ProvariDoor>>,
-    /// The searches that list every legal move (`AV2_ALL_LINES`, off).
-    pub all_lines: AllLines,
     /// Nodes of the quick look at every reply a search with Black to move
     /// did not list (`AV2_LOOK_NODES`; Max, 28-Dec-2026).  0 asks for none.
     pub look_nodes: u32,
@@ -300,49 +296,9 @@ pub struct ApiState {
     /// the site cannot check by itself (`AV2_WORKER_PROVARI`; Max,
     /// 30-Dec-2026).  0 asks for none.
     pub prove_seconds: u32,
-}
-
-/// Which open positions are searched with a line for every legal move, so
-/// that each gets a number (proposed by Torom and jean_heibig, 23-Dec-2026;
-/// it goes with `av2_rules::config::three_rules`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct AllLines {
-    /// With Black to move, with White to move.
-    pub black: bool,
-    pub white: bool,
-    /// Only half of those positions ([`AllLines::in_half`]): the trial, whose
-    /// other half is searched on the same days as before.
-    pub half: bool,
-}
-
-impl AllLines {
-    /// `AV2_ALL_LINES`: `black`, `both`, `black-half` or `both-half`;
-    /// anything else is off.
-    pub fn parse(raw: Option<&str>) -> AllLines {
-        let raw = raw.unwrap_or_default().trim();
-        let (side, half) = raw.strip_suffix("-half").map_or((raw, false), |side| (side, true));
-        match side {
-            "black" => AllLines { black: true, white: false, half },
-            "both" => AllLines { black: true, white: true, half },
-            _ => AllLines::default(),
-        }
-    }
-
-    /// The half of the trial: the 23rd hex character of the key is even
-    /// (`substr(key, 23, 1) IN ('0','2','4','6','8','a','c','e')` in SQL), so
-    /// it does not follow the line trial's half (`line_trial::in_half`).
-    pub fn in_half(key: &av2_model::Key) -> bool {
-        key.fingerprint().0[11] & 0x10 == 0
-    }
-
-    /// The lines a task on the position `fen` asks for: `asked`, or every one
-    /// (the engine stops at the legal moves).  A search for one line is after
-    /// one move or a mate.
-    pub fn lines(self, asked: u32, open: bool, black: bool, fen: &str) -> u32 {
-        let side = if black { self.black } else { self.white };
-        let every = side && open && asked > 1 && (!self.half || Self::in_half(&av2_model::Key::of_canonical_fen(fen)));
-        if every { av2_queue::consts::MAX_SUBMIT_LINES as u32 } else { asked }
-    }
+    /// Shown wins that the workers' provari tries to prove (`wins.rs`):
+    /// `None` gives none (`AV2_PROVE_WINS`, off).
+    pub wins: Option<Arc<wins::Wins>>,
 }
 
 impl ApiState {
@@ -377,11 +333,11 @@ impl ApiState {
             people: None,
             places: Default::default(),
             provari: None,
-            all_lines: AllLines::default(),
             look_nodes: 0,
             look_blocks: None,
             lease_batch: 1,
             prove_seconds: 0,
+            wins: None,
         }
     }
 
@@ -395,6 +351,11 @@ impl ApiState {
         let a = self.accounts.authenticate(username, password);
         self.metrics.auth.observe(t.elapsed().as_secs_f64());
         a
+    }
+
+    /// An account whose proofs and lists get more room.
+    pub fn trusts(&self, user: &django::Account) -> bool {
+        user.is_staff || self.people.as_ref().is_some_and(|p| p.read().unwrap_or_else(|e| e.into_inner()).trusted.contains(&user.username))
     }
 
     /// One writer input, waiting for its batch to be durable and visible.

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Consistent daily backup of OpenBench and, when active, AtomicDB SQLite.
+# Consistent daily backup of OpenBench.
 set -eu
 umask 077
 
@@ -22,16 +22,6 @@ exec 9>"$LOCK"
 flock -n 9 || exit 0
 
 [ -f "$APP/db.sqlite3" ] && [ -s "$APP/db.sqlite3" ]
-atomic_db="$APP/atomicdb.sqlite3"
-atomic_receipt="$atomic_db.split-receipt.json"
-if [ -e "$atomic_db" ] || [ -e "$atomic_receipt" ]; then
-    [ -f "$atomic_db" ] && [ -s "$atomic_db" ]
-    [ -f "$atomic_receipt" ] && [ -s "$atomic_receipt" ]
-    split_active=1
-else
-    split_active=0
-fi
-
 [ ! -e "$FINAL" ]
 TMP=$(mktemp -d "$COHORTS/.pending-$STAMP.XXXXXX")
 
@@ -49,43 +39,6 @@ backup_sqlite() {
 
 backup_sqlite "$APP/db.sqlite3" "$TMP/openbench.sqlite3"
 artifacts='openbench.sqlite3.gz'
-
-if [ "$split_active" -eq 1 ]; then
-    backup_sqlite "$atomic_db" "$TMP/atomicdb.sqlite3"
-    cp -a "$atomic_receipt" \
-        "$TMP/atomicdb.sqlite3.split-receipt.json"
-
-    (
-        cd "$APP"
-        ./.venv/bin/python - \
-            "$TMP/atomicdb.sqlite3" \
-            "$TMP/atomicdb.sqlite3.split-receipt.json" <<'PY'
-from pathlib import Path
-import sqlite3
-import sys
-
-from OpenSite.atomicdb_identity import (
-    parse_and_validate_receipt,
-    validate_database_lineage,
-)
-
-database_path, receipt_path = sys.argv[1:]
-receipt_bytes = Path(receipt_path).read_bytes()
-receipt = parse_and_validate_receipt(
-    receipt_bytes, '/opt/openbench/atomicdb.sqlite3')
-connection = sqlite3.connect(
-    Path(database_path).resolve().as_uri() + '?mode=ro', uri=True)
-try:
-    if connection.execute('PRAGMA journal_mode').fetchone() != ('wal',):
-        raise SystemExit('AtomicDB backup is not in WAL mode')
-    validate_database_lineage(connection, receipt, receipt_bytes)
-finally:
-    connection.close()
-PY
-    )
-    artifacts="$artifacts atomicdb.sqlite3.gz"
-    artifacts="$artifacts atomicdb.sqlite3.split-receipt.json"
-fi
 
 gzip "$TMP"/*.sqlite3
 gzip -t "$TMP"/*.sqlite3.gz

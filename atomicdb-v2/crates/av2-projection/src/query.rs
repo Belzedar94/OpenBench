@@ -534,6 +534,18 @@ pub struct Follow {
     pub status: String,
 }
 
+/// What a player says of an endgame (a row of `note`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Note {
+    pub key: String,
+    pub account: String,
+    pub result: String,
+    pub sure: u8,
+    pub tags: Vec<String>,
+    pub why: String,
+    pub updated: i64,
+}
+
 /// What one account was last told about a position it follows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Told {
@@ -895,11 +907,24 @@ pub struct MetaReader {
     /// The shared fleet snapshot (`contributors.fleet`: fresh for
     /// `FLEET_CACHE_SECONDS`).
     fleet_cache: Mutex<Option<Arc<Fleet>>>,
+    /// The proof uploads counted so far (`proof_upload_counts`).
+    uploads: Mutex<Uploads>,
+}
+
+/// The proof uploads of each account, up to an event.
+#[derive(Default)]
+struct Uploads {
+    /// The last event counted, and the latest time of one.
+    id: i64,
+    ts: i64,
+    /// Accepted ones and all.
+    by: HashMap<String, (u64, u64)>,
 }
 
 impl MetaReader {
     pub fn open(path: &Path) -> Result<MetaReader> {
-        let r = MetaReader { path: path.to_path_buf(), pool: Mutex::new(Vec::new()), fleet_cache: Mutex::new(None) };
+        let r =
+            MetaReader { path: path.to_path_buf(), pool: Mutex::new(Vec::new()), fleet_cache: Mutex::new(None), uploads: Mutex::default() };
         let c = r.connect()?;
         r.pool.lock().unwrap().push(c);
         Ok(r)
@@ -1442,14 +1467,27 @@ impl MetaReader {
     }
 
     /// How many proofs an account uploaded: `(accepted, all)`.
+    ///
+    /// The count is kept and each call reads only the events since the last
+    /// one: they come by the ten thousand, and every person's page waited one
+    /// to seven seconds for all of them (30-Dec-2026).
     pub fn proof_upload_counts(&self, account: &str) -> Result<(u64, u64)> {
-        self.with(|c| {
+        let mut up = self.uploads.lock().unwrap();
+        // Numbers only go up; times may step back a little, never a day.
+        let new: Vec<(i64, i64, bool, Option<String>)> = self.with(|c| {
             c.prepare_cached(
-                "SELECT COALESCE(SUM(kind = 'PROVARI_ACCEPTED'), 0), COUNT(*) FROM db_event
-                 WHERE kind IN ('PROVARI_ACCEPTED', 'PROVARI_REJECTED') AND json_extract(payload, '$.account') = ?1",
+                "SELECT id, ts, kind = 'PROVARI_ACCEPTED', json_extract(payload, '$.account') FROM db_event
+                 WHERE kind IN ('PROVARI_ACCEPTED', 'PROVARI_REJECTED') AND ts >= ?1 AND id > ?2",
             )?
-            .query_row([account], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)))
-        })
+            .query_map([up.ts - DAY_MS, up.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect()
+        })?;
+        for (id, ts, accepted, who) in new {
+            (up.id, up.ts) = (up.id.max(id), up.ts.max(ts));
+            let n = up.by.entry(who.unwrap_or_default()).or_default();
+            (n.0, n.1) = (n.0 + u64::from(accepted), n.1 + 1);
+        }
+        Ok(up.by.get(account).copied().unwrap_or_default())
     }
 
     /// Who closed a position last.
@@ -1620,6 +1658,37 @@ impl MetaReader {
     pub fn is_following(&self, account: &str, key: &str) -> Result<bool> {
         self.with(|c| {
             c.prepare_cached("SELECT EXISTS(SELECT 1 FROM follow WHERE account = ?1 AND key = ?2)")?.query_row([account, key], |r| r.get(0))
+        })
+    }
+
+    /// The notes on one position (`None`: every note), the oldest first.
+    pub fn notes(&self, key: Option<&str>) -> Result<Vec<Note>> {
+        self.with(|c| {
+            // Two statements: the notes of one position come from the index.
+            let one = if key.is_some() { "WHERE key = ?1" } else { "" };
+            let sql = format!("SELECT key, account, result, sure, tags, why, updated FROM note {one} ORDER BY created, account");
+            c.prepare_cached(&sql)?
+                .query_map(rusqlite::params_from_iter(key), |r| {
+                    let tags: String = r.get(4)?;
+                    Ok(Note {
+                        key: r.get(0)?,
+                        account: r.get(1)?,
+                        result: r.get(2)?,
+                        sure: r.get(3)?,
+                        tags: tags.split(',').filter(|t| !t.is_empty()).map(str::to_string).collect(),
+                        why: r.get(5)?,
+                        updated: r.get(6)?,
+                    })
+                })?
+                .collect()
+        })
+    }
+
+    /// How many notes there are and when the last one changed: another pair
+    /// when a note came, changed or went.
+    pub fn notes_stamp(&self) -> Result<(i64, i64)> {
+        self.with(|c| {
+            c.prepare_cached("SELECT count(*), coalesce(max(updated), 0) FROM note")?.query_row([], |r| Ok((r.get(0)?, r.get(1)?)))
         })
     }
 
@@ -2209,19 +2278,20 @@ impl MetaReader {
     }
 
     /// The `AnalysisTask` aggregate of the hourly capture
-    /// (`capture_atomicdb_progress._other_values`), over the whole history.
-    pub fn task_totals(&self) -> Result<TaskTotals> {
+    /// (`capture_atomicdb_progress._other_values`), over the whole history up
+    /// to the searches that completed before `to`: every row is read.
+    pub fn task_totals(&self, to: i64) -> Result<TaskTotals> {
         self.with(|c| {
             c.query_row(
-                "SELECT COALESCE(SUM(CASE WHEN state = 'COMPLETED' THEN nodes_searched END), 0),
-                        COALESCE(SUM(CASE WHEN state = 'COMPLETED' THEN elapsed_seconds END), 0.0),
-                        COUNT(CASE WHEN state = 'COMPLETED' THEN 1 END),
+                "SELECT COALESCE(SUM(CASE WHEN state = 'COMPLETED' AND COALESCE(completed, 0) < ?1 THEN nodes_searched END), 0),
+                        COALESCE(SUM(CASE WHEN state = 'COMPLETED' AND COALESCE(completed, 0) < ?1 THEN elapsed_seconds END), 0.0),
+                        COUNT(CASE WHEN state = 'COMPLETED' AND COALESCE(completed, 0) < ?1 THEN 1 END),
                         COUNT(CASE WHEN state = 'PENDING' THEN 1 END),
                         COUNT(CASE WHEN state = 'LEASED' THEN 1 END),
                         COUNT(CASE WHEN attempts > 1 THEN 1 END),
                         COALESCE(SUM(CASE WHEN attempts > 1 THEN attempts - 1 ELSE 0 END), 0)
                  FROM task",
-                [],
+                [to],
                 |r| {
                     Ok(TaskTotals {
                         engine_nodes_total: r.get(0)?,
@@ -2237,6 +2307,30 @@ impl MetaReader {
         })
     }
 
+    /// The searches that completed in `from..to`, and the queue as it is now:
+    /// what [`MetaReader::task_totals`] needs every row for (the retries) is
+    /// zero here.
+    pub fn task_totals_between(&self, from: i64, to: i64) -> Result<TaskTotals> {
+        self.with(|c| {
+            let (nodes, seconds, done) = c
+                .prepare_cached(
+                    "SELECT COALESCE(SUM(nodes_searched), 0), COALESCE(SUM(elapsed_seconds), 0.0), COUNT(*)
+                     FROM task WHERE state = 'COMPLETED' AND completed >= ?1 AND completed < ?2",
+                )?
+                .query_row([from, to], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            let mut in_state = c.prepare_cached("SELECT COUNT(*) FROM task WHERE state = ?1")?;
+            let mut count = |s: &str| in_state.query_row([s], |r| r.get::<_, i64>(0));
+            Ok(TaskTotals {
+                engine_nodes_total: nodes,
+                engine_seconds_total: seconds,
+                analyses_completed: done,
+                tasks_pending: count("PENDING")?,
+                tasks_leased: count("LEASED")?,
+                ..TaskTotals::default()
+            })
+        })
+    }
+
     /// `DBEvent.objects.filter(kind=kind).count()`.
     pub fn event_count(&self, kind: &str) -> Result<u64> {
         self.with(|c| {
@@ -2249,10 +2343,16 @@ impl MetaReader {
         })
     }
 
-    /// `metrics._source_groups(None)[0]`: every `NODE_CLOSED` by its
-    /// `payload.source` (`None`: no source), all time.
-    pub fn closures_by_source(&self) -> Result<HashMap<Option<String>, u64>> {
-        self.with(|c| Ok(closed_by_source(c, i64::MIN, i64::MAX)?.0))
+    /// `metrics._source_groups(None)[0]`: the `NODE_CLOSED` of `from..to` by
+    /// their `payload.source` (`None`: no source).
+    pub fn closures_by_source(&self, from: i64, to: i64) -> Result<HashMap<Option<String>, u64>> {
+        self.with(|c| {
+            let (mut all, later) = closed_by_source(c, from, to)?;
+            for (source, n) in later {
+                *all.entry(source).or_default() -= n;
+            }
+            Ok(all)
+        })
     }
 
     /// `metrics.human_close_latency(now)`: the median of the seconds from the

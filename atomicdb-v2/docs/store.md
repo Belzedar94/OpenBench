@@ -112,6 +112,11 @@ format 6 into `ctl` (a format-5 build then refuses it instead of ignoring
 the claims).  Tests: `claims_match_the_model_across_reopens_and_pipelining`,
 `a_format_5_graph_takes_claims_and_the_mode_switches_every_reader`.
 
+`ctl` offset 128 counts the positions that opened less those that closed, in
+every frame since 30-Dec-2026 (`View::open_counter`).  Only the difference
+between two readings means something.  The hourly progress row uses it, so
+that it reads every position once a day and not every hour.
+
 ## 3. Commit, apply, checkpoint, recovery
 
 **Commit** (`Store::commit`): the writer's `Batch` (an overlay on the
@@ -331,7 +336,7 @@ xxh3 of every 1 MiB chunk of the live part of every file, for chunks no batch
 touched after the checkpoint's sequence number (the writer marks the chunks a
 frame touches *before* applying it; the checkpoint re-checks after hashing).
 Unchanged chunks keep their previous checksum. **Scrubber**
-(`Store::scrub`, `av2-check --scrub`): recompute every chunk the manifest
+(`Store::scrub`, `av2-ops restore-verify`): recompute every chunk the manifest
 covers and nothing touched since; a mismatch is a page that changed without
 a frame. On the first full manifest of a 200M store this is about 15 GB of
 hashing on the checkpoint thread (seconds); afterwards only changed chunks.

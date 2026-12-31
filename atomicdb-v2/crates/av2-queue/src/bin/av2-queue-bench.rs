@@ -4,7 +4,7 @@
 //! cargo run --release -p av2-queue --features bench --bin av2-queue-bench -- STORE_DIR [--queue N,N,...] [--leases N]
 //! ```
 //!
-//! `STORE_DIR` is a store built by `av2-load` from the production slice.
+//! `STORE_DIR` is a store.
 //! Prints one JSON line per measurement.
 
 use av2_model::{GraphRead, PosId, Rng, Status};
@@ -227,6 +227,7 @@ fn main() {
                     max_budget: None,
                     tb: true,
                     batch: 0,
+                    only: None,
                 };
                 let input = Input::Lease(r);
                 let t = Instant::now();

@@ -74,6 +74,27 @@ fn small_searches_come_together() {
     assert_eq!(batch(&mut h, "box", "s", 1000).len(), LEASE_BATCH_MAX);
 }
 
+/// "Search here": a browser gets the search of the page it shows, whatever is
+/// before it in the queue, and nothing when that position has none.
+#[test]
+fn a_browser_gets_the_search_of_its_position() {
+    let mut h = H::new();
+    let ids: Vec<u64> = (0..4).map(|_| h.auto(B8)).collect();
+    let pos = h.q.task(ids[3]).unwrap().pos;
+    let only = |h: &mut H, machine: &str, pos: u64| {
+        let mut r = h.lease_req("alice", machine);
+        (r.session, r.batch, r.only) = (machine.into(), 4, Some(pos));
+        h.lease_out(r)
+    };
+    let LeaseOut::Task { grant } = only(&mut h, "browser-1", pos) else { panic!("no lease") };
+    assert_eq!((grant.id, grant.pos), (ids[3], pos));
+    // Somebody searches it already; and a position nobody asked for.
+    assert!(matches!(only(&mut h, "browser-2", pos), LeaseOut::Empty));
+    assert!(matches!(only(&mut h, "browser-3", 987_654), LeaseOut::Empty));
+    // The rest of the queue is as it was.
+    assert_eq!(batch(&mut h, "box", "s", 4).len(), 3);
+}
+
 /// The rows kept for the workers of their author keep their place in a
 /// batch, and a large one of them ends it as any other.
 #[test]

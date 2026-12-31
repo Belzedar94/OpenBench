@@ -35,6 +35,8 @@ pub fn route(st: &ApiState, req: &Req) -> Option<Resp> {
         "my-results" | "my-results/" => my_results(st, req),
         "proof" | "proof/" if matches!(req.method.as_str(), "GET" | "HEAD") => super::proof::download(st, req),
         "proof" | "proof/" => super::proof::upload(st, req),
+        "prove-next" => super::wins::next(st, req),
+        "prove-list" => super::wins::list(st, req),
         _ => {
             if let Some(key) = p.strip_prefix("frontier/").and_then(|k| k.strip_suffix('/')).filter(|k| !k.is_empty() && !k.contains('/')) {
                 return Some(csrf(req).unwrap_or_else(|| frontier(st, key)));
@@ -89,22 +91,22 @@ struct StoreSource<'a> {
     names: Option<&'a av2_view::openings::Catalog>,
     /// Display-only proof entropy (`api/query`'s `est_proof_mn`,
     /// `entropy_bits`): nothing else reads it.
-    proofs: Option<&'a av2_proof::Proofs>,
+    proofs: Option<&'a av2_proof::SharedProofs>,
 }
 
 impl ViewSource for StoreSource<'_> {
     fn proof_entropy(&self, id: PosId) -> Option<f64> {
-        self.proofs.and_then(|p| p.entropy_for(self.g, id))
+        av2_proof::look_up(self.proofs, |p| p.entropy_for(self.g, id))
     }
     fn move_entropy(&self, parent: PosId, mv: av2_model::Move, child: PosId) -> Option<f64> {
-        self.proofs.and_then(|p| p.row_entropy(self.g, parent, &av2_model::Edge { child, mv }))
+        av2_proof::look_up(self.proofs, |p| p.row_entropy(self.g, parent, &av2_model::Edge { child, mv }))
     }
     fn shown_move_entropy(&self, parent: PosId, mv: av2_model::Move, child: PosId) -> (Option<f64>, bool) {
-        let s = self.proofs.and_then(|p| p.row_entropy_with_source(self.g, parent, &av2_model::Edge { child, mv }));
+        let s = av2_proof::look_up(self.proofs, |p| p.row_entropy_with_source(self.g, parent, &av2_model::Edge { child, mv }));
         (s.map(|x| x.0), s.is_some_and(|x| x.1))
     }
     fn shown_proof_entropy(&self, id: PosId) -> (Option<f64>, bool) {
-        let s = self.proofs.and_then(|p| p.entropy_with_source(self.g, id));
+        let s = av2_proof::look_up(self.proofs, |p| p.entropy_with_source(self.g, id));
         (s.map(|x| x.0), s.is_some_and(|x| x.1))
     }
     fn serves_entropy(&self) -> bool {
@@ -127,11 +129,8 @@ fn read_view(st: &ApiState, req: &Req) -> Resp {
     let guard = st.queue.read().unwrap_or_else(|e| e.into_inner());
     let q = &*guard;
     let names = st.openings.as_ref().map(|o| o.current());
-    // As the site does (`store_site.rs`): the writer publishes the queue copy
-    // before it takes the proofs' write lock, never inside it.
-    let proofs = st.proofs.as_ref().map(|p| p.read().unwrap_or_else(|e| e.into_inner()));
     let answer = st.reader.read(|v| {
-        let src = StoreSource { g: v, q: &q.state, names: names.as_deref(), proofs: proofs.as_deref() };
+        let src = StoreSource { g: v, q: &q.state, names: names.as_deref(), proofs: st.proofs.as_ref() };
         av2_view::api::get(&src, &req.path, &req.query)
     });
     match answer {
@@ -174,7 +173,7 @@ fn frontier(st: &ApiState, key: &str) -> Resp {
         let (mut running, mut queued, mut done) = (0i64, 0i64, 0i64);
         // One join row per (edge, task): a child reached by two edges counts twice.
         for e in &edges {
-            for t in q.state.tasks().filter(|t| t.pos == e.child.0 && t.source == Source::User) {
+            for t in q.state.tasks_of(e.child.0).filter(|t| t.source == Source::User) {
                 match t.state {
                     TState::Leased => running += 1,
                     TState::Pending => queued += 1,
@@ -972,13 +971,12 @@ fn my_queue(st: &ApiState, req: &Req) -> Resp {
     let (offset, limit) = my_queue_page(req);
     let guard = st.queue.read().unwrap_or_else(|e| e.into_inner());
     let q = &*guard;
-    let live = |t: &&av2_queue::Task| matches!(t.state, TState::Pending | TState::Leased);
-    let mut own: Vec<&av2_queue::Task> = q.state.tasks().filter(live).filter(|t| t.requested_by == account).collect();
+    let mut own: Vec<&av2_queue::Task> = q.state.live_tasks().filter(|t| t.requested_by == account).collect();
     let total_own = own.len();
     own.sort_by_key(|t| (t.state != TState::Leased, t.background, t.queue_seq, t.id));
     let own: Vec<&av2_queue::Task> = own.into_iter().skip(offset).take(limit).collect();
     let mut backed: Vec<&av2_queue::Task> =
-        q.state.tasks().filter(live).filter(|t| t.requested_by != account && t.also.iter().any(|a| a == &account)).collect();
+        q.state.live_tasks().filter(|t| t.requested_by != account && t.also.iter().any(|a| a == &account)).collect();
     let total_backed = backed.len();
     // Backed rows fill the first page only, after the own rows (offset 0 and
     // the default limit: v1's 200 rows, byte for byte).
@@ -1192,9 +1190,17 @@ fn my_workers(st: &ApiState, req: &Req) -> Resp {
     let q = &*guard;
     let now = st.now();
     let mut rows: Vec<(bool, i64, String, Json)> = Vec::new();
+    // One walk over the queue for all the machines, not one for each.
+    let mut finished: std::collections::HashMap<&str, Vec<&av2_queue::Task>> =
+        q.state.pings().filter(|((_, u), _)| u == &account).map(|((m, _), _)| (m.as_str(), Vec::new())).collect();
+    for t in q.state.tasks().filter(|t| t.state == TState::Completed) {
+        if let Some(v) = finished.get_mut(t.machine.as_str()) {
+            v.push(t);
+        }
+    }
     for ((machine, user), p) in q.state.pings().filter(|((_, u), _)| u == &account) {
         let _ = user;
-        let done: Vec<&av2_queue::Task> = q.state.tasks().filter(|t| t.state == TState::Completed && &t.machine == machine).collect();
+        let done: Vec<&av2_queue::Task> = finished.remove(machine.as_str()).unwrap_or_default();
         let day: Vec<&&av2_queue::Task> = done.iter().filter(|t| t.completed.is_some_and(|c| c >= now - 86_400_000)).collect();
         let hour: Vec<&&av2_queue::Task> = done
             .iter()

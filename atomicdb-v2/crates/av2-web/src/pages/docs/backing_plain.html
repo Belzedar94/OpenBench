@@ -19,12 +19,13 @@ depth.</p>
 <li><strong>A move with no eval counts as 0.01 worse than the last line</strong>
   of the position's own search. An engine search shows its best lines, for
   example five. The other moves are not better than the last one, so this is
-  the most that such a move can be worth.</li>
+  the most that such a move can be worth. If no engine searched the position,
+  such a move counts as the eval that the position before it gives.</li>
 <li><strong>Play that can go on for ever counts as 0.</strong> See
   <a href="/atomicdb/docs/repetition/">Repetition</a>.</li>
 </ol>
-<p>A position stays without an eval when one of its moves has no eval and the
-position has no engine search of its own.</p>
+<p>A position stays without an eval when one of its moves has no eval, no engine
+searched the position, and the position before it gives it none.</p>
 
 <h3 id="example">An example</h3>
 <p>Black is to move. The search of the position shows five lines, and the last

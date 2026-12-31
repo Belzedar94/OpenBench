@@ -28,6 +28,7 @@ fn lease_req(account: &str, machine: &str, now: i64, n: u64) -> LeaseReq {
         max_budget: None,
         tb: false,
         batch: 0,
+        only: None,
     }
 }
 

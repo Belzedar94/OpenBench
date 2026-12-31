@@ -56,6 +56,37 @@ fn server() -> T {
     T { st, _dir: dir }
 }
 
+/// "Prove the next one" (Max, 30-Dec-2026): only for somebody signed in, on a
+/// page of the site, and `{}` when nothing waits.
+#[test]
+fn the_next_win_to_prove() {
+    let mut t = server();
+    let ask = |t: &T, session| {
+        let r = t.send(&post("/atomicdb/api/prove-next", &[], session));
+        (r.status, String::from_utf8(r.body).unwrap())
+    };
+    assert_eq!(ask(&t, Some("ana-session")).0, 404);
+    let dir = t._dir.path().join("wins");
+    let wins = Arc::new(api::wins::Wins::open(&dir, (60, 20)).unwrap());
+    t.st.wins = Some(wins.clone());
+    assert_eq!(ask(&t, None).0, 403);
+    assert_eq!(ask(&t, Some("ana-session")), (200, "{}".into()));
+    t.start();
+    std::fs::write(dir.join("list.txt"), format!("{} w-own\n", T::key_of(START))).unwrap();
+    assert!(wins.step(&t.st.reader).unwrap());
+    let (status, said) = ask(&t, Some("ana-session"));
+    assert!(status == 200 && said.contains(&T::key_of(START)) && said.contains("\"white\""), "{said}");
+    assert_eq!(wins.place().given, 1);
+    // The same one again when the answer got lost, the next one when the
+    // browser is done with it.
+    assert_eq!(ask(&t, Some("ana-session")).1, said);
+    let done = t.send(&post("/atomicdb/api/prove-next", &[("after", &T::key_of(START))], Some("ana-session")));
+    assert_eq!((done.status, done.body), (200, b"{}".to_vec()));
+    let mut elsewhere = post("/atomicdb/api/prove-next", &[], Some("ana-session"));
+    elsewhere.headers.retain(|(k, _)| k != "x-csrftoken");
+    assert_eq!(t.send(&elsewhere).status, 403);
+}
+
 fn urlencode(pairs: &[(&str, &str)]) -> Vec<u8> {
     let mut s = form_urlencoded::Serializer::new(String::new());
     for (k, v) in pairs {
@@ -283,6 +314,49 @@ fn csrf_and_methods() {
     // Paths that are not doors are not answered here.
     assert!(api::handle(&t.st, &get("/atomicdb/explore/abc/", &[])).is_none());
     assert!(api::handle(&t.st, &get("/atomicdb/request/", &[])).is_none());
+}
+
+/// "Search here": a signed-in browser takes the search of the page it shows
+/// and brings it back through the workers' doors, with the site's session.
+#[test]
+fn a_browser_searches_its_position() {
+    let t = server();
+    let (start, key) = (t.start(), t.walk(&["g1f3"]));
+    let boss = Some("boss-session");
+    for k in [&start, &key] {
+        let asked = body(&t.send(&post(&format!("/atomicdb/request/{k}/"), &[], Some("ana-session"))));
+        assert_eq!(asked["status"].as_str(), Some("queued"), "{asked}");
+    }
+    let lease = |k: &str| {
+        let f = [("machine", "browser-1f2e"), ("worker_build", "2026123199"), ("lease_session", "s"), ("only", k)];
+        post("/atomicdb/api/lease", &f, boss)
+    };
+    // Not from another site, not with a GET, not without a session.
+    let mut r = lease(&key);
+    r.headers.retain(|(k, _)| k != "x-csrftoken");
+    assert_eq!(t.send(&r).status, 403);
+    let mut r = lease(&key);
+    r.method = "GET".into();
+    assert_eq!(t.send(&r).status, 403);
+    let mut r = lease(&key);
+    r.headers.iter_mut().filter(|(k, _)| k == "cookie").for_each(|(_, v)| *v = cookies(None));
+    assert_eq!((t.send(&r).status, body(&t.send(&r))["error"].as_str()), (403, Some("bad credentials")));
+    assert_eq!(t.send(&lease("abc")).status, 404);
+    // The one it asked for, though the other one waits longer.
+    let task = body(&t.send(&lease(&key)))["tasks"][0].clone();
+    assert_eq!(T::key_of(task["fen"].as_str().unwrap()), key, "{task}");
+    let (id, token) = (task["id"].to_string(), task["lease_token"].as_str().unwrap());
+    let base = [("machine", "browser-1f2e"), ("task_id", id.as_str()), ("lease_token", token)];
+    let beat = body(&t.send(&post("/atomicdb/api/heartbeat", &[&base[..], &[("nps", "2500000")]].concat(), boss)));
+    assert_eq!((beat["ok"].as_bool(), beat["current_task_id"].to_string()), (Some(true), id.clone()));
+    let lines = r#"[{"move": "f7f6", "eval_cp": 300, "mate": null, "pv": ["f7f6"], "raw": "info depth 20"}]"#;
+    let done = [&base[..], &[("lines", lines), ("nodes", "8000000"), ("elapsed", "3.2")]].concat();
+    let a = body(&t.send(&post("/atomicdb/api/submit", &done, boss)));
+    assert_eq!(a["summary"]["queued"].as_bool(), Some(true), "{a}");
+    // Nothing waits there now; the other search is still for the workers.
+    let mut again = lease(&key);
+    again.body = urlencode(&[("machine", "browser-9a"), ("worker_build", "2026123199"), ("lease_session", "t"), ("only", &key)]);
+    assert_eq!(body(&t.send(&again))["tasks"], serde_json::json!([]));
 }
 
 // ------------------------------------------------------------ fen/
@@ -547,6 +621,40 @@ fn the_unexplored_button() {
     assert_eq!(body(&r)["status"], "queued");
 }
 
+/// "Analyzing beneath this position" (`api/frontier/`) counts the searches of
+/// the replies, and the queue's lookups say the same as a walk over all of it.
+#[test]
+fn the_searches_beneath_a_position() {
+    let t = server();
+    t.walk(&["e2e4"]);
+    t.walk(&["d2d4"]);
+    let start = T::key_of(START);
+    let beneath = |wanted: [i64; 5]| {
+        let mut seen = [0; 5];
+        for _ in 0..60 {
+            let b = body(&t.send(&get(&format!("/atomicdb/api/frontier/{start}/"), &[])));
+            seen = ["children_total", "children_solved", "running", "queued", "done"].map(|k| b[k].as_i64().unwrap());
+            if seen == wanted {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert_eq!(seen, wanted);
+    };
+    beneath([2, 0, 0, 0, 0]);
+    let r = t.send(&post(&format!("/atomicdb/request-unexplored/{start}/"), &[("route", "")], Some("ana-session")));
+    assert_eq!(body(&r)["queued"], 2);
+    beneath([2, 0, 0, 2, 0]);
+    t.work_by(|fen| (vec![if fen.contains("4P3") { "e7e5" } else { "d7d5" }.to_string()], 20));
+    beneath([2, 0, 0, 1, 1]);
+    let q = t.st.queue.read().unwrap();
+    let ids = |v: Vec<&av2_queue::Task>| v.iter().map(|x| x.id).collect::<Vec<_>>();
+    assert_eq!(ids(q.state.live_tasks().collect()), ids(q.state.tasks().filter(|x| x.state.charged()).collect()));
+    for pos in q.state.tasks().map(|x| x.pos) {
+        assert_eq!(ids(q.state.tasks_of(pos).collect()), ids(q.state.tasks().filter(|x| x.pos == pos).collect()));
+    }
+    assert_eq!(t.send(&get("/atomicdb/api/frontier/ffff/", &[])).status, 404);
+}
 // ------------------------------------------------------------ request-moves/
 
 /// `test_multi_request.py`.
@@ -1473,6 +1581,12 @@ fn a_worker_is_stopped_by_its_owner() {
     t.send(&post(path, &[("machine", "pc#1"), ("action", "go")], Some("boss-session")));
     let now = t.st.now();
     assert!(t.st.stops.told("ana", "pc#1", None, now) && !t.st.stops.told("ana", "pc#2", None, now));
+    let lease = |machine| {
+        let form = [("machine", machine), ("worker_build", "2147483647"), ("lease_session", "s")];
+        body(&t.send(&post("/atomicdb/api/lease", &form, Some("ana-session"))))
+    };
+    assert_eq!(lease("pc#1"), serde_json::json!({"tasks": [], "stop": true}));
+    assert!(lease("pc#2").get("stop").is_none());
     t.send(&post(path, &[("machine", "pc#1"), ("action", "go")], Some("ana-session")));
     assert!(!t.st.stops.told("ana", "pc#1", None, now) && mine("ana-session").as_array().unwrap().is_empty());
 }

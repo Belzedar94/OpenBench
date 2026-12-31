@@ -30,6 +30,9 @@ pub struct Rung {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DepthProps {
     pub rungs: Vec<Rung>,
+    /// The stop the button buys by itself: the slider starts there.
+    #[serde(default)]
+    pub start: usize,
     pub default_label: String,
     pub spent_label: String,
 }
@@ -39,8 +42,8 @@ impl DepthProps {
     /// position was already searched to).
     pub fn title(&self, i: usize) -> String {
         let (label, unit) = match (i, self.rungs.get(i)) {
-            (0, _) | (_, None) => (self.default_label.clone(), "nodes".to_string()),
-            (_, Some(r)) => (r.label.clone(), r.unit.clone()),
+            (_, Some(r)) if i != self.start => (r.label.clone(), r.unit.clone()),
+            _ => (self.default_label.clone(), "nodes".to_string()),
         };
         if self.spent_label.is_empty() {
             format!("{label} {unit}")
@@ -303,7 +306,7 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
     let live_text = RwSignal::new(live_text0);
     let live_chip = RwSignal::new(live_chip0);
     let pv_line = RwSignal::new("0".to_string());
-    let depth_index = RwSignal::new(0usize);
+    let depth_index = RwSignal::new(props.depth.as_ref().map_or(0, |d| d.start));
 
     #[cfg(feature = "hydrate")]
     let ctl = client::Controls {
@@ -441,12 +444,12 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
                 <div class="depthrow">
                     <label class="depthlab" for="depth">"Depth of the search"</label>
                     <span class="depthscale">
-                        <input type="range" id="depth" min="0" max=max step="1" value="0"
+                        <input type="range" id="depth" min="0" max=max step="1" value=d.start.to_string()
                             aria-valuetext=move || {
                                 let i = depth_index.get();
                                 match (i, d1.rungs.get(i)) {
-                                    (0, _) | (_, None) => format!("{} nodes", d1.default_label),
-                                    (_, Some(r)) => format!("{} {}", r.label, r.unit),
+                                    (_, Some(r)) if i != d1.start => format!("{} {}", r.label, r.unit),
+                                    _ => format!("{} nodes", d1.default_label),
                                 }
                             }
                             title=move || d2.title(depth_index.get()) data-spent=spent on:input=on_depth/>
@@ -796,11 +799,11 @@ mod client {
                 }
                 body.push(("expect", self.p.due_nodes.to_string()));
             }
-            // The slider's stop (v1: index 0 sends nothing).  The searches
+            // The slider's stop (where it starts it sends nothing).  The searches
             // below the position ask first, once per click: a retry after a
             // busy server does not ask again, and "no" leaves the button ready.
             let i = self.depth_index.get_untracked();
-            if let Some(r) = self.p.depth.as_ref().and_then(|d| d.rungs.get(i)).filter(|_| i > 0) {
+            if let Some(r) = self.p.depth.as_ref().filter(|d| i != d.start).and_then(|d| d.rungs.get(i)) {
                 body.push(("budget", r.nodes.to_string()));
                 if r.subtree {
                     if attempt == 0 && !window().confirm_with_message(&r.confirm).unwrap_or(false) {
