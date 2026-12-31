@@ -8,6 +8,8 @@
 //! row in the total order" (OQ-16): no row is locked and skipped, and a slot
 //! cannot hold two leases from two concurrent calls.
 
+use crate::backlog::RELINES_ARM;
+use crate::budget::white_lines;
 use crate::consts::*;
 use crate::env::QueueEnv;
 use crate::input::*;
@@ -744,8 +746,13 @@ impl QueueState {
         let ids: Vec<u64> = if again { replayed } else { chosen.into_iter().chain(with).collect() };
         if let Some(&first) = ids.first() {
             for (i, &id) in ids.iter().enumerate().filter(|_| !again) {
+                let white = env.pos(self.tasks[&id].pos).white_to_move;
                 self.update_task(id, |t| {
                     t.state = TState::Leased;
+                    // "Lost lines" searches again for the lines themselves.
+                    if t.arm != RELINES_ARM {
+                        t.multipv = white_lines(white, t.budget, t.multipv);
+                    }
                     t.machine = r.machine.clone();
                     // A millisecond apart: the order the worker searches a
                     // batch in, for `batch_of`.

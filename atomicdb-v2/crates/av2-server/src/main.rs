@@ -55,6 +55,7 @@
 //!   AV2_AUTO_REBUY_GUARD=0                 (automatic searches may re-buy a budget already searched, as v1; on by default)
 //!   AV2_COMPLETE_DISCREPANCIES=0           (a complete branch records no discrepancy, as v1; on by default)
 //!   AV2_SMALL_FIRST=2-12                   (the first search of a position with 2 to 12 pieces is 8M nodes, not 64M; `all`: of every position; off by default)
+//!   AV2_WHITE_LINES=1                      (searches with White to move go out with 2 lines from 128M on and 1 from 2B on; off by default)
 //!   AV2_THREE_RULES=1                      (a position is worth its best move once every move has a number, its own search before; off by default)
 //!   AV2_CONNECTION_PART=1                  (accounts that ask from the same connection share the turns of one account; off by default)
 //!   AV2_LOOK_NODES=10000                   (after a search with Black to move the worker gives every reply it did not list this many nodes and sends the mates; off by default)
@@ -181,6 +182,10 @@ fn main() {
     });
     av2_queue::budget::set_small_first(small);
     eprintln!("av2-server: numbers of pieces whose first search is 8M: {small:?}");
+    // math_god, 31-Dec-2026: fewer lines for the big searches with White to move.
+    let lines = std::env::var("AV2_WHITE_LINES").is_ok_and(|v| v.trim() == "1");
+    av2_queue::budget::set_white_lines(lines);
+    eprintln!("av2-server: two lines from 128M and one from 2B with White to move: {lines}");
     // MoKy / jean, 20-Dec-2026 (BKD-5.6): a complete branch records its
     // discrepancies too, only to buy the child; `AV2_COMPLETE_DISCREPANCIES=0`.
     let complete = std::env::var("AV2_COMPLETE_DISCREPANCIES").map(|v| v.trim() != "0").unwrap_or(true);
