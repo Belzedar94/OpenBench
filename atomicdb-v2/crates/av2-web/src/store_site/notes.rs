@@ -58,6 +58,8 @@ pub struct Said {
     pub at: HashMap<PosId, [Status; 3]>,
     /// An account: its notes on positions solved since, and the right ones.
     pub right: HashMap<String, (u32, u32)>,
+    /// The notes it was worked out from (`MetaReader::notes_stamp`).
+    pub of: (i64, i64),
 }
 
 /// One look at the graph: the store runs it again when a batch came between.
@@ -187,10 +189,16 @@ impl StoreSite {
     fn said(&self) -> Option<std::sync::Arc<Said>> {
         let first = self.notes.as_ref()?.first.clone();
         let (meta, reader) = (self.meta.clone()?, self.reader.clone());
-        self.live.notes.get(FRESH, false, self.background, move || {
+        // A note that came, changed or went shows on the next page: the first
+        // click saves an intuition, and what the player says after it must not
+        // wait a minute (jean_heibig, 31-Dec-2026).
+        let of = meta.notes_stamp().unwrap_or_default();
+        let new = self.live.notes.peek().is_none_or(|s| s.of != of);
+        let oldest = if new { Duration::ZERO } else { Duration::MAX };
+        self.live.notes.get_within(FRESH, oldest, new, self.background, move || {
             let look = |f: &mut dyn FnMut(&dyn GraphRead)| reader.read(|v| f(v));
             let groups = Groups { first, trusted: meta.trusted().unwrap_or_default().into_iter().collect() };
-            measure(&look, &meta.notes(None).unwrap_or_default(), &groups)
+            Said { of, ..measure(&look, &meta.notes(None).unwrap_or_default(), &groups) }
         })
     }
 
