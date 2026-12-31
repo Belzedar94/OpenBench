@@ -388,7 +388,7 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
             <label><input type="radio" name="settings-then-verify" value="1"><span>Verify the line</span></label>
           </div>
         </fieldset>
-        <fieldset class="settings-row" title="For people who run a worker: when you play a move in the explorer, all the moves of the new position that nobody has searched go to your queue, 8M nodes each">
+        <fieldset class="settings-row" title="For people who run a worker: when you play a move in the explorer, all the moves of the new position that nobody has searched go to your queue as first searches">
           <legend>When I play a move</legend>
           <div class="settings-choice">
             <label><input type="radio" name="settings-every-move" value="0" checked><span>Nothing more</span></label>
@@ -1230,7 +1230,7 @@ mod tests {
         assert!(page.contains(r#"name="settings-pvwithin" value="one" checked"#));
         assert!(page.contains(r#"window.localStorage.setItem("atomicdb-pvwithin", String(n))"#));
         // jean_heibig, 31-Dec-2026: every unsearched move of a position one
-        // opens, 8M each; off unless the browser says so.
+        // opens; off unless the browser says so.
         assert!(page.contains(r#"name="settings-every-move" value="0" checked"#));
         assert!(page.contains(r#"keep("atomicdb-every-move", on === "1" ? on : "")"#));
         for src in [include_str!("../../assets/multiselect.js"), include_str!("../../assets/explore-nav.js")] {

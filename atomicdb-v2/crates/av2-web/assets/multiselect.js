@@ -7,7 +7,6 @@
 // (explore-nav.js apply() calls it on every new position: the new bar comes
 // hidden and unbound, so without it the bar never shows).
 window.atomicdbMultiSelect = function () {
-  const EVERY_NODES = '8000000';
   const EVERY_WAIT_MS = 500;
   const EVERY_LOOK_MS = 3000;
   const bar = document.getElementById('msbar');
@@ -583,17 +582,16 @@ window.atomicdbMultiSelect = function () {
   bar.style.display = '';
   // Settings > "When I play a move" (jean_heibig, 31-Dec-2026): a
   // position opened from another one sends its moves that no engine has
-  // searched, 8M nodes each, and shows the evals as they land.
+  // searched, each with the size of a first search, and shows the evals as
+  // they land.
   function busy() {
     const at = document.activeElement;
     return !!at && /^(INPUT|TEXTAREA|SELECT)$/.test(at.tagName);
   }
   function everyMove() {
-    // Only with 8M to choose: for anybody else the server would take 64M.
-    if (!gen || solved || !pick
-        || !Array.from(pick.options).some(o => o.value === EVERY_NODES)) {
-      return false;
-    }
+    // It sends a lot of searches, so it is for those who may pick a depth:
+    // people whose own machines searched something in the last days.
+    if (!gen || solved || !pick) { return false; }
     try { return localStorage.getItem('atomicdb-every-move') === '1'; } catch (_e) { return false; }
   }
   function unsearched() {
@@ -602,7 +600,7 @@ window.atomicdbMultiSelect = function () {
   }
   function askEvery(moves) {
     const part = moves.slice(0, CAP).join(',');
-    const body = {moves: part, new: part, budget: EVERY_NODES,
+    const body = {moves: part, new: part,
                   route: new URLSearchParams(location.search).get('play') || ''};
     sending = true;
     refresh();
