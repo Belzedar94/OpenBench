@@ -24,6 +24,8 @@
 //! 5. **the held list** (v2 only, [`crate::held`]): the walk down White's
 //!    best moves, once per `held_every` (a day), and the changes it makes to
 //!    the list.  It starts over if the run is stopped before its end.
+//! 6. **the main lines** (v2 only, [`crate::main_lines`]; off by default): the
+//!    same with the lines where both sides play well, once per `main_every`.
 //!
 //! # Laps (the scans' cursors)
 //!
@@ -46,11 +48,12 @@
 //! every input the run asks [`RefillIo::hold`] (stopping, a quiet window)
 //! and stops without moving the cursor past what it did not write.
 
-use crate::backlog::{CLEAR_WINS, DEEP_WINS, SHALLOW};
+use crate::backlog::{CLEAR_WINS, DEEP_WINS, HELD_REPLIES, MAIN_LINES, SHALLOW};
 use crate::backlog_load::*;
 use crate::env::QueueEnv;
-use crate::held::{HELD_BATCH, HELD_MAX_POSITIONS, HeldRow, HeldWalk, LAST, Rank, held_step};
+use crate::held::{HELD_BATCH, HELD_MAX_POSITIONS, HeldRow, HeldStep, HeldWalk, LAST, Rank, held_step};
 use crate::history_walk::HistoryRow;
+use crate::main_lines::{MainCounts, TOTAL_CP, main_step};
 use crate::{Input, Ms, Output, QueueState};
 use av2_model::GraphRead;
 use serde::{Deserialize, Serialize};
@@ -68,6 +71,10 @@ pub trait RefillIo {
     /// The same over the graph itself; not called where there is none (the
     /// `held` walk is then skipped).
     fn graph(&mut self, _f: &mut dyn FnMut(&dyn GraphRead)) {}
+    /// The graph with the evals the pages show (the main lines are theirs).
+    fn shown(&mut self, f: &mut dyn FnMut(&dyn GraphRead)) {
+        self.graph(f)
+    }
     /// Positions a short search has solved elsewhere: the `held` list offers
     /// them before the rest, so the quick mates come first (Max, 28-Dec-2026).
     fn quick(&mut self) -> HashSet<u64> {
@@ -119,7 +126,11 @@ pub struct RefillConfig {
     pub below_mate: bool,
     /// Milliseconds between two walks of the `held` list; 0 = off.
     pub held_every: Ms,
-    /// Where the `held` walk starts; `None` = the start position.
+    /// The same of the main lines.
+    pub main_every: Ms,
+    /// What both sides together may give away on them, in centipawns.
+    pub main_total: i64,
+    /// Where both walks start; `None` = the start position.
     pub held_root: Option<u64>,
     /// Read only: count what would be written, send nothing (v1 `--dry-run`).
     /// The caller runs it on a copy of the state and drops it.
@@ -139,6 +150,8 @@ impl Default for RefillConfig {
             deep: true,
             below_mate: false,
             held_every: 86_400_000,
+            main_every: 0,
+            main_total: TOTAL_CP,
             held_root: None,
             dry_run: false,
         }
@@ -216,6 +229,9 @@ pub struct RefillState {
     /// When the last finished walk of the `held` list began.
     #[serde(default)]
     pub held_at: Ms,
+    /// The same of the main lines.
+    #[serde(default)]
+    pub main_at: Ms,
     #[serde(default)]
     pub runs: u64,
 }
@@ -254,6 +270,15 @@ pub struct RefillReport {
     pub held_last: usize,
     pub held_written: usize,
     pub held_gone: usize,
+    /// The main lines: positions walked; those whose own search is the old
+    /// net's; of these, those with replies that are not in the tree; the moves
+    /// listed, rows opened or moved, rows dropped.
+    pub main_walked: usize,
+    pub main_old: usize,
+    pub main_absent: usize,
+    pub main_listed: usize,
+    pub main_written: usize,
+    pub main_gone: usize,
     /// Rows written (or that would be).
     pub written: usize,
     /// Why the run stopped early (`cap`, a hold), if it did.
@@ -469,33 +494,84 @@ impl Run<'_> {
         Ok(())
     }
 
-    fn held(&mut self, q: &QueueState, state: &mut RefillState) -> Result<(), String> {
-        if !self.cfg.dry_run && self.now < state.held_at.saturating_add(self.cfg.held_every) {
-            return Ok(());
-        }
+    /// Walk the graph from `held_root` (`None`: the start position), one short
+    /// read a batch; `add` takes what each read counted.  `None`: no such
+    /// position, or told to stop.
+    fn walk<T>(
+        &mut self,
+        shown: bool,
+        step: impl Fn(&dyn GraphRead, &[(i64, u64)]) -> (HeldStep, T),
+        mut add: impl FnMut(T),
+    ) -> Option<HeldWalk> {
         let mut root = self.cfg.held_root;
         if root.is_none() {
             let start = av2_model::key::Key::of_canonical_fen(av2_rules::testkit::START_FEN).fingerprint();
             self.io.graph(&mut |g| root = g.lookup(&start).map(|id| id.0));
         }
-        let Some(root) = root else { return Ok(()) };
-        let mut walk = HeldWalk::new(root, HELD_MAX_POSITIONS);
+        let mut walk = HeldWalk::new(root?, HELD_MAX_POSITIONS);
         loop {
             if !self.cfg.dry_run
                 && let Some(why) = self.io.hold()
             {
                 self.rep.stopped = Some(why);
-                return Ok(());
+                return None;
             }
             let batch = walk.batch(HELD_BATCH);
             if batch.is_empty() {
-                break;
+                return Some(walk);
             }
-            let mut step = None;
-            self.io.graph(&mut |g| step = Some(held_step(g, &batch)));
-            let Some(step) = step else { return Ok(()) };
+            let mut read = None;
+            let f = &mut |g: &dyn GraphRead| read = Some(step(g, &batch));
+            if shown {
+                self.io.shown(f)
+            } else {
+                self.io.graph(f)
+            }
+            let (step, counted) = read?;
             walk.absorb(step);
+            add(counted);
         }
+    }
+
+    /// Bring a list to what its walk found: `(rows opened or moved, rows
+    /// dropped)`, and whether all of it was written.
+    fn bring(&mut self, q: &QueueState, backlog: &str, found: &[HeldRow], complete: bool) -> Result<((usize, usize), bool), String> {
+        let (rows, mut gone) = q.held_changes(backlog, found);
+        if !complete {
+            // What a cut walk did not meet may still be needed.
+            gone.clear();
+        }
+        let size = self.cfg.chunk.max(1);
+        let parts = rows.chunks(size).map(|r| (r.to_vec(), Vec::new())).chain(gone.chunks(size).map(|g| (Vec::new(), g.to_vec())));
+        let mut done = (0, 0);
+        for (rows, gone) in parts {
+            if let Gate::Stop = self.gate() {
+                return Ok((done, false));
+            }
+            let (opened, dropped) = if self.cfg.dry_run {
+                (rows.len(), gone.len())
+            } else {
+                match self.io.submit(Input::BacklogHeld { now: self.now, backlog: backlog.into(), rows, gone })? {
+                    Output::Tiered { opened, dropped, .. } => (opened, dropped),
+                    o => return Err(format!("{backlog}: unexpected output {o:?}")),
+                }
+            };
+            done = (done.0 + opened, done.1 + dropped);
+            self.rep.written += opened + dropped;
+        }
+        Ok((done, true))
+    }
+
+    /// Is a list due that was last made at `at` and is made every `every`?
+    fn due(&self, at: Ms, every: Ms) -> bool {
+        every > 0 && (self.cfg.dry_run || self.now >= at.saturating_add(every))
+    }
+
+    fn held(&mut self, q: &QueueState, state: &mut RefillState) -> Result<(), String> {
+        if !self.due(state.held_at, self.cfg.held_every) {
+            return Ok(());
+        }
+        let Some(walk) = self.walk(false, |g, batch| (held_step(g, batch), ()), |()| {}) else { return Ok(()) };
         self.rep.held_walked = walk.positions();
         self.rep.held_positions = walk.held;
         let complete = walk.complete();
@@ -509,36 +585,41 @@ impl Run<'_> {
             r.rank = 0;
         }
         self.rep.held_listed = found.len();
-        let (rows, mut gone) = q.held_changes(&found);
-        if !complete {
-            // What a cut walk did not meet may still be needed.
-            gone.clear();
+        let (done, whole) = self.bring(q, HELD_REPLIES, &found, complete)?;
+        (self.rep.held_written, self.rep.held_gone) = done;
+        if whole {
+            state.held_at = self.now;
         }
-        let size = self.cfg.chunk.max(1);
-        let parts = rows.chunks(size).map(|r| (r.to_vec(), Vec::new())).chain(gone.chunks(size).map(|g| (Vec::new(), g.to_vec())));
-        for (rows, gone) in parts {
-            if let Gate::Stop = self.gate() {
-                return Ok(());
-            }
-            let (opened, dropped) = if self.cfg.dry_run {
-                (rows.len(), gone.len())
-            } else {
-                match self.io.submit(Input::BacklogHeld { now: self.now, rows, gone })? {
-                    Output::Tiered { opened, dropped, .. } => (opened, dropped),
-                    o => return Err(format!("held: unexpected output {o:?}")),
-                }
-            };
-            self.rep.held_written += opened;
-            self.rep.held_gone += dropped;
-            self.rep.written += opened + dropped;
+        Ok(())
+    }
+
+    fn main_lines(&mut self, q: &QueueState, state: &mut RefillState) -> Result<(), String> {
+        if !self.due(state.main_at, self.cfg.main_every) {
+            return Ok(());
         }
-        state.held_at = self.now;
+        let mut counts = MainCounts::default();
+        let add = |c: MainCounts| {
+            counts.old += c.old;
+            counts.absent += c.absent;
+        };
+        let most = self.cfg.main_total;
+        let Some(walk) = self.walk(true, |g, batch| main_step(g, batch, most), add) else { return Ok(()) };
+        self.rep.main_walked = walk.positions();
+        (self.rep.main_old, self.rep.main_absent) = (counts.old, counts.absent);
+        let complete = walk.complete();
+        let found = walk.into_rows();
+        self.rep.main_listed = found.len();
+        let (done, whole) = self.bring(q, MAIN_LINES, &found, complete)?;
+        (self.rep.main_written, self.rep.main_gone) = done;
+        if whole {
+            state.main_at = self.now;
+        }
         Ok(())
     }
 }
 
-/// One refill run: tier, the sweep's list, the two scans, the `held` list
-/// (module doc).  `state` is updated in place; with `dry_run` the caller
+/// One refill run: tier, the sweep's list, the two scans, the `held` list and
+/// the main lines (module doc).  `state` is updated in place; with `dry_run` the caller
 /// gives a copy and drops it.
 pub fn run(cfg: &RefillConfig, state: &mut RefillState, io: &mut dyn RefillIo) -> Result<RefillReport, String> {
     let q = io.queue()?;
@@ -556,9 +637,8 @@ pub fn run(cfg: &RefillConfig, state: &mut RefillState, io: &mut dyn RefillIo) -
     if cfg.deep {
         r.deep(&q, state)?;
     }
-    if cfg.held_every > 0 {
-        r.held(&q, state)?;
-    }
+    r.held(&q, state)?;
+    r.main_lines(&q, state)?;
     state.runs += 1;
     Ok(r.rep)
 }

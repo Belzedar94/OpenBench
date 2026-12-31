@@ -658,10 +658,14 @@ pub enum Input {
         now: Ms,
         moves: Vec<crate::backlog_load::TierMove>,
     },
-    /// The `held` list as its last walk left it (`QueueState::held_changes`):
-    /// rows to open or move, and OPEN rows no longer needed.
+    /// A list a walk makes (`HELD_REPLIES`, `MAIN_LINES`) as its last walk
+    /// left it (`QueueState::held_changes`): rows to open or move, and OPEN
+    /// rows no longer needed.
     BacklogHeld {
         now: Ms,
+        /// Inputs logged before `MAIN_LINES` came do not name their list.
+        #[serde(default = "held_replies")]
+        backlog: String,
         rows: Vec<crate::held::HeldRow>,
         gone: Vec<u64>,
     },
@@ -750,6 +754,10 @@ pub enum Input {
         now: Ms,
         tasks: Vec<u64>,
     },
+}
+
+fn held_replies() -> String {
+    crate::backlog::HELD_REPLIES.into()
 }
 
 impl Input {
