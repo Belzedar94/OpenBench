@@ -5,8 +5,10 @@
 use crate::read::{NoteRow, NotesView, Status};
 use leptos::prelude::*;
 
-/// The most men of a position that takes notes, the kings among them.
+/// The most men of an ending, the kings among them: its page names them.
 pub const MAX_MEN: usize = 12;
+/// The most men of a position that takes notes while Black has a queen.
+const MAX_WITH_QUEEN: usize = 16;
 /// The most letters of a reason.
 pub const WHY_MAX: usize = 600;
 /// What only a person sees; the rest of jean_heibig's list is [`own_tags`].
@@ -43,6 +45,19 @@ pub fn men(fen: &str) -> usize {
 
 fn count(fen: &str, piece: char) -> usize {
     board(fen).chars().filter(|&c| c == piece).count()
+}
+
+/// The position takes notes (jean_heibig, 31-Dec-2026).
+pub fn takes(fen: &str) -> bool {
+    count(fen, 'q') == 0 || men(fen) <= MAX_WITH_QUEEN
+}
+
+/// The men of an ending; of a position with more of them, how many.
+pub fn short(fen: &str) -> String {
+    match men(fen) {
+        n if n > MAX_MEN => format!("{n} pieces"),
+        _ => ending(fen),
+    }
 }
 
 /// `KPPPP v KPPP`.
@@ -252,6 +267,12 @@ mod tests {
         assert_eq!(own_tags("4k3/8/8/3q4/8/8/8/3QK3 w - - 0 1"), ["queens", "equal material"]);
         assert_eq!(own_tags("4k3/4p3/8/8/8/8/3PP3/1N2K3 w - - 0 1"), ["only minor pieces", "White 4 up"]);
         assert_eq!(own_tags("4k3/r7/8/8/8/8/8/4K3 w - - 0 1"), ["Black 5 up"]);
+        assert!(takes(f) && short(f) == "KPPPP v KPPP");
+        // Every man on the board, without Black's queen and with it.
+        let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+        assert!(!takes(start) && takes(&start.replace('q', "1")) && short(start) == "32 pieces");
+        // 16 men with the queen, and 17.
+        assert!(takes("3qk3/pppppp2/8/8/8/8/PPPPPP2/3QK3 w - - 0 1") && !takes("3qk3/pppppp2/8/8/8/8/PPPPPPP1/3QK3 w - - 0 1"));
         // The rival pawn on the next file is behind it already.
         assert_eq!(own_tags("4k3/8/3P4/2p5/8/8/8/4K3 w - - 0 1"), ["only pawns", "passed pawns", "equal material"]);
     }

@@ -3,7 +3,7 @@
 //! for each level of certainty, beside the evals and never into them.
 
 use super::StoreSite;
-use crate::pages::notes::{MAX_MEN, RESULTS, ending, is_visitor, men, own_tags};
+use crate::pages::notes::{MAX_MEN, RESULTS, ending, is_visitor, men, own_tags, short, takes};
 use crate::read::{NoteRow, NotesView, Status};
 use av2_model::{GraphRead, PosId};
 use av2_projection::query::Note;
@@ -218,13 +218,13 @@ impl StoreSite {
         said.at.get(&id).map_or(h, |l| l.iter().fold(h, |h, s| mix(h, 1 + *s as u64)))
     }
 
-    /// The position takes notes: open, in the tree, with few men.
+    /// The position takes notes: open, in the tree, and one of [`takes`].
     pub(super) fn note_here(&self, key: &str) -> bool {
         self.notes.is_some()
             && self
                 .reader
                 .read(|v| Self::lookup(v, key).filter(|id| v.core(*id).is_open()).and_then(|id| v.fen(id)))
-                .is_some_and(|f| men(&f) <= MAX_MEN)
+                .is_some_and(|f| takes(&f))
     }
 
     /// The first position after `after` in the list, and round, where `user`
@@ -244,13 +244,13 @@ impl StoreSite {
     pub(super) fn notes_view(&self, key: &str, fen: &str, closed: bool) -> Option<NotesView> {
         let rules = self.notes.as_ref()?;
         let said = self.said();
-        let few = men(fen) <= MAX_MEN;
+        let (few, takes) = (men(fen) <= MAX_MEN, takes(fen));
         let id = self.reader.read(|v| Self::lookup(v, key));
         let levels = said.as_ref().filter(|_| !closed).and_then(|s| s.at.get(&id?).copied());
-        if !few && levels.is_none() {
+        if !takes && levels.is_none() {
             return None;
         }
-        let rows = if few { self.meta.as_ref()?.notes(Some(key)).unwrap_or_default() } else { Vec::new() };
+        let rows = if takes { self.meta.as_ref()?.notes(Some(key)).unwrap_or_default() } else { Vec::new() };
         // Visitors have no name: only how many of them say what.
         let (visitors, mut rows): (Vec<Note>, Vec<Note>) = rows.into_iter().partition(|n| is_visitor(&n.account));
         let visitors = RESULTS.map(|(s, _)| visitors.iter().filter(|n| super::status_word(&n.result) == s).count() as u32);
@@ -265,7 +265,7 @@ impl StoreSite {
             why: n.why,
         };
         Some(NotesView {
-            ask: few && !closed,
+            ask: takes && !closed,
             next: !rules.next.is_empty(),
             ending: if few { ending(fen) } else { String::new() },
             tags: if few { own_tags(fen) } else { Vec::new() },
@@ -280,7 +280,7 @@ impl StoreSite {
     pub(super) fn disagreements(&self) -> Vec<(String, String)> {
         let Some(said) = self.said() else { return Vec::new() };
         let fen = |k: &str| self.reader.read(|v| Self::lookup(v, k).and_then(|id| v.fen(id)));
-        said.flags.iter().filter_map(|(k, _)| Some((k.clone(), ending(&fen(k)?)))).collect()
+        said.flags.iter().filter_map(|(k, _)| Some((k.clone(), short(&fen(k)?)))).collect()
     }
 }
 
