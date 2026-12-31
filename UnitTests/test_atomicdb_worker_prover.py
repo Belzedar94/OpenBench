@@ -51,7 +51,9 @@ class WhenTests(unittest.TestCase):
                 (BLACK, {'mate': -5, 'eval_cp': None}, False),
                 (WHITE, {'mate': None, 'eval_cp': tables}, True),
                 (BLACK, {'mate': None, 'eval_cp': tables}, True),
-                (WHITE, {'mate': None, 'eval_cp': 900}, False),
+                # Two queens up and no tables yet: +108 in the engine.
+                (WHITE, {'mate': None, 'eval_cp': 10_826}, True),
+                (WHITE, {'mate': None, 'eval_cp': 8_999}, False),
                 (WHITE, {'mate': None, 'eval_cp': -tables}, False)]:
             with mock.patch.object(worker, 'engine_cp',
                                    lambda best: best['eval_cp']):
