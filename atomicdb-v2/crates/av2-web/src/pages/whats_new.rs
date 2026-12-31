@@ -26,7 +26,13 @@ const START: &str = crate::pages::shell::START_EXPLORE_URL;
 const NF3: &str = "/atomicdb/explore/05d0959198faa0410b36326cccb84d3b1f4ccbaf9824f9d5088bda723e97cf61/?play=g1f3";
 
 /// Newest first.
-const CHANGES: [Change; 41] = [
+const CHANGES: [Change; 42] = [
+    change(
+        "2027-01-02",
+        "net",
+        "",
+        "With 12 pieces or fewer, a first search is now 8M nodes. If you run a worker, you can pick 8M anywhere.",
+    ),
     change(
         "2026-12-31",
         "evals",
