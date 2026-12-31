@@ -902,6 +902,10 @@ fn request_moves(st: &ApiState, req: &Req, key: &str) -> Resp {
     if wanted.len() > MULTI_REQUEST_CAP && !every_move {
         return json(400, vec![("status", Json::str("too-many")), ("cap", Json::Int(MULTI_REQUEST_CAP as i64))]);
     }
+    // A page from before the menu lost its 2B still sends it.
+    if wanted.len() > 1 && chosen.is_some_and(|n| n > av2_web::pages::viewer::MULTI_REQUEST_NODES) {
+        return status_only(400, "bad-budget");
+    }
     let raw_route = f.str("route").trim().to_string();
     let explicit =
         if raw_route.is_empty() { None } else { st.reader.read(|g| validated_play_route(g, Some(&raw_route), key)).ok().flatten() };

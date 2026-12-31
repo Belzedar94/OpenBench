@@ -669,6 +669,9 @@ fn the_multi_select() {
     assert_eq!((r.status, text(&r)), (400, r#"{"status": "no-moves", "ignored": ["zz", "e9e9"]}"#.to_string()));
     let r = t.send(&post(&path, &[("moves", "e2e4"), ("budget", "10000000000")], Some("boss-session")));
     assert_eq!((r.status, text(&r)), (400, r#"{"status": "top-rung-single"}"#.to_string()));
+    // 2B is for one position at a time.
+    let r = t.send(&post(&path, &[("moves", "e2e4,d2d4"), ("budget", "2000000000")], Some("boss-session")));
+    assert_eq!((r.status, text(&r)), (400, r#"{"status": "bad-budget"}"#.to_string()));
     // Legal moves deduplicated in order; the rest ignored and counted.
     let r = t.send(&post(&path, &[("moves", "e2e4,zz,g1f3,e2e4")], Some("ana-session")));
     assert_eq!(r.status, 200, "{}", text(&r));
