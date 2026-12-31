@@ -289,7 +289,7 @@ impl Checker {
             return Err(format!("the proof's root ({}) is not this position", h.root));
         }
         let started = Instant::now();
-        let line = self.run(blob, h.tablebases > 0, wall)?;
+        let line = self.run("check", blob, h.tablebases > 0, wall)?;
         let seconds = started.elapsed().as_secs_f64();
         let error = line.get("error").and_then(Value::as_str).unwrap_or("").to_string();
         match line.get("valid") {
@@ -326,8 +326,14 @@ impl Checker {
         })
     }
 
-    /// One `provari check` run: its JSON verdict line.
-    fn run(&self, blob: &[u8], tables: bool, wall: Duration) -> Result<Value, String> {
+    /// What `provari line` says of an accepted proof: its first move, the
+    /// replies with their lengths, and the longest line.
+    pub fn line(&self, blob: &[u8], wall: Duration) -> Result<Value, String> {
+        self.run("line", blob, parse_header(blob)?.tablebases > 0, wall)
+    }
+
+    /// One run of `provari check` or `provari line`: its JSON line.
+    fn run(&self, what: &str, blob: &[u8], tables: bool, wall: Duration) -> Result<Value, String> {
         self.verify_binary()?;
         #[cfg(unix)]
         if unsafe { libc::geteuid() } == 0 {
@@ -347,7 +353,10 @@ impl Checker {
         let err = std::fs::File::create(scratch.0.join("err")).map_err(|e| e.to_string())?;
         let mut cmd = Command::new(&self.bin);
         // No `--seconds`: the wall clock below is the one time limit.
-        cmd.arg("check").args(["--variant", "atomic"]).args(["--memory", &self.limits.memory_mb.max(1).to_string()]);
+        cmd.arg(what);
+        if what == "check" {
+            cmd.args(["--variant", "atomic"]).args(["--memory", &self.limits.memory_mb.max(1).to_string()]);
+        }
         if tables {
             let joined = std::env::join_paths(&self.tablebases).map_err(|e| format!("tablebase paths: {e}"))?;
             cmd.arg("--tablebases").arg(joined);

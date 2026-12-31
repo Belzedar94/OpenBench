@@ -110,6 +110,28 @@ impl Book {
     }
 }
 
+/// The released provari of the deploy config (see [`ProvariDoor::from_env`]),
+/// or why there is none.
+pub fn released_checker(get: &dyn Fn(&str) -> Option<String>, tb_paths: Option<&str>, tb_max_men: u32) -> Result<Checker, String> {
+    if get("AV2_PROVARI").as_deref().map(str::trim) != Some("1") {
+        return Err("AV2_PROVARI is not 1".into());
+    }
+    let bin = get("AV2_PROVARI_BIN").filter(|s| !s.trim().is_empty()).ok_or("AV2_PROVARI_BIN is not set")?;
+    let sha = get("AV2_PROVARI_SHA256").ok_or("AV2_PROVARI_SHA256 is not set")?;
+    let default_sandbox = if cfg!(target_os = "linux") { "namespaces" } else { "none" };
+    let word = get("AV2_PROVARI_SANDBOX").unwrap_or_else(|| default_sandbox.into());
+    let sandbox = Sandbox::parse(&word).ok_or_else(|| format!("AV2_PROVARI_SANDBOX={word}: namespaces or none"))?;
+    let mut checker = Checker::new(PathBuf::from(bin.trim()), &sha, sandbox)?;
+    if let Some(dir) = get("AV2_PROVARI_WORK").filter(|s| !s.trim().is_empty()) {
+        checker.work_dir = PathBuf::from(dir.trim());
+    }
+    if let Some(paths) = tb_paths {
+        checker.tablebases = paths.split(';').map(str::trim).filter(|p| !p.is_empty()).map(PathBuf::from).collect();
+        checker.tb_max_men = tb_max_men;
+    }
+    Ok(checker)
+}
+
 /// The open door: the checker and the admission book.
 pub struct ProvariDoor {
     pub checker: Checker,
@@ -159,26 +181,14 @@ impl ProvariDoor {
             eprintln!("av2-server: provari proof uploads closed (AV2_PROVARI is not 1)");
             return None;
         }
-        let closed = |why: String| {
-            eprintln!("error: provari proof uploads stay closed: {why}");
-            None
-        };
-        let Some(bin) = get("AV2_PROVARI_BIN").filter(|s| !s.trim().is_empty()) else { return closed("AV2_PROVARI_BIN is not set".into()) };
-        let Some(sha) = get("AV2_PROVARI_SHA256") else { return closed("AV2_PROVARI_SHA256 is not set".into()) };
-        let default_sandbox = if cfg!(target_os = "linux") { "namespaces" } else { "none" };
-        let word = get("AV2_PROVARI_SANDBOX").unwrap_or_else(|| default_sandbox.into());
-        let Some(sandbox) = Sandbox::parse(&word) else { return closed(format!("AV2_PROVARI_SANDBOX={word}: namespaces or none")) };
-        let mut checker = match Checker::new(PathBuf::from(bin.trim()), &sha, sandbox) {
+        let checker = match released_checker(get, tb_paths, tb_max_men) {
             Ok(c) => c,
-            Err(e) => return closed(e),
+            Err(why) => {
+                eprintln!("error: provari proof uploads stay closed: {why}");
+                return None;
+            }
         };
-        if let Some(dir) = get("AV2_PROVARI_WORK").filter(|s| !s.trim().is_empty()) {
-            checker.work_dir = PathBuf::from(dir.trim());
-        }
-        if let Some(paths) = tb_paths {
-            checker.tablebases = paths.split(';').map(str::trim).filter(|p| !p.is_empty()).map(PathBuf::from).collect();
-            checker.tb_max_men = tb_max_men;
-        }
+        let sandbox = checker.sandbox;
         let mut door = ProvariDoor::new(checker);
         door.own = get("AV2_PROVARI_OWN_BIN").filter(|s| !s.trim().is_empty()).and_then(|bin| {
             let sha = get("AV2_PROVARI_OWN_SHA256").unwrap_or_default();
@@ -205,7 +215,7 @@ impl ProvariDoor {
             door.max_running = n;
         }
         eprintln!(
-            "av2-server: provari proof uploads open: provari {PROVARI_VERSION} sha256 {} sandbox {word}, {} checks at once",
+            "av2-server: provari proof uploads open: provari {PROVARI_VERSION} sha256 {} sandbox {sandbox:?}, {} checks at once",
             door.checker.sha256, door.max_running
         );
         Some(Arc::new(door))

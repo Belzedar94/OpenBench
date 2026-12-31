@@ -795,7 +795,12 @@ fn start_maintenance(
     eprintln!("av2-server: a provari proof writes the positions the tree has and its longest line, out of up to {}", cfg.most);
     if cfg.most > 0 {
         let tables = arg("--tb-paths").map(|p| av2_tb::Tablebases::open_list_with(&p, av2_tb::Access::Mmap));
-        let job = m::proof_positions::ProofPositions::new(cfg, tables);
+        let mut job = m::proof_positions::ProofPositions::new(cfg, tables);
+        let men = arg("--tb-server-max-men").and_then(|v| v.parse().ok()).unwrap_or(6);
+        match av2_server::api::proof::released_checker(&|k| std::env::var(k).ok(), arg("--tb-paths").as_deref(), men) {
+            Ok(c) => job.line = Some(Box::new(move |blob: &[u8]| c.line(blob, m::proof_positions::LINE_WALL))),
+            Err(why) => eprintln!("av2-server: a proof too large to read writes nothing: {why}"),
+        }
         let every = Duration::from_secs(60);
         jobs.push(Job::new("proof_positions", Cadence::Every { first: every, every }, move |ctx| job.run(ctx)));
     }
