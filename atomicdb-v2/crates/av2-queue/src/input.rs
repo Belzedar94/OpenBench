@@ -62,6 +62,10 @@ pub struct LeaseReq {
     /// shows ("Search here").
     #[serde(default)]
     pub only: Option<u64>,
+    /// Its engine has a net from before 27-Dec-2026: a worker that does not
+    /// update itself.  See `QueueState::wants_the_new_net`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub old_net: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
