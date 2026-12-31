@@ -911,6 +911,25 @@ def _heartbeat_loop(server, auth, current_task, stop, on_lease_lost=None,
             _say(SESSION.status_line())
 
 
+def _refusal(response, server):
+    """Why the server gives no lease.  "upgrade-required": the engine has an
+    old net (from 2-Jan-2027 on), or this program is too old."""
+    import platform
+    try:
+        payload = response.json()
+    except (ValueError, TypeError):
+        payload = None
+    reason = payload.get('error') if isinstance(payload, dict) else None
+    if reason != 'upgrade-required':
+        return f'HTTP {response.status_code}'
+    guide = f'{server}/atomicdb/docs/contributing/'
+    if platform.system() == 'Darwin':
+        return ('the engine for Mac still has the old net and gets no work; '
+                f'use the browser for now: {guide}')
+    return ('this engine has an old net and gets no work; download the worker '
+            f'again and start it without --engine: {guide}')
+
+
 def _request_tasks(server, auth, lease_session):
     """Request one lease while preserving replay semantics.
 
@@ -929,7 +948,7 @@ def _request_tasks(server, auth, lease_session):
         raise LeaseRequestError(str(exc), ambiguous=True) from exc
     status = response.status_code
     if 400 <= status < 500:
-        raise LeaseRequestError(f'HTTP {status}', ambiguous=False)
+        raise LeaseRequestError(_refusal(response, server), ambiguous=False)
     if not 200 <= status < 300:
         raise LeaseRequestError(f'HTTP {status}', ambiguous=True)
     try:

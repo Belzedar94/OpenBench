@@ -772,6 +772,9 @@ impl Projector {
     /// jobs are `name#0`, `name#1`...: while one of them runs, the others
     /// were taken away and not lost (celierra, 29-Dec-2026).  A page of the
     /// site that searched here (`browser-…`) is closed and not lost either.
+    /// `after` = 1: all of them ran a worker with an old net, which gets no
+    /// search (`AV2_NEW_NET_ONLY`; math_god, 31-Dec-2026); 2: and on a Mac,
+    /// for which there is no newer engine (Max, 31-Dec-2026).
     fn stopped_workers(&mut self) -> Result<()> {
         let minute = self.clock.div_euclid(60_000);
         if minute == self.minute {
@@ -795,28 +798,31 @@ impl Projector {
             return Ok(());
         }
         set("workers_told", upto)?;
-        let stopped: Vec<(String, i64, String)> = c
+        let stopped: Vec<(String, i64, String, i64)> = c
             .prepare_cached(
-                "WITH ping AS (SELECT user, last_seen, substr(machine, 1, instr(machine || '#', '#') - 1) AS computer
+                "WITH ping AS (SELECT user, last_seen, COALESCE(worker_build, 0) AS build, os,
+                                      substr(machine, 1, instr(machine || '#', '#') - 1) AS computer
                                FROM worker_ping WHERE last_seen > ?1 AND user <> '' AND machine NOT LIKE 'browser-%')
-                 SELECT user, COUNT(DISTINCT computer), MIN(computer) FROM ping AS p WHERE last_seen <= ?2 AND NOT EXISTS
+                 SELECT user, COUNT(DISTINCT computer), MIN(computer),
+                        MIN(CASE WHEN build >= ?3 THEN 0 WHEN os LIKE 'Darwin%' THEN 2 ELSE 1 END) FROM ping AS p WHERE last_seen <= ?2 AND NOT EXISTS
                      (SELECT 1 FROM ping AS o WHERE o.user = p.user AND o.computer = p.computer AND o.last_seen > ?2)
                  GROUP BY user ORDER BY user",
             )?
-            .query_map([told, upto], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .query_map([told, upto, av2_model::nets::NEW_NET_BUILD], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<std::result::Result<_, _>>()?;
-        for (account, count, name) in stopped {
+        for (account, count, name, old) in stopped {
             if !crate::query::notice_prefs_of(c, &account)?.workers {
                 continue;
             }
             let more = c
                 .prepare_cached(
-                    "UPDATE news SET count = count + ?2, status = '', created = ?3 WHERE username = ?1 AND kind = 'workers' AND seen = 0",
+                    "UPDATE news SET count = count + ?2, status = '', created = ?3, after = MIN(COALESCE(after, 0), ?4)
+                     WHERE username = ?1 AND kind = 'workers' AND seen = 0",
                 )?
-                .execute(params![account, count, self.clock])?;
+                .execute(params![account, count, self.clock, old])?;
             if more == 0 {
-                c.prepare_cached("INSERT INTO news(username, kind, status, count, created) VALUES (?1, 'workers', ?2, ?3, ?4)")?
-                    .execute(params![account, if count == 1 { name.as_str() } else { "" }, count, self.clock])?;
+                c.prepare_cached("INSERT INTO news(username, kind, status, count, created, after) VALUES (?1, 'workers', ?2, ?3, ?4, ?5)")?
+                    .execute(params![account, if count == 1 { name.as_str() } else { "" }, count, self.clock, old])?;
             }
             self.stats.notifications += 1;
         }
