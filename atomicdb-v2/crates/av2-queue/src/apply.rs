@@ -147,6 +147,7 @@ impl QueueState {
             Input::BacklogTopUp { now, active_accounts, max_subscriptions, step_budget } => {
                 Output::TopUp(self.backlog_top_up(active_accounts, *max_subscriptions, *step_budget, *now, env))
             }
+            Input::BacklogHouse { now, lists, cap } => Output::Adoption(self.backlog_house(lists, *cap, *now, env)),
             Input::Sweep16 { now, sweep } => self.sweep_op(sweep, *now, env),
             Input::LandingArms { now, pos, parents, interior } => {
                 // Q-8.23, v1 order after the value cascade: idle repair, then autosolve.
@@ -157,7 +158,7 @@ impl QueueState {
             Input::HistoryWalk { now, step } => Output::Made { count: self.history_walk_step(step, *now, env) },
             Input::BacklogLoadClearWins { now, rows } => self.backlog_load_clear_wins(rows, *now),
             Input::BacklogTier { moves, .. } => self.backlog_tier(moves),
-            Input::BacklogHeld { now, rows, gone } => self.backlog_held(rows, gone, *now),
+            Input::BacklogHeld { now, backlog, rows, gone } => self.backlog_held(backlog, rows, gone, *now),
             Input::ResetBacklogState { arm, .. } => {
                 self.reset_backlog_state(*arm);
                 Output::Ok

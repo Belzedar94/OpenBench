@@ -85,6 +85,36 @@ fn a_pass_mints_auto_tasks_that_workers_lease_once_the_imported_queue_is_gone() 
     drop(svc);
 }
 
+/// The lists the server searches itself: off unless named, then a pass takes
+/// rows until enough of them wait.
+#[test]
+fn a_pass_takes_from_the_lists_it_is_told_to() {
+    let d = tempfile::tempdir().unwrap();
+    let svc = writer(d.path(), false);
+    let mut open: Vec<u64> = Vec::new();
+    svc.reader().read(|v| {
+        use av2_model::GraphRead;
+        open = (0..v.len())
+            .filter(|&p| {
+                let id = av2_model::PosId(p);
+                v.core(id).is_open() && v.ext(id).is_none_or(|x| x.visits == 0)
+            })
+            .take(5)
+            .collect();
+    });
+    assert_eq!(open.len(), 5);
+    let rows = open.iter().enumerate().map(|(i, &pos)| av2_queue::held::HeldRow { pos, rank: i as u32 }).collect();
+    queue(&svc, Input::BacklogHeld { now: T0, backlog: "main-lines".into(), rows, gone: Vec::new() });
+    let taken =
+        |cfg: &SelectorConfig, now| pass(&svc, cfg, &SelectorStats::default(), now).0.iter().find(|s| s.0 == "backlog-house").map(|s| s.1);
+    assert_eq!(taken(&SelectorConfig::default(), T0), None, "off");
+    let cfg = SelectorConfig { house_lists: vec!["main-lines".into()], house_waiting: 3, ..SelectorConfig::default() };
+    assert_eq!(taken(&cfg, T0), Some(3));
+    assert_eq!(taken(&cfg, T0 + 120_000), Some(0), "enough of them wait");
+    assert!(lease(&svc, lease_req("w", "box#1", T0 + 121_000, 1)).is_some());
+    assert_eq!(taken(&cfg, T0 + 240_000), Some(1));
+}
+
 #[test]
 fn without_the_selector_nothing_is_minted() {
     let d = tempfile::tempdir().unwrap();
