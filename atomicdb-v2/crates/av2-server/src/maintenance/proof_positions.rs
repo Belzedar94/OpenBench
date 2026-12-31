@@ -320,7 +320,7 @@ impl Book {
 }
 
 /// What `provari line` says of a stored proof.
-pub type LineOf = Box<dyn Fn(&[u8]) -> Result<Value, String> + Send>;
+pub type LineOf = Box<dyn Fn(&[u8]) -> Result<Value, String> + Send + Sync>;
 
 pub struct ProofPositions {
     pub cfg: Config,
