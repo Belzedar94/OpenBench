@@ -5,7 +5,7 @@
 //!
 //! An accepted upload closes its own position at once (`av2_closure::provari`)
 //! and is logged (`PROVARI_ACCEPTED`).  This job looks for accepted uploads
-//! without a [`EVENT`] receipt, oldest first, walks the stored proof off the
+//! without a [`EVENT`] receipt, in the order of [`turn`], walks the stored proof off the
 //! writer (`av2_prepare::provari_walk`) and writes its positions from the ends
 //! up, [`Config::part`] rows a writer input (`av2_closure::proof_rows`).  A
 //! proof with more than [`Config::most`] positions with the winner to move is
@@ -23,6 +23,7 @@
 
 use super::{Ctx, EventLog, LoggedEvent, MaintInput, MaintOutput, read};
 use av2_closure::proof_rows::{ProofRow, RowsOut};
+use av2_closure::provari::OPERATOR_SOURCE;
 use av2_expand::NewPosition;
 use av2_model::{BlobRef, Key, Move, PosId, Status};
 use av2_prepare::provari_walk::{How, Listing, NO_VERDICT, tablebases, uci, walk};
@@ -31,7 +32,7 @@ use av2_rules::exact::{Board, edge_slack};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// The receipt of a written proof.
 pub const EVENT: &str = "PROOF_POSITIONS";
@@ -43,6 +44,9 @@ pub const TRIES: i64 = 5;
 /// twice shifted the list of positions the tree has: those proofs are written
 /// again.
 const LIST: (&str, i64) = ("list", 2);
+/// The log is read again this often during a run, for a proof that came
+/// meanwhile.
+const AGAIN: Duration = Duration::from_secs(10);
 /// Keys looked up per read of the tree.
 const LOOK: usize = 2_000;
 
@@ -178,6 +182,18 @@ fn blob_of(payload: &Value) -> Option<u64> {
     payload.get("proof_blob").and_then(Value::as_u64)
 }
 
+/// Whose proof is written first, the lowest: a person's, who looks at the page
+/// (Moky, 31-Dec-2026: a win whose first move was still "not analysed", 19
+/// minutes behind the operator's); a worker's; the operator's, that come by
+/// the ten thousand.
+fn turn(payload: &Value) -> u8 {
+    match payload.get("source").and_then(Value::as_str) {
+        None => 0,
+        Some(OPERATOR_SOURCE) => 2,
+        Some(_) => 1,
+    }
+}
+
 /// What the log says so far: each run reads only the events after the last
 /// one it saw, for the proofs come by the ten thousand.
 #[derive(Default)]
@@ -190,11 +206,19 @@ struct Book {
     listed: HashSet<u64>,
     /// Those without a receipt yet, oldest first.
     waiting: Vec<(u64, LoggedEvent)>,
+    /// Proofs that failed since the start of the server.
+    failed: HashSet<u64>,
     /// Walks that started and did not end.
     started: HashMap<u64, i64>,
 }
 
 impl Book {
+    /// The proof to write now.
+    fn next(&self) -> Option<(u64, LoggedEvent)> {
+        let open = self.waiting.iter().filter(|(b, _)| !self.failed.contains(b));
+        open.min_by_key(|(_, e)| turn(&e.payload)).cloned()
+    }
+
     fn new_events(&mut self, log: &dyn EventLog, kind: &'static str, now: i64) -> Result<Vec<LoggedEvent>, String> {
         let events = log.since(kind, self.seen.get(kind).copied(), 0, now)?;
         if let Some(e) = events.last() {
@@ -224,14 +248,12 @@ impl Book {
 pub struct ProofPositions {
     pub cfg: Config,
     book: std::sync::Mutex<Book>,
-    /// Proofs that failed since the start of the server.
-    failed: std::sync::Mutex<HashSet<u64>>,
     tables: Option<av2_tb::Tablebases>,
 }
 
 impl ProofPositions {
     pub fn new(cfg: Config, tables: Option<av2_tb::Tablebases>) -> ProofPositions {
-        ProofPositions { cfg, book: Default::default(), failed: Default::default(), tables: tables.filter(|t| t.is_open()) }
+        ProofPositions { cfg, book: Default::default(), tables: tables.filter(|t| t.is_open()) }
     }
 
     /// Write every accepted proof that has no receipt.
@@ -242,29 +264,30 @@ impl ProofPositions {
         if book.waiting.is_empty() {
             return Ok("0 proofs written".into());
         }
-        let started = &book.started;
-        let (mut last, mut written) = (String::new(), 0);
-        for (blob, e) in &book.waiting {
+        let (mut last, mut written, mut looked) = (String::new(), 0, Instant::now());
+        loop {
             if ctx.stopping() {
                 return Err("stopping".into());
             }
-            if self.failed.lock().unwrap().contains(blob) {
-                continue;
+            if looked.elapsed() >= AGAIN {
+                book.update(log, ctx.host.now_ms())?;
+                looked = Instant::now();
             }
+            let Some((blob, e)) = book.next() else { break };
             let t = Instant::now();
-            let write = if started.get(blob).is_some_and(|n| *n >= TRIES) {
+            let write = if book.started.get(&blob).is_some_and(|n| *n >= TRIES) {
                 Err(never(format!("started {TRIES} times and never ended")))
             } else {
                 let is = |k: &str, v: Value| e.payload.get(k) == Some(&v);
                 let root_margin = is("outcome", json!("improved")) && !is("margin_proved", json!(true));
-                self.write(ctx, BlobRef(*blob), root_margin)
+                self.write(ctx, BlobRef(blob), root_margin)
             };
             let mut receipt = match write {
                 Ok(v) | Err(Stop::Never(v)) => v,
                 Err(Stop::Now(_)) if ctx.stopping() => return Err("stopping".into()),
                 Err(Stop::Now(why)) => {
                     eprintln!("av2-server: proof positions: event {}: {why}; again after a restart", e.id);
-                    self.failed.lock().unwrap().insert(*blob);
+                    book.failed.insert(blob);
                     continue;
                 }
             };
@@ -277,6 +300,9 @@ impl ProofPositions {
             last = receipt.to_string();
             eprintln!("av2-server: proof positions: {last}");
             ctx.submit(MaintInput::Record { now: ctx.host.now_ms(), kind: EVENT.into(), payload: receipt })?;
+            // The log may show the receipt a little later.
+            book.done.insert(blob);
+            book.waiting.retain(|(b, _)| *b != blob);
             ctx.metrics.checked.inc(1);
         }
         Ok(format!("{written} proofs written {last}"))
