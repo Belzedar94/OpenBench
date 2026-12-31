@@ -643,8 +643,9 @@ pub fn run(cfg: &RefillConfig, state: &mut RefillState, io: &mut dyn RefillIo) -
     if cfg.deep {
         r.deep(&q, state)?;
     }
-    r.held(&q, state)?;
+    // First: the held list alone can use up `max_writes` for hours.
     r.main_lines(&q, state)?;
+    r.held(&q, state)?;
     state.runs += 1;
     Ok(r.rep)
 }
