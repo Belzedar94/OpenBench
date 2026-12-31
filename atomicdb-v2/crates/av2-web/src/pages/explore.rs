@@ -1248,7 +1248,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
         (true, false) if !terminal => Ticks::Setting,
         _ => Ticks::None,
     };
-    let multi_bar = (ticks != Ticks::None).then(|| super::viewer::multi_bar(&p.key, &p.fen, viewer.is_some_and(|v| v.v.may_choose), !open));
+    let multi_bar = (ticks != Ticks::None).then(|| super::viewer::multi_bar(&p.key, &p.fen, viewer.map(|v| &v.v), !open));
 
     let stats_title = "searched = an engine looked at that move itself \u{b7} from lines only = the value was seeded from an engine line through here, and every pass seeds the top moves it reports, so they pile up over passes \u{b7} queued = analysis already requested and waiting";
     let summary = (!p.moves_summary.is_empty()).then(|| {

@@ -1647,6 +1647,9 @@ pub struct ViewerExplorer {
     #[serde(default)]
     pub improve: u64,
     pub completed_max: Option<u64>,
+    /// A search of 8M nodes can be picked (`AV2_SMALL_FIRST`).
+    #[serde(default)]
+    pub small: bool,
     pub own: Option<OwnRequest>,
     /// v1 `_suggest_pending_context`: the account's own pending suggestion
     /// here, `(name, comment, move order in SAN)`.

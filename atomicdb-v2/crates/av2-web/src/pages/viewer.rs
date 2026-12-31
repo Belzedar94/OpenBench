@@ -16,6 +16,8 @@ use leptos::prelude::*;
 
 /// v1 `ingest.REQUEST_BUDGET_LADDER`.
 pub const LADDER: [u64; 4] = [64_000_000, 128_000_000, 512_000_000, 2_000_000_000];
+/// `av2_queue::consts::SMALL_FIRST_NODES`, the smallest search one can pick.
+pub const SMALL: u64 = 8_000_000;
 /// v1 `ingest.SUBTREE_REQUEST_NODES`: the slider's last stop travels as the
 /// old 10B rung.
 pub const SUBTREE_REQUEST_NODES: u64 = 10_000_000_000;
@@ -43,12 +45,11 @@ pub fn depth_props(v: &ViewerExplorer, open: bool, subtree_cap: u32) -> Option<D
     if v.completed_max.is_some_and(|c| c >= LADDER[LADDER.len() - 1]) {
         return None;
     }
-    // A small first search (`av2_queue::budget::first_search`) is below them all.
-    let small = (v.due < LADDER[0]).then_some(v.due);
+    // 8M can be picked where nobody searched yet, also where the button buys 64M.
+    let small = (v.due < LADDER[0] || v.small && v.completed_max.is_none()).then_some(SMALL);
     let mut rungs: Vec<Rung> = small
         .into_iter()
-        .chain(LADDER)
-        .filter(|&r| r >= v.due)
+        .chain(LADDER.into_iter().filter(|&r| r >= v.due))
         .map(|r| Rung { nodes: r, label: human(r), unit: "nodes".into(), subtree: false, confirm: String::new() })
         .collect();
     let search = short_nodes(LADDER[0]);
@@ -59,7 +60,8 @@ pub fn depth_props(v: &ViewerExplorer, open: bool, subtree_cap: u32) -> Option<D
         subtree: true,
         confirm: format!("This queues up to {subtree_cap} searches of {search} below this position. Sure?"),
     });
-    Some(DepthProps { rungs, default_label: human(v.due), spent_label: v.completed_max.map(human).unwrap_or_default() })
+    let start = rungs.iter().position(|r| r.nodes == v.due).unwrap_or(0);
+    Some(DepthProps { rungs, start, default_label: human(v.due), spent_label: v.completed_max.map(human).unwrap_or_default() })
 }
 
 fn hidden_back(back: &str) -> impl IntoView + use<> {
@@ -125,9 +127,9 @@ pub fn receipt(text: &str, undo: Option<&str>, back: &str) -> AnyView {
 
 /// The multi-select bar under the move table (v1 `{% if multi_request %}`):
 /// hidden until `multiselect.js` finds a box to tick.  `solved`: shown only in a browser with "Tick moves: Always".
-pub fn multi_bar(key: &str, fen: &str, may_choose: bool, solved: bool) -> AnyView {
-    let rungs = may_choose.then(|| {
-        let options = LADDER.iter().map(|&n| view! { <option value=n.to_string()>{short_nodes(n)}</option> }).collect_view();
+pub fn multi_bar(key: &str, fen: &str, viewer: Option<&ViewerExplorer>, solved: bool) -> AnyView {
+    let rungs = viewer.filter(|v| v.may_choose).map(|v| {
+        let options = v.small.then_some(SMALL).into_iter().chain(LADDER).map(|n| view! { <option value=n.to_string()>{short_nodes(n)}</option> }).collect_view();
         view! {
             <span class="pvlinechoice"><label class="pvlinelab" for="msdepth">"depth"</label>
                 <select id="msdepth" class="pvline" autocomplete="off"
@@ -189,7 +191,18 @@ mod tests {
         assert!(d.rungs[2].subtree && d.rungs[2].nodes == SUBTREE_REQUEST_NODES);
         assert_eq!(d.rungs[2].confirm, "This queues up to 78 searches of 64M below this position. Sure?");
         let small = depth_props(&ViewerExplorer { due: 8_000_000, completed_max: None, ..v.clone() }, true, 78).unwrap();
-        assert_eq!((small.rungs.len(), small.rungs[0].nodes, small.default_label.as_str()), (6, 8_000_000, "8.0M"));
+        assert_eq!((small.rungs.len(), small.start, small.rungs[0].nodes, small.default_label.as_str()), (6, 0, 8_000_000, "8.0M"));
+        // More pieces: the button buys 64M, and 8M is one stop below.
+        let mut many = ViewerExplorer { due: 64_000_000, completed_max: None, small: true, ..v.clone() };
+        let d8 = depth_props(&many, true, 78).unwrap();
+        assert_eq!((d8.rungs.len(), d8.start, d8.rungs[0].nodes, d8.default_label.as_str()), (6, 1, 8_000_000, "64.0M"));
+        assert_eq!((d8.title(0).as_str(), d8.title(1).as_str()), ("8.0M nodes", "64.0M nodes"));
+        assert!(multi_bar("k", "f", Some(&many), false).to_html().contains("<option value=\"8000000\">8M<"));
+        many.completed_max = Some(8_000_000);
+        let d8 = depth_props(&many, true, 78).unwrap();
+        assert_eq!((d8.rungs.len(), d8.start, d8.rungs[0].nodes), (5, 0, 64_000_000), "searched at 8M");
+        many.small = false;
+        assert!(!multi_bar("k", "f", Some(&many), false).to_html().contains("\"8000000\""));
         assert_eq!((d.default_label.as_str(), d.spent_label.as_str()), ("512.0M", "128.0M"));
         assert!(depth_props(&v, false, 78).is_none(), "closed position");
         v.completed_max = Some(2_000_000_000);

@@ -47,6 +47,15 @@ fn the_first_search_of_an_endgame_is_small() {
     // A size somebody chose stays as it is.
     ask(&mut h, asked, |r| r.budget_floor = Some(B64));
     assert_eq!([few, many, asked].map(|p| budget(&h, p)), [B8, B64, B64]);
+    // 8M can be picked on every position, but not after a longer search.
+    let (picked, deeper) = (h.pos(), h.pos());
+    h.env.men.insert(picked, 20);
+    h.env.men.insert(deeper, 20);
+    h.env.info(deeper).visits = 1;
+    h.env.ladders.insert(deeper, Ladder { bought: Some(B64), searched: Some(B64) });
+    ask(&mut h, picked, |r| r.budget_floor = Some(B8));
+    ask(&mut h, deeper, |r| r.budget_floor = Some(B8));
+    assert_eq!([picked, deeper].map(|p| budget(&h, p)), [B8, B128]);
     // "Verify PV" buys the same first search.
     let now = h.now;
     let bought = h.apply(Input::VerifyBuy { now, account: "ana".into(), pos: line, route: String::new() }).output;
