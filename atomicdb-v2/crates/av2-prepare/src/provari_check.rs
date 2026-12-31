@@ -171,6 +171,9 @@ pub struct Checker {
     /// The server's Atomic Syzygy WDL directories, and the most pieces they cover.
     pub tablebases: Vec<PathBuf>,
     pub tb_max_men: u32,
+    /// AtomicDB's own pawn tables, for a provari that reads them
+    /// (`PROVARI_OWN`); empty for the released one.
+    pub own_tables: Vec<PathBuf>,
     /// Where each check gets its own scratch directory.
     pub work_dir: PathBuf,
 }
@@ -218,6 +221,7 @@ impl Checker {
             limits: Limits::default(),
             tablebases: Vec::new(),
             tb_max_men: 0,
+            own_tables: Vec::new(),
             work_dir: std::env::temp_dir(),
         };
         c.verify_binary()?;
@@ -314,7 +318,7 @@ impl Checker {
             positions: h.positions,
             won_positions: line.get("won_positions").and_then(Value::as_u64).unwrap_or(0),
             highest_counter: line.get("highest_counter").and_then(Value::as_u64),
-            version: PROVARI_VERSION.into(),
+            version: if self.own_tables.is_empty() { PROVARI_VERSION.into() } else { format!("{PROVARI_VERSION}+own") },
             commit: PROVARI_COMMIT.into(),
             sha256: self.sha256.clone(),
             seconds,
@@ -349,6 +353,9 @@ impl Checker {
             cmd.arg("--tablebases").arg(joined);
         }
         cmd.arg("proof.pvr").current_dir(&scratch.0).env_clear().stdin(Stdio::null()).stdout(out).stderr(err);
+        if !self.own_tables.is_empty() {
+            cmd.env("PROVARI_OWN", std::env::join_paths(&self.own_tables).map_err(|e| format!("our tables' paths: {e}"))?);
+        }
         #[cfg(windows)]
         if let Some(root) = std::env::var_os("SystemRoot") {
             cmd.env("SystemRoot", root);

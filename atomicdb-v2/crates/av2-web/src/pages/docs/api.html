@@ -777,6 +777,9 @@ file that the "Download the proof" button on a position page gives. No account
 is needed. When there is more than one proof of the position, you get the last
 one that closed it or made its mate shorter. When there is none, the reply is
 <code>404</code>: most solved positions were solved in another way.</p>
+<p>Look at <code>tablebases</code> in the first line of the file before you
+check it yourself. With 7 or more, the proof ends in AtomicDB's own pawn
+tables, and provari 0.10 cannot check it without them.</p>
 <div class="raw"><div class="rawline">curl -o proof.pvr "https://belzedar.duckdns.org/atomicdb/api/proof?key=63416a80e70a06e1f0cca9a6f5ce4e6487263222013e9717b269a01367a93710"</div></div>
 
 <h3 id="my-queue">Your queue</h3>
