@@ -1216,6 +1216,43 @@ fn main_lines(v: &View<'_>, root: PosId, most: usize, seconds: u64) {
     }
 }
 
+/// `--main KEY --rows`: the list itself, by the server's own code
+/// (`av2_queue::main_lines`): how many moves up to each step, the first ones,
+/// and whether any of them has been searched, is closed or comes twice.
+fn main_rows(v: &View<'_>, root: PosId, most: i64, seconds: u64) {
+    let (start, end) = (Instant::now(), Instant::now() + Duration::from_secs(seconds));
+    let mut walk = av2_queue::held::HeldWalk::new(root.0, av2_queue::held::HELD_MAX_POSITIONS);
+    let (mut old, mut absent, mut whole) = (0usize, 0usize, true);
+    loop {
+        let batch = walk.batch(av2_queue::held::HELD_BATCH);
+        if batch.is_empty() {
+            break;
+        }
+        if Instant::now() >= end {
+            whole = false;
+            break;
+        }
+        let (step, n) = av2_queue::main_lines::main_step(v, &batch, most);
+        (old, absent) = (old + n.old, absent + n.absent);
+        walk.absorb(step);
+    }
+    let positions = walk.positions();
+    let rows = walk.into_rows();
+    let wrong = rows.iter().filter(|r| !v.core(PosId(r.pos)).is_open() || v.ext(PosId(r.pos)).is_some_and(|x| x.visits > 0)).count();
+    let twice = rows.len() - rows.iter().map(|r| r.pos).collect::<HashSet<_>>().len();
+    let bare = rows.iter().filter(|r| av2_rules::conv::best_known_eval(&v.core(PosId(r.pos))).is_none()).count();
+    println!(
+        "{}",
+        json!({"limit": most, "whole": whole, "seconds": start.elapsed().as_secs(), "positions": positions, "old": old,
+            "absent": absent, "rows": rows.len(), "without_an_eval": bare, "wrong": wrong, "twice": twice})
+    );
+    for step in (0..=most / 10).step_by(5) {
+        println!("up to {:.2}: {}", step as f64 / 10.0, rows.iter().filter(|r| i64::from(r.rank) <= step).count());
+    }
+    for r in rows.iter().take(8) {
+        println!("{} {:?}", r.rank, v.fen(PosId(r.pos)));
+    }
+}
 /// `--any`.
 fn any(v: &View<'_>, a: &Args) {
     let end = Instant::now() + Duration::from_secs(60 * a.n("minutes", 3));
@@ -1778,6 +1815,9 @@ fn main() {
         let mut v = View::new(&maps);
         v.shown = Some(&shown);
         let root = Fingerprint::from_hex(key).ok().and_then(|f| v.lookup(&f)).unwrap_or_else(|| die("no such position"));
+        if a.flag("rows") {
+            return main_rows(&v, root, a.n("cap", 200) as i64, a.n("seconds", 300));
+        }
         return main_lines(&v, root, a.n("cap", 250) as usize, a.n("seconds", 300));
     }
     if a.flag("any") {
