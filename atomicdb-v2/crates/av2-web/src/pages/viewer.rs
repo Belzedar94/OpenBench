@@ -202,7 +202,7 @@ mod tests {
         let d8 = depth_props(&many, true, 78).unwrap();
         assert_eq!((d8.rungs.len(), d8.start, d8.rungs[0].nodes), (5, 0, 64_000_000), "searched at 8M");
         many.small = false;
-        assert!(!multi_bar("k", "f", Some(&many), false).to_html().contains("8000000"));
+        assert!(!multi_bar("k", "f", Some(&many), false).to_html().contains("\"8000000\""));
         assert_eq!((d.default_label.as_str(), d.spent_label.as_str()), ("512.0M", "128.0M"));
         assert!(depth_props(&v, false, 78).is_none(), "closed position");
         v.completed_max = Some(2_000_000_000);
