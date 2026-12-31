@@ -1893,6 +1893,7 @@ impl SiteRead for StoreSite {
                         fully_adopted: open == 0 && adopted > 0,
                     }
                 })
+                .filter(|b| b.name != crate::pages::backlog::MAIN_LINES || b.open + b.adopted > 0)
                 .collect();
         }
         if let Some(Ok(n)) = self.meta.as_ref().map(|m| m.fleet_nodes_last_hour(now_ms())) {

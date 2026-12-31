@@ -1120,3 +1120,240 @@ fn the_held_list_follows_the_tree() {
     h.q.check_invariants().unwrap();
     assert_eq!(QueueState::restore(&h.q.snapshot()).unwrap().digest(), h.q.digest());
 }
+
+// ------------------------------------------------------------ the main lines that end in an eval of the old net
+
+/// White at `root` (new net) with `best`, `near` 40 worse and `far` 160
+/// worse, all searched by the old net.  After `best` (its search shows 300 and
+/// 440) Black has `quiet` (300), `wide` (440), `bad` (460) and `blank` (no
+/// eval), never searched, `done` (330, new net) and `old` (320, old net); each
+/// of these two has a best move and one 10 worse, never searched.  After
+/// `near` (260 and 380) Black has `low` (260), `high` (380) and `none`.
+struct MainTree {
+    g: G,
+    root: u64,
+    best: u64,
+    quiet: u64,
+    wide: u64,
+    blank: u64,
+    after_old: u64,
+    low: u64,
+    high: u64,
+    none: u64,
+}
+
+fn new_net(g: &mut G, pos: u64, eval: i16) {
+    let mut c = g.g.core(PosId(pos));
+    c.set_eval(eval, true);
+    g.g.put_core(PosId(pos), c).unwrap();
+}
+
+fn main_tree() -> MainTree {
+    let mut g = G::new();
+    let seen = |eval: i16, black: bool| P { eval: Some(eval), black, visits: 1, nodes: ONCE, ..Default::default() };
+    let fresh = |eval: i16, black: bool| P { eval: Some(eval), black, ..Default::default() };
+    let shown = |first: i16, last: i16| {
+        Some(json!([
+            {"move": "e8d8", "eval_cp": first, "pv": ["e8d8"], "_budget": ADOPT_BUDGET},
+            {"move": "e8d7", "eval_cp": last, "pv": ["e8d7"], "_budget": ADOPT_BUDGET},
+        ]))
+    };
+    let root = g.pos(seen(300, false));
+    let best = g.pos(P { analysis: shown(300, 440), ..seen(300, true) });
+    let near = g.pos(P { analysis: shown(260, 380), ..seen(260, true) });
+    let far = g.pos(P { analysis: shown(140, 150), ..seen(140, true) });
+    for (mv, child) in [("e1e2", best), ("e1d1", near), ("e1f1", far)] {
+        g.edge(root, mv, child);
+    }
+    let (quiet, wide, bad) = (g.pos(fresh(300, false)), g.pos(fresh(440, false)), g.pos(fresh(460, false)));
+    let (blank, won) = (g.pos(P::default()), g.pos(P { status: Some(Status::WhiteWin), ..Default::default() }));
+    let (done, old) = (g.pos(seen(330, false)), g.pos(seen(320, false)));
+    for (mv, child) in [("e8d8", quiet), ("e8d7", wide), ("e8e7", bad), ("e8f7", blank), ("e8f8", won), ("h7h6", done), ("h7h5", old)] {
+        g.edge(best, mv, child);
+    }
+    let mut below = Vec::new();
+    for (parent, eval) in [(done, 330), (old, 320)] {
+        for (mv, eval) in [("a2a3", eval), ("a2a4", eval - 10)] {
+            let child = g.pos(fresh(eval, true));
+            g.edge(parent, mv, child);
+            below.push(child);
+        }
+    }
+    let (low, high, none) = (g.pos(fresh(260, false)), g.pos(fresh(380, false)), g.pos(P::default()));
+    for (mv, child) in [("e8d8", low), ("e8d7", high), ("e8e7", none)] {
+        g.edge(near, mv, child);
+    }
+    new_net(&mut g, root, 300);
+    new_net(&mut g, done, 330);
+    MainTree { g, root, best, quiet, wide, blank, after_old: below[2], low, high, none }
+}
+
+fn main_run(h: &mut H, g: &MemGraph, cfg: &RefillConfig, state: &mut RefillState) -> refill::RefillReport {
+    for id in 0..g.len() {
+        let env = GraphEnv::new(g);
+        *h.env.info(id) = env.pos(id);
+        if let Some(a) = env.analysis(id) {
+            h.env.analysis.insert(id, a);
+        }
+    }
+    refill::run(cfg, state, &mut HIo { graph: Some(g), ..HIo::new(h) }).unwrap()
+}
+
+fn main_open(h: &H) -> Vec<u64> {
+    let mut v: Vec<u64> = listed(h, MAIN_LINES).into_iter().filter(|&p| state_of(h, MAIN_LINES, p) == ItemState::Open).collect();
+    v.sort();
+    v
+}
+
+/// The moves nobody searched under the evals of the old net, as long as both
+/// sides together gave away no more than the limit; the best lines first.
+#[test]
+fn the_main_lines_list_the_moves_nobody_searched() {
+    let t = main_tree();
+    let mut h = H::new();
+    let mut state = RefillState::default();
+    let off = RefillConfig { held_root: Some(t.root), held_every: 0, ..Default::default() };
+    assert_eq!(main_run(&mut h, &t.g.g, &off, &mut state).main_walked, 0, "off unless it is asked for");
+    let cfg = RefillConfig { main_every: HOUR, main_total: 150, ..off };
+    let dry = main_run(&mut h, &t.g.g, &RefillConfig { dry_run: true, ..cfg.clone() }, &mut state.clone());
+    assert_eq!((dry.main_listed, dry.main_written, main_open(&h).len()), (5, 5, 0), "a dry run writes nothing");
+    let rep = main_run(&mut h, &t.g.g, &cfg, &mut state);
+    assert_eq!((rep.main_walked, rep.main_old, rep.main_absent), (5, 3, 1), "`far` is over the limit");
+    assert_eq!((rep.main_listed, rep.main_written, rep.main_gone), (5, 5, 0));
+    // `blank` counts as 441; after `near` only `low` still fits: 40 + 120 is too much.
+    assert_eq!(main_open(&h), [t.quiet, t.wide, t.blank, t.after_old, t.low]);
+    let adopt = Input::BacklogAdopt { now: h.now, account: "wolfie".into(), backlog: MAIN_LINES.into(), size: 25 };
+    let Output::Adoption(o) = h.apply(adopt).output else { panic!() };
+    let tasks: Vec<_> = o.task_ids.iter().map(|id| h.t(*id).clone()).collect();
+    assert_eq!(tasks.iter().take(3).map(|t| t.pos).collect::<Vec<_>>(), [t.quiet, t.after_old, t.low], "least given away first");
+    assert_eq!(tasks.len(), 5);
+    assert!(tasks.iter().all(|t| t.budget == B64 && t.arm == MAIN_LINES_ARM && t.source == Source::User));
+    assert_eq!(main_run(&mut h, &t.g.g, &cfg, &mut state).main_walked, 0, "the next walk waits for its hour");
+    h.now += HOUR;
+    assert_eq!(main_run(&mut h, &t.g.g, &cfg, &mut state).main_written, 0, "what waits in the queue is not listed again");
+    h.q.check_invariants().unwrap();
+    assert_eq!(QueueState::restore(&h.q.snapshot()).unwrap().digest(), h.q.digest());
+}
+
+/// The server searches the list itself: a few of its best rows wait at a time,
+/// for a machine on House first or one that no request keeps busy; people can
+/// still take the others, or one of those.
+#[test]
+fn the_server_takes_from_the_main_lines_itself() {
+    let t = main_tree();
+    let mut h = H::new();
+    let mut state = RefillState::default();
+    let cfg = RefillConfig { held_root: Some(t.root), held_every: 0, main_every: HOUR, main_total: 150, ..Default::default() };
+    main_run(&mut h, &t.g.g, &cfg, &mut state);
+    let house = |h: &mut H, lists: &[&str], cap: usize| {
+        let input = Input::BacklogHouse { now: h.now, lists: lists.iter().map(|l| l.to_string()).collect(), cap };
+        let Output::Adoption(o) = h.apply(input).output else { panic!() };
+        o
+    };
+    assert_eq!(house(&mut h, &[], 9).adopted, 0);
+    assert_eq!(house(&mut h, &["lost-lines", "nothing"], 9).adopted, 0, "only the lists of a walk");
+    let first = house(&mut h, &[HELD_REPLIES, MAIN_LINES], 3);
+    let tasks: Vec<_> = first.task_ids.iter().map(|id| h.t(*id).clone()).collect();
+    assert_eq!(tasks.iter().map(|t| t.pos).collect::<Vec<_>>(), [t.quiet, t.after_old, t.low], "an empty list is passed over");
+    assert!(tasks.iter().all(|t| t.source == Source::Fill && t.requested_by.is_empty() && t.budget == B64 && t.arm == MAIN_LINES_ARM));
+    let full = house(&mut h, &[MAIN_LINES], 3);
+    assert_eq!((full.adopted, full.dropped), (0, 0), "three wait already");
+    // A request goes first on an ordinary machine.
+    let asked = h.user("stranger", B128);
+    assert_eq!(h.lease("me", "home#1"), Some(asked));
+    let ran = h.lease("me", "home#2").expect("then one of the server's");
+    assert!(first.task_ids.contains(&ran));
+    assert_eq!(house(&mut h, &[MAIN_LINES], 3).adopted, 1, "one is running, so there is room for one");
+    // People take what is left.
+    let adopt = Input::BacklogAdopt { now: h.now, account: "wolfie".into(), backlog: MAIN_LINES.into(), size: 25 };
+    let Output::Adoption(o) = h.apply(adopt).output else { panic!() };
+    assert_eq!(o.adopted, 1);
+    assert!(main_open(&h).is_empty());
+    h.now += HOUR;
+    assert_eq!(main_run(&mut h, &t.g.g, &cfg, &mut state).main_written, 0, "what waits is not listed again");
+    h.q.check_invariants().unwrap();
+    assert_eq!(QueueState::restore(&h.q.snapshot()).unwrap().digest(), h.q.digest());
+}
+
+/// What was searched, closed or asked for meanwhile is not queued.
+#[test]
+fn the_server_takes_only_what_is_still_needed() {
+    let mut t = main_tree();
+    let mut h = H::new();
+    let cfg = RefillConfig { held_root: Some(t.root), held_every: 0, main_every: HOUR, main_total: 150, ..Default::default() };
+    main_run(&mut h, &t.g.g, &cfg, &mut RefillState::default());
+    let mut x = t.g.g.ext(PosId(t.quiet)).unwrap();
+    x.visits = 1;
+    t.g.g.put_ext(PosId(t.quiet), x).unwrap();
+    main_run(&mut h, &t.g.g, &RefillConfig { main_every: 0, ..cfg }, &mut RefillState::default());
+    h.env.close(t.low, Status::WhiteWin);
+    h.row(B64, |r| (r.pos, r.requested_by, r.source) = (t.wide, "ana".into(), Source::User));
+    let Output::Adoption(o) = h.apply(Input::BacklogHouse { now: h.now, lists: vec![MAIN_LINES.into()], cap: 100 }).output else {
+        panic!()
+    };
+    assert_eq!((o.adopted, o.dropped), (2, 3));
+    assert_eq!(o.task_ids.iter().map(|id| h.t(*id).pos).collect::<Vec<_>>(), [t.after_old, t.blank]);
+    h.q.check_invariants().unwrap();
+}
+
+/// Only the best moves are in the list; the others come up as it empties.
+#[test]
+fn the_main_lines_list_is_short() {
+    let t = main_tree();
+    let mut h = H::new();
+    let mut state = RefillState::default();
+    let cfg =
+        RefillConfig { held_root: Some(t.root), held_every: 0, main_every: HOUR, main_total: 150, main_rows: 2, ..Default::default() };
+    let rep = main_run(&mut h, &t.g.g, &cfg, &mut state);
+    assert_eq!((rep.main_found, rep.main_listed), (5, 2));
+    assert_eq!(main_open(&h), [t.quiet, t.after_old]);
+    let mut x = t.g.g.ext(PosId(t.quiet)).unwrap();
+    x.visits = 1;
+    let mut g = t.g;
+    g.g.put_ext(PosId(t.quiet), x).unwrap();
+    h.now += HOUR;
+    main_run(&mut h, &g.g, &cfg, &mut state);
+    assert_eq!(main_open(&h), [t.after_old, t.low]);
+}
+
+/// A higher limit lists more, and what was listed stays.
+#[test]
+fn a_higher_limit_adds_lines() {
+    let t = main_tree();
+    let mut h = H::new();
+    let mut state = RefillState::default();
+    let cfg = RefillConfig { held_root: Some(t.root), held_every: 0, main_every: HOUR, main_total: 0, ..Default::default() };
+    main_run(&mut h, &t.g.g, &cfg, &mut state);
+    assert_eq!(main_open(&h), [t.quiet], "only the best line");
+    h.now += HOUR;
+    let rep = main_run(&mut h, &t.g.g, &RefillConfig { main_total: 161, ..cfg }, &mut state);
+    assert_eq!((rep.main_gone, main_open(&h).len()), (0, 8), "with `bad`, `high` and `none`");
+}
+
+/// It fills itself again: a new eval that drops brings the lines that are now
+/// the best ones, and takes away those that are not.
+#[test]
+fn the_main_lines_follow_the_evals() {
+    let mut t = main_tree();
+    let mut h = H::new();
+    let mut state = RefillState::default();
+    let cfg = RefillConfig { held_root: Some(t.root), held_every: 0, main_every: HOUR, main_total: 150, ..Default::default() };
+    main_run(&mut h, &t.g.g, &cfg, &mut state);
+    // The new net searches `best`: 100 lower, so White now plays `near`.
+    new_net(&mut t.g, t.best, 200);
+    h.now += HOUR;
+    let rep = main_run(&mut h, &t.g.g, &cfg, &mut state);
+    assert_eq!(main_open(&h), [t.after_old, t.low, t.high, t.none], "nothing right after a search of the new net");
+    assert_eq!((rep.main_written, rep.main_gone), (4, 3), "`low` and `after_old` moved, `high` and `none` are new");
+    // Somebody searches `low` meanwhile: it is not searched again.
+    let mut x = t.g.g.ext(PosId(t.low)).unwrap();
+    x.visits = 1;
+    t.g.g.put_ext(PosId(t.low), x).unwrap();
+    main_run(&mut h, &t.g.g, &RefillConfig { main_every: 0, ..cfg.clone() }, &mut state);
+    let adopt = Input::BacklogAdopt { now: h.now, account: "wolfie".into(), backlog: MAIN_LINES.into(), size: 25 };
+    let Output::Adoption(o) = h.apply(adopt).output else { panic!() };
+    assert_eq!((o.adopted, o.dropped), (3, 1));
+    h.now += HOUR;
+    assert_eq!(main_run(&mut h, &t.g.g, &cfg, &mut state).main_written, 0);
+    h.q.check_invariants().unwrap();
+}

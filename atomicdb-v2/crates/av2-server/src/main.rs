@@ -421,6 +421,8 @@ fn main() {
                 backlog_top_up_every: (!flag("--no-backlog-top-up"))
                     .then(|| secs("--backlog-top-up-every", d.backlog_top_up_every.unwrap_or(Duration::from_secs(300)))),
                 backlog_top_up_first: d.backlog_top_up_first,
+                house_lists: std::env::var("AV2_HOUSE_LISTS").map(|v| v.split_whitespace().map(String::from).collect()).unwrap_or_default(),
+                house_waiting: std::env::var("AV2_HOUSE_WAITING").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(d.house_waiting),
             };
             eprintln!("av2-server: selector on: {cfg:?}");
             // What the arms read besides the queue (`selector::ArmSources`).
@@ -444,7 +446,7 @@ fn main() {
         let shown_reader = svc.reader().showing(shown_evals());
         #[cfg(not(any(feature = "web", feature = "api")))]
         let shown_reader = svc.reader();
-        let _bell = start_bell(&svc, bell, _projection.as_ref().map(|p| p.reader()), shown_reader);
+        let _bell = start_bell(&svc, bell, _projection.as_ref().map(|p| p.reader()), shown_reader.clone());
         // v1's scheduled maintenance (maintenance.rs): not in a benchmark.
         // The backlog refill reads the queue through the API's published copy.
         #[cfg(feature = "api")]
@@ -463,8 +465,8 @@ fn main() {
                 }),
             );
         }
-        let _maintenance =
-            (!flag("--no-maint") && arg("--bench-secs").is_none()).then(|| start_maintenance(&svc, _projection.as_ref(), maint_queue));
+        let _maintenance = (!flag("--no-maint") && arg("--bench-secs").is_none())
+            .then(|| start_maintenance(&svc, _projection.as_ref(), maint_queue, shown_reader));
         // Restart safety: the accepted submits that had not landed are
         // re-landed by the API's lander before it serves (`api_main::start`).
         #[cfg(feature = "api")]
@@ -713,7 +715,10 @@ fn server_tables() -> Option<Arc<av2_prepare::tb::ServerTables>> {
 /// (5,000) steps per scan per run, no input inside `--maint-backlog-quiet`
 /// (`04:30-07:15` UTC, or `off`); `--maint-backlog-below-mate` is v1's
 /// `load-deep-wins --below-mate`; `--maint-backlog-held-every-secs` (86400,
-/// 0 = off) is how often the list of unsearched replies is made again.  With it on, `POST /admin/backlog-refill`
+/// 0 = off) is how often the list of unsearched replies is made again, and
+/// `AV2_MAIN_LINES` (off; "3600 200": every hour, up to 200 centipawns given
+/// away on a line) the one of the main lines that still end in evals of the
+/// old net.  With it on, `POST /admin/backlog-refill`
 /// starts a run now and `?dry_run=1` says what one would write.
 ///
 /// The mate lengths of the positions the tables closed before
@@ -732,6 +737,7 @@ fn start_maintenance(
     svc: &Arc<Service<PipelineInput, av2_server::pipeline::PipelineOutput>>,
     projection: Option<&Arc<av2_server::projection::Projection>>,
     queue: Option<av2_server::selector::QueueLook>,
+    shown: av2_store::Reader,
 ) -> Arc<AtomicBool> {
     use av2_server::maintenance::{self as m, Cadence, Job};
     let secs = |name: &str, default: u64| Duration::from_secs(arg(name).and_then(|v| v.parse().ok()).unwrap_or(default));
@@ -819,12 +825,16 @@ fn start_maintenance(
             std::process::exit(2)
         });
         let d = av2_queue::backlog_refill::RefillConfig::default();
+        let main_lines: Vec<i64> =
+            std::env::var("AV2_MAIN_LINES").map(|v| v.split_whitespace().filter_map(|n| n.parse().ok()).collect()).unwrap_or_default();
         let cfg = b::BacklogRefillConfig {
             refill: av2_queue::backlog_refill::RefillConfig {
                 max_writes: arg("--maint-backlog-max-writes").and_then(|v| v.parse().ok()).unwrap_or(d.max_writes),
                 scan_steps: arg("--maint-backlog-scan-steps").and_then(|v| v.parse().ok()).unwrap_or(d.scan_steps),
                 below_mate: flag("--maint-backlog-below-mate"),
                 held_every: arg("--maint-backlog-held-every-secs").and_then(|v| v.parse::<i64>().ok()).map_or(d.held_every, |s| s * 1000),
+                main_every: main_lines.first().map_or(d.main_every, |s| s * 1000),
+                main_total: main_lines.get(1).copied().unwrap_or(d.main_total),
                 ..d
             },
             quiet,
@@ -842,7 +852,7 @@ fn start_maintenance(
             }
         };
         eprintln!("av2-server: backlog refill on: {:?}", cfg);
-        let refill = Arc::new(b::BacklogRefill::new(cfg, queue, history, prio));
+        let refill = Arc::new(b::BacklogRefill::new(cfg, queue, history, prio).showing(shown));
         let cadence = Cadence::Every { first: secs("--maint-backlog-first-secs", 900), every: secs("--maint-backlog-every-secs", 3600) };
         let r = refill.clone();
         let job = Job::new("backlog_refill", cadence, move |ctx| r.run(ctx));

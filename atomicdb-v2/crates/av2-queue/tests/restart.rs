@@ -163,3 +163,17 @@ fn snapshot_round_trip() {
     assert_eq!(q.snapshot(), bytes);
     q.check_invariants().unwrap();
 }
+
+/// A list a walk made, logged before there were two of them: it names none
+/// and is the unsearched replies.  Without the default a server with such a
+/// fact after its last snapshot would not start.
+#[test]
+fn an_old_list_of_unsearched_replies_still_decodes() {
+    let old = r#"{"input":{"op":"backlog_held","now":5,"rows":[],"gone":[7]},"deltas":[]}"#;
+    let new = Input::BacklogHeld { now: 5, backlog: "held-replies".into(), rows: Vec::new(), gone: vec![7] };
+    let mut before = serde_json::to_value(&new).unwrap();
+    before.as_object_mut().unwrap().remove("backlog").expect("the name is written now");
+    assert_eq!(before, serde_json::from_str::<serde_json::Value>(old).unwrap()["input"], "as it was logged");
+    let fact = av2_facts::Fact::Queue(av2_facts::RawJson(old.into()));
+    assert_eq!(av2_queue::fact::decode(&fact).unwrap().unwrap().0, new);
+}

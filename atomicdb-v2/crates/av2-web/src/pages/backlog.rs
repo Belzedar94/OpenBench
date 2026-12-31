@@ -23,15 +23,18 @@ fn places_of(viewer: &BacklogViewer) -> u32 {
 pub const SUBSCRIBE_DEFAULT_SIZE: i64 = 50;
 
 /// v1 `backlog.BACKLOGS`: `(name, title, about, weight)` in v1's `ORDER`,
-/// then v2's own list (Eclipsia, 23-Dec-2026).
-pub const BACKLOGS: [(&str, &str, &str, u32); 6] = [
+/// then v2's own lists (Eclipsia, 23-Dec-2026; math_god, 28-Dec-2026).
+pub const BACKLOGS: [(&str, &str, &str, u32); 7] = [
     ("lost-lines", "Lost lines", "Searched with fewer lines than asked. Again at 128M, five lines.", 1),
     ("shallow", "Shallow searches", "Searched at 128M, but stopped before depth 18. Again at 128M.", 1),
     ("clear-wins", "Clear wins", "Searched once, one side ahead by 33 to 90 pawns. Again, to find the mate.", 1),
     ("deep-wins", "Deep wins", "Searched twice, one side ahead by 25 pawns or more. Again at 512M, which takes 4 places.", 4),
     ("best-line", "White's best line", "On White's best line, never searched deep. Again at 128M.", 1),
     ("held-replies", "Replies that hold evals back", "Black replies nobody searched, on White's best lines.", 1),
+    (MAIN_LINES, "Main lines for the new net", "Moves nobody searched, where the main lines still end in an old eval.", 1),
 ];
+/// Shown once the server has made it.
+pub const MAIN_LINES: &str = "main-lines";
 
 /// What the short line of a backlog leaves out, behind its "more".
 pub fn more_of(name: &str) -> Option<&'static str> {
@@ -46,7 +49,10 @@ pub fn more_of(name: &str) -> Option<&'static str> {
             "Open positions White reaches by always playing the move the tree rates best, whatever Black replies, whose shown search ran fewer than 128M nodes and stopped before depth 14. Each one is searched again at 128M nodes."
         }
         "held-replies" => {
-            "White always plays the move the tree rates best; Black plays any reply. On these lines some evals cannot change yet, because Black still has replies that nobody searched. Only Black's replies are listed: to prove a White win, every one of them needs an answer. Each search here is one of those replies, or a position on these lines that has no search of its own. The lines where Black gave away the least come first. At the end come replies from anywhere in the tree that nobody searched and that are the only open one left in their position. The list is made again every day."
+            "White always plays the move the tree rates best; Black plays any reply. On these lines some evals cannot change yet, because Black still has replies that nobody searched. Only Black's replies are listed: to prove a White win, every one of them needs an answer. Each search here is one of those replies, or a position on these lines that has no search of its own. The lines where Black gave away the least come first. At the end come replies from anywhere in the tree that nobody searched and that are the only open one left in their position. The list is made again every day. The server also searches these on its own, but only when no user request is waiting."
+        }
+        MAIN_LINES => {
+            "Lines from the start position on which both sides together give away 2 pawns or less. Where such a line ends in an eval of the old net, the next moves that nobody searched are listed: White's best move, or the Black replies that keep the line within the 2 pawns. Nothing is searched again. The best lines come first, and the list is made again every hour. The server also searches these on its own, but only when no user request is waiting."
         }
         _ => return None,
     })

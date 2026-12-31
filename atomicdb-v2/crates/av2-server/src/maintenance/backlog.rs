@@ -92,6 +92,8 @@ pub struct BacklogRefill {
     queue: Option<QueueLook>,
     history: Option<HistoryLook>,
     prio: Option<Arc<V1Priority>>,
+    /// The evals the pages show; without it, the stored ones.
+    shown: Option<av2_store::Reader>,
     running: AtomicBool,
 }
 
@@ -106,7 +108,13 @@ impl Drop for Running<'_> {
 
 impl BacklogRefill {
     pub fn new(cfg: BacklogRefillConfig, queue: Option<QueueLook>, history: Option<HistoryLook>, prio: Option<Arc<V1Priority>>) -> Self {
-        BacklogRefill { cfg, queue, history, prio, running: AtomicBool::new(false) }
+        BacklogRefill { cfg, queue, history, prio, shown: None, running: AtomicBool::new(false) }
+    }
+
+    /// The main lines are read with this reader's evals.
+    pub fn showing(mut self, shown: av2_store::Reader) -> Self {
+        self.shown = Some(shown);
+        self
     }
 
     pub fn is_running(&self) -> bool {
@@ -159,6 +167,7 @@ impl BacklogRefill {
                 queue,
                 history: self.history.as_ref(),
                 prio: self.prio.as_deref(),
+                shown: self.shown.as_ref(),
                 quiet: self.cfg.quiet,
                 save_to: (!dry_run).then_some(&self.cfg.state_path),
                 state_path: &self.cfg.state_path,
@@ -202,6 +211,7 @@ struct CtxIo<'a> {
     queue: &'a QueueLook,
     history: Option<&'a HistoryLook>,
     prio: Option<&'a V1Priority>,
+    shown: Option<&'a av2_store::Reader>,
     quiet: Option<(u32, u32)>,
     save_to: Option<&'a PathBuf>,
     state_path: &'a PathBuf,
@@ -245,6 +255,13 @@ impl RefillIo for CtxIo<'_> {
 
     fn graph(&mut self, f: &mut dyn FnMut(&dyn av2_model::GraphRead)) {
         self.ctx.host.read(f);
+    }
+
+    fn shown(&mut self, f: &mut dyn FnMut(&dyn av2_model::GraphRead)) {
+        match self.shown {
+            Some(r) => r.read(|v| f(v)),
+            None => self.graph(f),
+        }
     }
 
     fn quick(&mut self) -> HashSet<u64> {
