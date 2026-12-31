@@ -36,7 +36,7 @@ use av2_closure::provari::OPERATOR_SOURCE;
 use av2_expand::NewPosition;
 use av2_model::record::NO_MATE;
 use av2_model::{BlobRef, Key, Move, PosId, Status};
-use av2_prepare::provari_walk::{How, Listing, NO_VERDICT, tablebases, uci, walk};
+use av2_prepare::provari_walk::{How, Listing, NO_VERDICT, Seen, tablebases, uci, walk};
 use av2_rules::conv::is_verified;
 use av2_rules::exact::{Board, edge_slack};
 use serde_json::{Value, json};
@@ -168,6 +168,19 @@ fn row(fen: String, plies: usize, best: Move) -> ProofRow {
     // A mate in N plies holds while N more do not pass the 100 of the rule.
     let slack = 100usize.saturating_sub(plies) as u8;
     ProofRow { new, mate: Some(plies.min(usize::from(NO_MATE) - 1) as u16), slack, best, next: Vec::new(), whole: false }
+}
+
+/// The row of one position from what an open proof says of it (the proof
+/// cache), for the writer; `tables`: the proof ends in them, so its length is
+/// no mate.  `None` where the game is over.
+pub fn seen_row(fen: &str, seen: &Seen, tables: bool) -> Option<ProofRow> {
+    let first = seen.moves.first()?;
+    let best = if seen.winner_to_move { Move::parse(&first.uci).ok()? } else { Move::NONE };
+    let plies = 2 * seen.length as usize - usize::from(seen.winner_to_move);
+    let mut r = row(fen.to_string(), plies, best);
+    r.mate = r.mate.filter(|_| !tables);
+    r.slack = seen.holds.min(100) as u8;
+    Some(r)
 }
 
 /// Who wins and the rows of a proof from what `provari line` says of it: the

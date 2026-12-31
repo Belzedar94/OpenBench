@@ -34,7 +34,7 @@ use crate::pages::{
     self, Page,
     shell::{Assets, Identity, Rendered, User},
 };
-use crate::read::{PageKind, ProofLook, SiteRead};
+use crate::read::{PageKind, ProofOpen, SiteRead};
 use crate::write::{MetaWrite, QueueAnswer, QueueWrite, SiteWrite, WriteError};
 use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, State};
@@ -1232,40 +1232,14 @@ async fn endgames_look(State(s): State<Shared>, Query(q): Query<HashMap<String, 
     }
 }
 
-/// `proof/<key>/`: click through an uploaded proof; `?play=` begins after
-/// these moves.
-async fn proof_walk(
-    State(s): State<Shared>,
-    Path(key): Path<String>,
-    Query(q): Query<HashMap<String, String>>,
-    h: HeaderMap,
-    uri: Uri,
-) -> Response<Body> {
-    fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
-        match s.site.proof_head(r.param(0)) {
-            Some(p) => (pages::proof_walk::one(r.param(0), &p, r.query.get("play").map_or("", String::as_str)), StatusCode::OK),
-            None => (pages::missing(Some("There is no proof of this position.")), StatusCode::NOT_FOUND),
-        }
-    }
-    let route = Route { kind: PageKind::Proofs, render, output: Output::Html, policy: Policy::Fresh };
-    serve(&s, &h, &uri, route, req(&uri, q, vec![key]))
-}
-
-/// Moves of a line in a proof: no mate of the site is as long.
-const PROOF_LINE_MOST: usize = 400;
-
-/// `proof/<key>/look/?play=`: what the proof plays after these moves.  202
-/// while the proof is being unpacked: most are ready within the wait here.
-async fn proof_look(State(s): State<Shared>, Path(key): Path<String>, Query(q): Query<HashMap<String, String>>) -> Response<Body> {
-    let play: Vec<&str> = q.get("play").map_or("", String::as_str).split(',').filter(|m| !m.is_empty()).collect();
-    if play.len() > PROOF_LINE_MOST {
-        return json_response(StatusCode::BAD_REQUEST, serde_json::json!({"error": "This line is too long."}));
-    }
+/// `POST proof/<key>/open/`: takes an uploaded proof into the proof cache.
+/// 202 while it is being unpacked: most are ready within the wait here.
+async fn open_proof(State(s): State<Shared>, Path(key): Path<String>) -> Response<Body> {
     for _ in 0..30 {
-        match s.site.proof_look(&key, &play) {
-            ProofLook::Seen(v) => return json_response(StatusCode::OK, pages::proof_walk::look_json(&v)),
-            ProofLook::No(why) => return json_response(StatusCode::NOT_FOUND, serde_json::json!({"error": why})),
-            ProofLook::Soon => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
+        match s.site.open_proof(&key) {
+            ProofOpen::Open => return json_response(StatusCode::OK, serde_json::json!({"open": true})),
+            ProofOpen::No(why) => return json_response(StatusCode::NOT_FOUND, serde_json::json!({"error": why})),
+            ProofOpen::Soon => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
         }
     }
     json_response(StatusCode::ACCEPTED, serde_json::json!({"wait": true}))
@@ -1889,8 +1863,7 @@ pub fn router(state: Shared) -> Router {
         .route("/atomicdb/lite/", get(lite))
         .route("/atomicdb/milestones/", get(milestones))
         .route("/atomicdb/proofs/", get(proofs))
-        .route("/atomicdb/proof/{key}/", get(proof_walk))
-        .route("/atomicdb/proof/{key}/look/", get(proof_look))
+        .route("/atomicdb/proof/{key}/open/", post(open_proof))
         .route("/atomicdb/proofs/{user}/", get(proofs))
         .route("/atomicdb/campaigns/", get(campaigns))
         .route("/atomicdb/notifications/", get(notifications))
@@ -2304,35 +2277,6 @@ mod tests {
         assert_eq!(r.status(), StatusCode::NOT_FOUND);
     }
 
-    /// math_god and jean_heibig, 31-Dec-2026: click through a proof.
-    #[cfg(feature = "store")]
-    #[tokio::test]
-    async fn a_proof_has_a_page_to_click_through() {
-        use crate::fixture::PROOF_KEY;
-        let (app, _) = app();
-        let page = format!("/atomicdb/proof/{PROOF_KEY}/");
-        let html = text(get(&app, &format!("{page}?play=c4c5"), &[]).await).await;
-        assert!(html.contains("<title>White wins in 8") && html.contains("data-play=\"c4c5\"") && html.contains("proof-walk.js"), "{html}");
-        let look = |play: String| {
-            let (app, uri) = (app.clone(), format!("{page}look/?play={play}"));
-            async move {
-                let r = get(&app, &uri, &[]).await;
-                (r.status(), serde_json::from_str::<serde_json::Value>(&text(r).await).unwrap())
-            }
-        };
-        let (status, first) = look(String::new()).await;
-        assert_eq!((status, &first["winner"], &first["length"]), (StatusCode::OK, &true.into(), &8.into()), "{first}");
-        assert_eq!(first["moves"].as_array().unwrap().len(), 1, "the winner's one move: {first}");
-        let (_, then) = look(first["moves"][0][0].as_str().unwrap().into()).await;
-        assert!(then["winner"] == false && then["line"].as_array().unwrap().len() == 1, "{then}");
-        let left: Vec<u64> = then["moves"].as_array().unwrap().iter().map(|m| m[2].as_u64().unwrap()).collect();
-        assert!(left.len() > 1 && left.is_sorted_by(|a, b| a >= b), "the longest first: {left:?}");
-        let (status, no) = look("a1a1".into()).await;
-        assert!(status == StatusCode::NOT_FOUND && no["error"].is_string(), "{no}");
-        assert_eq!(look(vec!["a1a1"; 500].join(",")).await.0, StatusCode::BAD_REQUEST);
-        assert_eq!(get(&app, &format!("/atomicdb/proof/{ROOT}/"), &[]).await.status(), StatusCode::NOT_FOUND);
-    }
-
     #[tokio::test]
     async fn people_pages_render() {
         let (app, _) = app();
@@ -2517,6 +2461,7 @@ mod tests {
             ("explore.js", include_str!("../assets/explore.js")),
             ("multiselect.js", include_str!("../assets/multiselect.js")),
             ("proof-upload.js", include_str!("../assets/proof-upload.js")),
+            ("proof-open.js", include_str!("../assets/proof-open.js")),
             ("line-sweep.js", include_str!("../assets/line-sweep.js")),
             ("conquest.js", include_str!("../assets/conquest.js")),
             ("prove-here.js", include_str!("../assets/prove-here.js")),

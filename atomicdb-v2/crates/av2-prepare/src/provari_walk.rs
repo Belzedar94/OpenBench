@@ -108,6 +108,8 @@ pub struct Seen {
     pub winner_to_move: bool,
     /// Winner moves to the end of the proof, at most.
     pub length: u32,
+    /// The 50-move counter up to which this holds.
+    pub holds: u32,
     /// The tablebases decide this position: the proof ends here.
     pub table: bool,
     /// The winner's move, or every reply, the longest first.  None where the
@@ -640,21 +642,28 @@ impl Book<'_> {
         if pos.turn() == self.attacker {
             let step = self.wins(pos)?;
             let moves = step.mv.map(|m| played(m, step.length - 1)).into_iter().collect();
-            return Some(Seen { winner_to_move: true, length: step.length, table: step.how == How::Table, moves });
+            return Some(Seen { winner_to_move: true, length: step.length, holds: step.holds, table: step.how == How::Table, moves });
         }
         let replies = in_order(pos);
-        let seen = |length, table, moves| Some(Seen { winner_to_move: false, length, table, moves });
+        let seen = |length, holds, table, moves| Some(Seen { winner_to_move: false, length, holds, table, moves });
         if game(pos, replies.len()) == Game::Won(self.attacker) {
-            return seen(0, false, Vec::new());
+            return seen(0, LAST_COUNTER, false, Vec::new());
         }
-        let left: Option<Vec<Played>> = replies.into_iter().map(|m| Some(played(m, self.wins(&after(pos, m))?.length))).collect();
+        let mut holds = LAST_COUNTER;
+        let mut reply = |m: Move| {
+            let next = after(pos, m);
+            let step = self.wins(&next)?;
+            holds = holds.min(through(&next, step.holds));
+            Some(played(m, step.length))
+        };
+        let left: Option<Vec<Played>> = replies.into_iter().map(&mut reply).collect();
         match left {
             Some(mut moves) if !moves.is_empty() => {
                 moves.sort_by_key(|p| Reverse(p.length));
-                seen(moves[0].length, false, moves)
+                seen(moves[0].length, holds, false, moves)
             }
             // A line ends in the tables with either side to move.
-            _ if pos.board().occupied().count() <= self.tablebases && !pos.castles().any() => seen(0, true, Vec::new()),
+            _ if pos.board().occupied().count() <= self.tablebases && !pos.castles().any() => seen(0, 0, true, Vec::new()),
             _ => None,
         }
     }

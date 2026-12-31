@@ -124,6 +124,10 @@ impl Pack {
         show(&self.root)
     }
 
+    pub fn white_wins(&self) -> bool {
+        self.attacker == Color::White
+    }
+
     fn at(&self, i: u64) -> Option<[u8; ENTRY]> {
         let mut e = [0; ENTRY];
         read_at(&self.file, &mut e, self.start + i * ENTRY as u64).ok()?;
@@ -360,13 +364,14 @@ impl Packs {
 
     /// What an open proof says of a position: the shortest win, where several
     /// proofs have it.
-    pub fn see(&self, fen: &str) -> Option<(u64, Seen)> {
+    pub fn see(&self, fen: &str) -> Option<(Arc<Pack>, Seen)> {
         let packs: Vec<Arc<Pack>> = self.state().open.iter().map(|k| k.pack.clone()).collect();
-        let seen = packs.iter().filter_map(|p| Some((p.proof, p.see(fen)?)));
-        let (proof, seen) = seen.min_by_key(|(_, s)| (s.table, s.length))?;
+        let seen = packs.into_iter().filter_map(|p| p.see(fen).map(|s| (p, s)));
+        // A length that ends in the tables is no mate.
+        let (pack, seen) = seen.min_by_key(|(p, s)| (p.tablebases > 0, s.length))?;
         // It counts as looked at.
-        self.get(proof);
-        Some((proof, seen))
+        self.get(pack.proof);
+        Some((pack, seen))
     }
 }
 
@@ -434,8 +439,8 @@ mod tests {
         let packs = Arc::new(Packs::new(&d, 1 << 30, 1_000).unwrap());
         assert_eq!(packs.stamp(), 0);
         let root = wait(&packs, 1, proof("turned-v3")).unwrap().root_fen();
-        assert_eq!((packs.stamp(), packs.see(&root).unwrap().0), (1, 1));
-        assert!(wait(&packs, 2, proof("jean-m16")).unwrap_err().contains("more than 1000"));
+        assert_eq!((packs.stamp(), packs.see(&root).unwrap().0.proof), (1, 1));
+        assert!(wait(&packs, 2, proof("jean-m16")).is_err_and(|e| e.contains("more than 1000")));
         assert_eq!(packs.stamp(), 1);
         let size = std::fs::metadata(packs.path(1)).unwrap().len();
         drop(packs);

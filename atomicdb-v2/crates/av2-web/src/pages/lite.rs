@@ -187,9 +187,9 @@ pub fn render(e: Option<&ExplorerView>, path: &[String], letters: bool, error: O
             }
             let win = Status::win_for(white);
             for r in &e.rows {
-                let visited = path.contains(&r.key) || r.key == p.key;
+                let visited = (!r.outside && path.contains(&r.key)) || r.key == p.key;
                 let san = esc(&r.san);
-                let cell = if visited || r.blocked {
+                let cell = if visited || r.blocked || r.outside {
                     san
                 } else {
                     format!("<a href=\"/atomicdb/lite/?key={}&path={}{lq}\">{san}</a>", r.key, back.join(","))

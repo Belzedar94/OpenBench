@@ -299,6 +299,9 @@ pub struct ApiState {
     /// Shown wins that the workers' provari tries to prove (`wins.rs`):
     /// `None` gives none (`AV2_PROVE_WINS`, off).
     pub wins: Option<Arc<wins::Wins>>,
+    /// The proof cache (`AV2_PROOF_CACHE_GB`, off): a position somebody goes
+    /// to inside an open proof comes into the tree solved.
+    pub packs: Option<Arc<av2_prepare::provari_walk::pack::Packs>>,
 }
 
 impl ApiState {
@@ -338,6 +341,7 @@ impl ApiState {
             lease_batch: 1,
             prove_seconds: 0,
             wins: None,
+            packs: None,
         }
     }
 
