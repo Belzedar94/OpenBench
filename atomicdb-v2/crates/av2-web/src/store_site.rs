@@ -1796,6 +1796,7 @@ impl SiteRead for StoreSite {
                     }),
                     claim_mark: r.claim_mark.map(|(l, t)| (l.to_string(), t.to_string())),
                     arrow: t.arrow.as_deref() == Some(m.uci.as_str()),
+                    outside: false,
                 }
             })
             .collect();
@@ -3441,7 +3442,7 @@ pub(crate) mod tests {
         let fen = av2_chess::canonical_fen(head["root"].as_str().unwrap());
         let won = |black: bool, mate: u16| {
             let mut c = av2_model::Core { mate_in: mate, ..Default::default() };
-            c.set_black_to_move(black);
+            c.set_flag(av2_model::record::F_BLACK_TO_MOVE, black);
             c.set_status(av2_model::Status::WhiteWin, av2_model::Closure::Solve, av2_model::record::Proof::Provari);
             c
         };
@@ -3458,7 +3459,7 @@ pub(crate) mod tests {
         let (root, fen) = add(&fen, won(false, 15));
         let (after, after_fen) = add(&first.fen, won(true, 14));
         let (known, _) = add(&replies[1].fen, won(false, (2 * replies[1].length - 1) as u16));
-        let edge = |uci: &str, child| av2_model::Edge::new(av2_model::Move::parse(uci).unwrap(), child);
+        let edge = |uci: &str, child| av2_model::Edge { child, mv: av2_model::Move::parse(uci).unwrap() };
         b.set_children(root, &[edge(&first.uci, after)]).unwrap();
         b.set_children(after, &[edge(&replies[1].uci, known)]).unwrap();
         let blob = b.put_blob(&file).unwrap();
@@ -3472,7 +3473,7 @@ pub(crate) mod tests {
         c.execute(add, (&key(&fen), payload.to_string())).unwrap();
         let site = |on: bool| {
             let site = StoreSite::new(s.reader(), None, None).with_meta(Arc::new(MetaReader::open(&db).unwrap()));
-            if on { site.with_proof_cache(Arc::new(Packs::new(&dir.path().join("cache"), 1 << 20, 1_000).unwrap()), None) } else { site }
+            if on { site.with_proof_cache(Arc::new(Packs::new(&dir.join("cache"), 1 << 20, 1_000).unwrap()), None) } else { site }
         };
         let off = site(false);
         assert!(matches!(off.open_proof(&key(&fen)), ProofOpen::No(_)));

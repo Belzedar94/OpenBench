@@ -983,7 +983,7 @@ fn a_move_inside_an_open_proof_is_solved() {
         let c = core(&t, &at);
         let plies = 2 * seen.length - u32::from(seen.winner_to_move);
         assert_eq!((c.status(), c.mate().map(u32::from)), (Status::WhiteWin, Some(plies)), "{}", m.fen);
-        assert_eq!(c.best_move.to_uci(), if seen.winner_to_move { seen.moves[0].uci.clone() } else { "0000".into() });
+        assert_eq!(c.best_move.to_uci(), if seen.winner_to_move { seen.moves[0].uci.clone() } else { String::new() });
     }
     // One the proof does not play stays open.
     let other = av2_chess::legal_moves(&root).unwrap().into_iter().find(|m| *m != first).unwrap();
