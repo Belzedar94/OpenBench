@@ -7,6 +7,9 @@
 // (explore-nav.js apply() calls it on every new position: the new bar comes
 // hidden and unbound, so without it the bar never shows).
 window.atomicdbMultiSelect = function () {
+  const EVERY_NODES = '8000000';
+  const EVERY_WAIT_MS = 500;
+  const EVERY_LOOK_MS = 3000;
   const bar = document.getElementById('msbar');
   if (!bar || bar.dataset.ready) { return; }
   // A solved position has the boxes only with "Tick moves: Always" in the
@@ -534,10 +537,11 @@ window.atomicdbMultiSelect = function () {
   function watch(moves) {
     moves.forEach(uci => watched.add(uci));
     baseline = null;   // more moves, a new baseline
-    asks = 36;         // about six minutes, like the buttons at the top
+    // About six minutes, like the buttons at the top.
+    asks = everyMove() ? 360000 / EVERY_LOOK_MS : 36;
     if (!looking) { looking = true; look(); }
   }
-  function again() { setTimeout(look, 10000); }
+  function again() { setTimeout(look, everyMove() ? EVERY_LOOK_MS : 10000); }
   function look() {
     // v2: an in-place navigation left this position; stop asking.
     if (window.__av2Gen !== gen) { looking = false; return; }
@@ -558,6 +562,15 @@ window.atomicdbMultiSelect = function () {
         if (baseline === null) {
           baseline = now;
         } else if (now !== baseline) {
+          if (everyMove() && window.atomicdbRefresh) {
+            // In place, and not under somebody's hands: the next look sees
+            // the same change.
+            if (ticked().length || sending || busy()) { again(); return; }
+            baseline = now;
+            window.atomicdbRefresh();
+            again();
+            return;
+          }
           say('Analysis arrived, reloading...');
           location.reload();
           return;
@@ -568,6 +581,55 @@ window.atomicdbMultiSelect = function () {
   }
   refresh();
   bar.style.display = '';
+  // Settings > "When I play a move" (jean_heibig, 31-Dec-2026): a
+  // position opened from another one sends its moves that no engine has
+  // searched, 8M nodes each, and shows the evals as they land.
+  function busy() {
+    const at = document.activeElement;
+    return !!at && /^(INPUT|TEXTAREA|SELECT)$/.test(at.tagName);
+  }
+  function everyMove() {
+    // Only with 8M to choose: for anybody else the server would take 64M.
+    if (!gen || solved || !pick
+        || !Array.from(pick.options).some(o => o.value === EVERY_NODES)) {
+      return false;
+    }
+    try { return localStorage.getItem('atomicdb-every-move') === '1'; } catch (_e) { return false; }
+  }
+  function unsearched() {
+    return boxes().filter(box => box.hasAttribute('data-unanalysed'))
+                  .map(box => box.dataset.ms);
+  }
+  function askEvery(moves) {
+    const part = moves.slice(0, CAP).join(',');
+    const body = {moves: part, new: part, budget: EVERY_NODES,
+                  route: new URLSearchParams(location.search).get('play') || ''};
+    sending = true;
+    refresh();
+    send(key, new URLSearchParams(body).toString(), 0, button, function (d, offline) {
+      const went = d && d.status === 'done';
+      if (went && moves.length > CAP && window.__av2Gen === gen) {
+        askEvery(moves.slice(CAP));
+        return;
+      }
+      finish(d, offline);
+    });
+  }
+  if (everyMove() && unsearched().length) {
+    const asked = window.__av2Asked = window.__av2Asked || new Set();
+    if (asked.has(key)) {
+      watch(unsearched());
+    } else {
+      // A moment first: a line run through by key is not asked for, nor is
+      // one that plays by itself.
+      setTimeout(function () {
+        const plays = document.querySelector('#playrow [aria-pressed="true"]');
+        if (window.__av2Gen !== gen || sending || plays || !everyMove()) { return; }
+        asked.add(key);
+        askEvery(unsearched());
+      }, EVERY_WAIT_MS);
+    }
+  }
 };
 // Ctrl+A or Cmd+A ticks every move the table shows (seaside_cliff,
 // 24-Dec-2026).  With all of them ticked already, or no boxes on the page,
