@@ -46,6 +46,9 @@ pub struct Limits {
 }
 pub const UNTRUSTED_LIMITS: Limits = Limits { at_once: 1, hour_ms: 10 * 60_000 };
 pub const TRUSTED_LIMITS: Limits = Limits { at_once: 2, hour_ms: 40 * 60_000 };
+/// The proofs of a machine that works through the list of shown wins
+/// (`--provari-only`): as many as it finds, with a place left for the others.
+const LIST_LIMITS: Limits = Limits { at_once: 2, hour_ms: u64::MAX };
 /// The operator's files ([`admin_files`]) come one after the other, at the
 /// pace of whoever sends them.
 const OPERATOR_LIMITS: Limits = Limits { at_once: 1, hour_ms: u64::MAX };
@@ -320,11 +323,15 @@ pub fn upload(st: &ApiState, req: &Req) -> Resp {
             Err(e) => return Resp::error(400, &e.detail),
         }
     };
-    let trusted =
-        user.is_staff || st.people.as_ref().is_some_and(|p| p.read().unwrap_or_else(|e| e.into_inner()).trusted.contains(&user.username));
-    let limits = if trusted { TRUSTED_LIMITS } else { UNTRUSTED_LIMITS };
+    let trusted = st.trusts(&user);
     let worker = f.get("worker") == Some("1");
-    let from = |account| Sender { account, worker, limits, ip: req.client_ip(), now: st.now(), wall: door.checker.limits.wall };
+    let list = trusted && worker && f.get("list") == Some("1");
+    let limits = match (list, trusted) {
+        (true, _) => LIST_LIMITS,
+        (_, true) => TRUSTED_LIMITS,
+        _ => UNTRUSTED_LIMITS,
+    };
+    let from = |account| Sender { account, worker, list, limits, ip: req.client_ip(), now: st.now(), wall: door.checker.limits.wall };
     if !trusted || worker {
         return check_and_apply(&door, &|i| st.write(i).map(|a| a.output), from(&user.username), &fen, blob);
     }
@@ -334,7 +341,7 @@ pub fn upload(st: &ApiState, req: &Req) -> Resp {
     let Sender { ip, now, .. } = from("");
     let (door, svc, blob, account) = (door.clone(), st.svc.clone(), blob.to_vec(), user.username.clone());
     answer_within(ANSWER_WITHIN, &key, move || {
-        let from = Sender { account: &account, worker: false, limits, ip, now, wall: LONG_WALL };
+        let from = Sender { account: &account, worker: false, list: false, limits, ip, now, wall: LONG_WALL };
         check_and_apply(&door, &|i| submit(&svc, i), from, &fen, &blob)
     })
 }
@@ -368,6 +375,8 @@ struct Sender<'a> {
     account: &'a str,
     /// One of the account's workers, after a search (`AV2_WORKER_PROVARI`).
     worker: bool,
+    /// A worker that runs provari and nothing else.
+    list: bool,
     limits: Limits,
     ip: String,
     now: i64,
@@ -390,12 +399,14 @@ fn check_and_apply(
     let now = from.now;
     // The operator's proofs and the workers' may come by the ten thousand, a
     // fraction of a second each, and are sent again: an upload waits for its
-    // turn between them.
-    let mut waits = if from.worker || from.account == OPERATOR { 0 } else { 50 };
+    // turn between them.  So does a machine that only makes proofs, whose
+    // places are its own: its other searches keep theirs.
+    let mut waits = if from.worker && !from.list || from.account == OPERATOR { 0 } else { 50 };
+    let book = if from.list { format!("{} (list)", from.account) } else { from.account.to_string() };
     let slot = loop {
-        match door.admit(from.account, from.limits, now) {
+        match door.admit(&book, from.limits, now) {
             Ok(s) => break s,
-            Err(r) if r.status == 503 && waits > 0 => waits -= 1,
+            Err(r) if (r.status == 503 || from.list) && waits > 0 => waits -= 1,
             Err(r) => return r,
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -480,7 +491,7 @@ pub fn admin_files(
         return Err((400, format!("the proof is empty or larger than {MAX_PROOF_BYTES} bytes")));
     }
     let fen = av2_chess::checked_fen(String::from_utf8_lossy(&fen).trim()).map_err(|e| (400, e.detail.to_string()))?;
-    let from = Sender { account: OPERATOR, worker: false, limits: OPERATOR_LIMITS, ip: String::new(), now, wall: LONG_WALL };
+    let from = Sender { account: OPERATOR, worker: false, list: false, limits: OPERATOR_LIMITS, ip: String::new(), now, wall: LONG_WALL };
     let r = check_and_apply(door, &|i| submit(svc, i), from, &fen, &blob);
     let body = serde_json::from_slice(&r.body).unwrap_or_else(|_| String::from_utf8_lossy(&r.body).into());
     if r.status == 200 { Ok(body) } else { Err((r.status, body.to_string())) }
@@ -505,6 +516,7 @@ mod tests {
         assert_eq!(room(UNTRUSTED_LIMITS, Duration::from_secs(120)), 5);
         assert_eq!(room(TRUSTED_LIMITS, Duration::from_secs(120)), 20);
         assert_eq!(room(OPERATOR_LIMITS, Duration::from_secs(120)), 10_000, "its own pace");
+        assert_eq!(room(LIST_LIMITS, Duration::from_secs(1)), 10_000, "a machine that only makes proofs");
     }
 
     /// MoKy1978, 31-Dec-2026: a check may take longer than nginx waits.

@@ -1372,6 +1372,41 @@ fn a_proof_with_an_old_receipt_is_written_again() {
     check_proof(&host.g(), root);
 }
 
+/// Small proofs are written several at a time, large ones one by one; each of
+/// them once, also when one cannot be written.
+#[test]
+fn several_proofs_are_written_at_a_time() {
+    let most_at_once = |positions: u64| {
+        let (host, root, _) = proved_as(json!({"outcome": "closed", "margin_proved": true, "positions": positions}));
+        for _ in 0..5 {
+            let mut blob = av2_model::BlobRef(0);
+            host.edit(|g| blob = g.put_blob(&proof_file()).unwrap());
+            let key = hex_of(&host.g(), root);
+            let event = json!({"outcome": "unchanged", "margin_proved": true, "key": key, "proof_blob": blob.0, "positions": positions});
+            host.log().push(T0, "PROVARI_ACCEPTED", event);
+        }
+        // Every proof is too large to walk, and its line takes a while.
+        let cfg = proof_positions::Config { walk: 10, at_once: 3, ..Default::default() };
+        let mut job = proof_positions::ProofPositions::new(cfg, None);
+        let (now, most) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+        let (n, m) = (now.clone(), most.clone());
+        job.line = Some(Box::new(move |_: &[u8]| {
+            m.fetch_max(n.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(100));
+            n.fetch_sub(1, Ordering::SeqCst);
+            Err("no line".into())
+        }));
+        let said = job.run(&Ctx { host: &host, stop: &AtomicBool::new(false), metrics: &JobMetrics::default() }).unwrap();
+        assert!(said.starts_with("6 proofs written"), "{said}");
+        let receipts = host.log().of_kind(proof_positions::EVENT);
+        let blobs: std::collections::HashSet<u64> = receipts.iter().map(|r| r["proof_blob"].as_u64().unwrap()).collect();
+        assert_eq!((receipts.len(), blobs.len()), (6, 6));
+        assert_eq!(host.log().of_kind(proof_positions::STARTED).len(), if positions > 100_000 { 12 } else { 0 });
+        most.load(Ordering::SeqCst)
+    };
+    assert_eq!((most_at_once(2_000), most_at_once(200_000)), (3, 1));
+}
+
 #[test]
 fn a_proof_cut_by_a_restart_starts_again() {
     let (host, root, _) = proved();

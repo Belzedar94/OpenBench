@@ -683,6 +683,42 @@ fn a_lease_can_bring_a_win_to_prove() {
     assert_eq!((next(), again.place().given), (Some(fens[0].clone()), 1));
 }
 
+/// jean_heibig, 31-Dec-2026: a machine that only runs provari takes several
+/// wins at a time, when its account is trusted.
+#[test]
+fn a_trusted_account_takes_several_wins() {
+    let after = |m: &str| format!("rnbqkbnr/pppppppp/8/8/8/{m} b KQkq - 0 1");
+    let fens = [after("P7/1PPPPPPP/RNBQKBNR"), after("1P6/P1PPPPPP/RNBQKBNR"), after("2P5/PP1PPPPP/RNBQKBNR")];
+    let mut made = None;
+    let s = server_with(false, |st, dir| {
+        st.people.as_ref().unwrap().write().unwrap().trusted.insert(TRUSTED_USER.to_string());
+        let w = Arc::new(api::wins::Wins::open(&dir.join("wins"), (3, 6)).unwrap());
+        st.wins = Some(w.clone());
+        made = Some((w, dir.join("wins")));
+    });
+    let (wins, dir) = made.unwrap();
+    let mut t = HttpTransport::new(&s.base, 0.0, Duration::from_secs(60));
+    let mut call = |door: &str, user: &str, more: (&str, &str)| {
+        let form = [("username", user), ("password", PASSWORD), more].map(|(k, v)| (k.to_string(), v.to_string()));
+        let r = t.send(&Request::post(&format!("/atomicdb/api/{door}"), form.to_vec())).unwrap();
+        (r.status, serde_json::from_str::<serde_json::Value>(&r.text()).unwrap())
+    };
+    for fen in &fens {
+        assert_eq!(call("request", USER, ("fen", fen)).1["status"], "queued");
+    }
+    let list: String = fens.iter().map(|fen| format!("{} w-own\n", av2_chess::key_of(fen).to_hex())).collect();
+    std::fs::write(dir.join("list.txt"), list).unwrap();
+    assert!(wins.step(&s.svc.reader()).unwrap());
+    assert_eq!((call("prove-list", USER, ("n", "2")).0, wins.place().given), (403, 0));
+    let mut take = |n: &str| {
+        let (status, said) = call("prove-list", TRUSTED_USER, ("n", n));
+        let wins = said["wins"].as_array().unwrap().clone();
+        assert!(status == 200 && wins.iter().all(|w| w["seconds"] == 3 && w["attacker"] == "white"), "{said}");
+        wins.iter().map(|w| w["fen"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!((take("2"), take("64"), take("64")), (fens[..2].to_vec(), fens[2..].to_vec(), Vec::new()));
+}
+
 /// `next=1` in a submit (celierra, 29-Dec-2026): the answer brings the next
 /// lease, the same one when the submit is sent again; without the word the
 /// answer has no `tasks`.
