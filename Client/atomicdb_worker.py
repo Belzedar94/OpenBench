@@ -78,7 +78,7 @@ from urllib3.util.retry import Retry
 # start.  Such a worker refuses any file that does not speak its protocol,
 # so it never installs this build and never takes that path because of it.
 ATOMICDB_WORKER_UPDATE_PROTOCOL = 2
-ATOMICDB_WORKER_BUILD = 2027010101
+ATOMICDB_WORKER_BUILD = 2027010102
 WORKER_UPDATE_INTERVAL_SECONDS = 30 * 60
 # Windows restart: how long the new worker must stay up before this one
 # hands over and exits.  Failures of the restart itself (a mangled command
@@ -3596,6 +3596,9 @@ def format_task_start(task, username, slot=0, jobs=1):
 ENGINE_TB_CP = 20_000
 TB_DISTANCE_MAX = 250
 ENGINE_TB_MIN_CP = ENGINE_TB_CP - TB_DISTANCE_MAX
+# From this eval on provari proves the win often enough in ten seconds: 33 of
+# 100 at +25 to +40, more above, 6 of 100 at +15 to +25 (31-Dec-2026, Max).
+PROVE_FROM_CP = 2_500
 _RAW_SCORE_CP = re.compile(r'\bscore cp (-?\d+)\b')
 
 
@@ -3788,14 +3791,14 @@ class _Sender:
 
 
 def leaves_a_win(fen, lines):
-    """Whether the best line wins for White and the site cannot close the
-    position with it: a win in the tables, or a mate seen by the side that
-    is mated."""
+    """Whether White should win by the best line and the site cannot close the
+    position with it: a high eval, a win in the tables, or a mate seen by the
+    side that is mated."""
     best = lines[0]
     if best.get('mate') is not None:
         return best['mate'] > 0 and fen.split()[1] == 'b'
     cp = engine_cp(best)
-    return cp is not None and cp >= ENGINE_TB_MIN_CP
+    return cp is not None and cp >= PROVE_FROM_CP
 
 
 class Prover:

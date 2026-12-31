@@ -2606,6 +2606,7 @@ impl SiteRead for StoreSite {
                     due,
                     improve: q.improve_budget(id.0, &av2_queue::GraphEnv::new(v)),
                     completed_max,
+                    small: av2_queue::budget::small_first().is_some(),
                     own,
                     suggestion: None,
                     description: None,

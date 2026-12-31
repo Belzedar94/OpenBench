@@ -490,6 +490,11 @@ impl QueueState {
         floor = floor.max(budget_for(&p));
         if completed_max.is_none() && floor == FIRST_SEARCH_NODES {
             floor = self.first_size(pos, env);
+            // Whoever picks 8M gets 8M, whatever the number of pieces
+            // (jean_heibig, 31-Dec-2026).
+            if let Some(b) = budget_floor.filter(|&b| b < floor && crate::budget::request_sizes().contains(&b)) {
+                floor = b;
+            }
         }
         if let Some(b) = budget_floor.filter(|&b| b > 0) {
             floor = floor.max(b);

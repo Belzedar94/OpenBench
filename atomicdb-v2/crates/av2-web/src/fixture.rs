@@ -756,6 +756,7 @@ impl SiteRead for FixtureSite {
             due: 512_000_000,
             improve: 512_000_000,
             completed_max: Some(128_000_000),
+            small: false,
             own: mine.then_some(OwnRequest {
                 task_id: 4242,
                 can_move: true,

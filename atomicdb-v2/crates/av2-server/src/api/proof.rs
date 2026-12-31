@@ -49,9 +49,13 @@ pub const TRUSTED_LIMITS: Limits = Limits { at_once: 2, hour_ms: 40 * 60_000 };
 /// The operator's files ([`admin_files`]) come one after the other, at the
 /// pace of whoever sends them.
 const OPERATOR_LIMITS: Limits = Limits { at_once: 1, hour_ms: u64::MAX };
-/// How long the check of one of them may take: nginx does not wait for it.
-/// MoKy1978's proof of 42 million positions takes 500 s (30-Dec-2026).
-const OPERATOR_WALL: Duration = Duration::from_secs(1_800);
+/// How long the check of one of them may take, and of a file that a trusted
+/// account uploads: nginx does not wait for it.  MoKy1978's proof of 42
+/// million positions takes 500 s (30-Dec-2026).
+const LONG_WALL: Duration = Duration::from_secs(1_800);
+/// When the answer comes at the latest: nginx waits 300 s.  A check that is
+/// not over goes on without the request.
+const ANSWER_WITHIN: Duration = Duration::from_secs(270);
 /// The most men of a proof's tables when they are ours: the header counts the
 /// men of the biggest table that a line ends in.
 const OWN_TABLES_MEN: u32 = 16;
@@ -320,8 +324,43 @@ pub fn upload(st: &ApiState, req: &Req) -> Resp {
         user.is_staff || st.people.as_ref().is_some_and(|p| p.read().unwrap_or_else(|e| e.into_inner()).trusted.contains(&user.username));
     let limits = if trusted { TRUSTED_LIMITS } else { UNTRUSTED_LIMITS };
     let worker = f.get("worker") == Some("1");
-    let from = Sender { account: &user.username, worker, limits, ip: req.client_ip(), now: st.now() };
-    check_and_apply(&door, &|i| st.write(i).map(|a| a.output), from, &fen, blob)
+    let from = |account| Sender { account, worker, limits, ip: req.client_ip(), now: st.now(), wall: door.checker.limits.wall };
+    if !trusted || worker {
+        return check_and_apply(&door, &|i| st.write(i).map(|a| a.output), from(&user.username), &fen, blob);
+    }
+    // The proofs people work on for hours may take longer than a request
+    // (MoKy1978's second one, 31-Dec-2026).
+    let key = av2_model::Key::of_canonical_fen(&av2_chess::canonical_fen(&fen)).to_hex();
+    let Sender { ip, now, .. } = from("");
+    let (door, svc, blob, account) = (door.clone(), st.svc.clone(), blob.to_vec(), user.username.clone());
+    answer_within(ANSWER_WITHIN, &key, move || {
+        let from = Sender { account: &account, worker: false, limits, ip, now, wall: LONG_WALL };
+        check_and_apply(&door, &|i| submit(&svc, i), from, &fen, &blob)
+    })
+}
+
+/// The writer's answer to a proof whose request may be gone.
+fn submit(svc: &super::Svc, i: PipelineInput) -> Result<PipelineOutput, Resp> {
+    svc.submit_wait(i).map(|a| a.output).map_err(|e| Resp::error(503, &format!("writer refused the proof: {e}")))
+}
+
+/// The answer of `check`, or after `limit` that it goes on.
+fn answer_within(limit: Duration, key: &str, check: impl FnOnce() -> Resp + Send + 'static) -> Resp {
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    let (tx, rx) = channel();
+    let started = std::thread::Builder::new().name("av2-proof".into()).spawn(move || {
+        // Nobody listens any more after `limit`.
+        let _ = tx.send(check());
+    });
+    match started.map(|_| rx.recv_timeout(limit)) {
+        Ok(Ok(r)) => r,
+        Ok(Err(RecvTimeoutError::Timeout)) => {
+            let reason =
+                "this proof takes longer to check: the check goes on, for 30 minutes at most, and the position closes when it is over";
+            Resp::json(202, &obj(vec![("status", Json::str("checking")), ("key", Json::str(key)), ("reason", Json::str(reason))]))
+        }
+        Ok(Err(RecvTimeoutError::Disconnected)) | Err(_) => Resp::error(500, "the check of the proof ended without an answer"),
+    }
 }
 
 /// Who sends a proof, and when.
@@ -332,6 +371,8 @@ struct Sender<'a> {
     limits: Limits,
     ip: String,
     now: i64,
+    /// How long the check may take.
+    wall: Duration,
 }
 
 /// Checks a proof of `fen` and hands the verdict to the writer: the same for
@@ -360,8 +401,7 @@ fn check_and_apply(
         std::thread::sleep(Duration::from_millis(100));
     };
     let checker = door.checker_for(from.account, blob);
-    let wall = if from.account == OPERATOR { OPERATOR_WALL } else { checker.limits.wall };
-    let verdict = checker.check_within(blob, &new.fen, wall);
+    let verdict = checker.check_within(blob, &new.fen, from.wall);
     drop(slot);
     let key = new.key.to_hex();
     let accepted = matches!(verdict, Verdict::Accepted(_));
@@ -440,9 +480,8 @@ pub fn admin_files(
         return Err((400, format!("the proof is empty or larger than {MAX_PROOF_BYTES} bytes")));
     }
     let fen = av2_chess::checked_fen(String::from_utf8_lossy(&fen).trim()).map_err(|e| (400, e.detail.to_string()))?;
-    let write = |i| svc.submit_wait(i).map(|a| a.output).map_err(|e| Resp::error(503, &format!("writer refused the proof: {e}")));
-    let from = Sender { account: OPERATOR, worker: false, limits: OPERATOR_LIMITS, ip: String::new(), now };
-    let r = check_and_apply(door, &write, from, &fen, &blob);
+    let from = Sender { account: OPERATOR, worker: false, limits: OPERATOR_LIMITS, ip: String::new(), now, wall: LONG_WALL };
+    let r = check_and_apply(door, &|i| submit(svc, i), from, &fen, &blob);
     let body = serde_json::from_slice(&r.body).unwrap_or_else(|_| String::from_utf8_lossy(&r.body).into());
     if r.status == 200 { Ok(body) } else { Err((r.status, body.to_string())) }
 }
@@ -466,6 +505,25 @@ mod tests {
         assert_eq!(room(UNTRUSTED_LIMITS, Duration::from_secs(120)), 5);
         assert_eq!(room(TRUSTED_LIMITS, Duration::from_secs(120)), 20);
         assert_eq!(room(OPERATOR_LIMITS, Duration::from_secs(120)), 10_000, "its own pace");
+    }
+
+    /// MoKy1978, 31-Dec-2026: a check may take longer than nginx waits.
+    #[test]
+    fn a_long_check_goes_on_without_the_request() {
+        let ms = Duration::from_millis;
+        let quick = answer_within(ms(60_000), "k", || Resp::error(400, "read"));
+        assert_eq!(quick.status, 400);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let slow = answer_within(ms(20), "k", move || {
+            std::thread::sleep(ms(200));
+            tx.send("over").unwrap();
+            Resp::error(400, "nobody reads this")
+        });
+        assert_eq!(slow.status, 202);
+        let said: serde_json::Value = serde_json::from_slice(&slow.body).unwrap();
+        assert_eq!((said["status"].as_str(), said["key"].as_str()), (Some("checking"), Some("k")));
+        assert_eq!(rx.recv_timeout(ms(60_000)), Ok("over"));
+        assert_eq!(answer_within(ms(60_000), "k", || panic!("a check that breaks")).status, 500);
     }
 
     /// jean_heibig, 31-Dec-2026: the operator's proofs may end in our tables.
