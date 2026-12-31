@@ -388,6 +388,13 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
             <label><input type="radio" name="settings-then-verify" value="1"><span>Verify the line</span></label>
           </div>
         </fieldset>
+        <fieldset class="settings-row" title="For people who run a worker: when you play a move in the explorer, all the moves of the new position that nobody has searched go to your queue, 8M nodes each">
+          <legend>When I play a move</legend>
+          <div class="settings-choice">
+            <label><input type="radio" name="settings-every-move" value="0" checked><span>Nothing more</span></label>
+            <label><input type="radio" name="settings-every-move" value="1"><span>Search all new moves</span></label>
+          </div>
+        </fieldset>
         <fieldset class="settings-row" title="Columns shown in the explorer's move table">
           <legend>Explorer columns</legend>
           <div class="settings-cols">
@@ -784,6 +791,9 @@ const COLUMNS_SCRIPT: &str = r##"<script>
   var verify = "0";
   try { if (window.localStorage.getItem("atomicdb-then-verify") === "1") verify = "1"; } catch (_error) {}
   choice("settings-then-verify", verify, function (on) { keep("atomicdb-then-verify", on === "1" ? on : ""); });
+  var every = "0";
+  try { if (window.localStorage.getItem("atomicdb-every-move") === "1") every = "1"; } catch (_error) {}
+  choice("settings-every-move", every, function (on) { keep("atomicdb-every-move", on === "1" ? on : ""); });
   // The explorer's proof column: the display-only estimate of the proof work
   // left ("entropy", since the vote of 30-Dec-2026) or pn / dn.
   var proofcol = document.querySelectorAll('input[name="settings-proofcol"]');
@@ -1219,6 +1229,13 @@ mod tests {
         // line close to the best, off unless the browser says so.
         assert!(page.contains(r#"name="settings-pvwithin" value="one" checked"#));
         assert!(page.contains(r#"window.localStorage.setItem("atomicdb-pvwithin", String(n))"#));
+        // jean_heibig, 31-Dec-2026: every unsearched move of a position one
+        // opens, 8M each; off unless the browser says so.
+        assert!(page.contains(r#"name="settings-every-move" value="0" checked"#));
+        assert!(page.contains(r#"keep("atomicdb-every-move", on === "1" ? on : "")"#));
+        for src in [include_str!("../../assets/multiselect.js"), include_str!("../../assets/explore-nav.js")] {
+            assert!(src.contains("localStorage.getItem('atomicdb-every-move') === '1'"));
+        }
     }
 
     /// The start position's key, as the store computes it.
