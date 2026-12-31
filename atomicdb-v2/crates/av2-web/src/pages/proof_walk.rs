@@ -22,7 +22,7 @@ pub fn one(key: &str, h: &ProofHead, play: &str) -> Page {
     let (h, play) = (h.clone(), play.to_string());
     let body = html(move || {
         let head = view! {
-            <div class="eg-head"><a href=format!("/atomicdb/explore/{key}/")>"The position"</a><h1>{what}</h1>
+            <div class="eg-head"><a href=format!("/atomicdb/explore/{key}/")>"The position"</a><h1>"Proof"</h1>
                 <span class="dim">{format!("{size} positions")}</span></div>
         };
         if !h.small {
@@ -77,10 +77,10 @@ mod tests {
             small: true,
         };
         let small = one("ab", &h, "e2e4");
-        assert!(small.body.contains("White wins in 16") && small.body.contains("19,000 positions"), "{}", small.body);
+        assert!(small.meta.title.starts_with("White wins in 16") && small.body.contains("19,000 positions"), "{}", small.body);
         assert!(small.body.contains("data-play=\"e2e4\"") && small.scripts == ["proof-walk.js"], "{}", small.body);
         let large = one("ab", &ProofHead { small: false, white_wins: false, tables: true, ..h }, "");
         assert!(large.body.contains("too large") && large.body.contains("api/proof?key=ab") && large.scripts.is_empty(), "{}", large.body);
-        assert!(large.body.contains("<h1>Black wins</h1>"), "{}", large.body);
+        assert!(large.meta.title.starts_with("Black wins:"), "{}", large.meta.title);
     }
 }

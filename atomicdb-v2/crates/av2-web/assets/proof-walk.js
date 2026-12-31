@@ -14,6 +14,8 @@
   const winner = white ? "White" : "Black", loser = white ? "Black" : "White";
   const NEXT = "abcdefgh";
   let line = [], seen = null, picked = null, lit = null, asked = 0;
+  // The line asked for, until it is here, and the steps to go on from there.
+  let goal = null, ahead = 0;
 
   const cell = new Map(Array.from({ length: 64 }, (_, i) => {
     const at = NEXT[i % 8] + (8 - (i >> 3)), c = document.createElement("span");
@@ -87,8 +89,10 @@
   }
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  async function go(next) {
+  async function go(next, more) {
     const mine = ++asked;
+    goal = next;
+    ahead = more || 0;
     picked = lit = null;
     for (;;) {
       let r = null, v = null;
@@ -104,6 +108,7 @@
         continue;
       }
       if (!r || !r.ok || !v) {
+        goal = null;
         // The address had moves that the proof does not know.
         if (!seen && next.length) { go([]); return; }
         if (seen) tell();
@@ -111,11 +116,13 @@
         return;
       }
       line = next;
+      goal = null;
       seen = v;
       read(v.fen);
       tell();
       draw();
       history.replaceState(null, "", line.length ? "?play=" + line.join(",") : location.pathname);
+      if (ahead && v.moves.length) go([...line, v.moves[0][0]], ahead - 1);
       return;
     }
   }
@@ -145,10 +152,14 @@
     draw();
   });
   start.addEventListener("click", () => go([]));
-  back.addEventListener("click", () => { if (line.length) go(line.slice(0, -1)); });
+  back.addEventListener("click", () => { if ((goal || line).length) go((goal || line).slice(0, -1)); });
   document.addEventListener("keydown", (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey || (e.target.closest && e.target.closest("input, textarea, select"))) return;
-    if (e.key === "ArrowLeft" && line.length) go(line.slice(0, -1));
+    // Pressed again before the answer is here: one step more, but a key that
+    // is held down goes on with the answers.
+    const at = goal || line;
+    if (e.key === "ArrowLeft" && at.length) go(at.slice(0, -1));
+    else if (e.key === "ArrowRight" && goal) ahead += e.repeat ? 0 : 1;
     else if (e.key === "ArrowRight" && seen && seen.moves.length) play(seen.moves[0]);
     else return;
     e.preventDefault();

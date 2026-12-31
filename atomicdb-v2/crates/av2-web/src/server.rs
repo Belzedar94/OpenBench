@@ -2312,7 +2312,7 @@ mod tests {
         let (app, _) = app();
         let page = format!("/atomicdb/proof/{PROOF_KEY}/");
         let html = text(get(&app, &format!("{page}?play=c4c5"), &[]).await).await;
-        assert!(html.contains("White wins in 8") && html.contains("data-play=\"c4c5\"") && html.contains("proof-walk.js"), "{html}");
+        assert!(html.contains("<title>White wins in 8") && html.contains("data-play=\"c4c5\"") && html.contains("proof-walk.js"), "{html}");
         let look = |play: String| {
             let (app, uri) = (app.clone(), format!("{page}look/?play={play}"));
             async move {
