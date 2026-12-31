@@ -1,6 +1,8 @@
 //! `/atomicdb/app/`: the link to the site as an app on a phone (Max and
 //! jean_heibig, 30-Dec-2026).  It opens the app in the tab, and says how to put
-//! it on the home screen; opened from there it goes straight on.
+//! it on the home screen; opened from there it goes straight on.  A computer
+//! shows a QR code of this page instead (Max, 31-Dec-2026): `app-qr.svg` says
+//! `https://belzedar.duckdns.org/atomicdb/app/`.
 use super::shell::{Meta, PhoneApp, app_links, phone_app};
 use super::{Page, html};
 use leptos::prelude::*;
@@ -25,6 +27,7 @@ const SCRIPT: &str = r#"<script>
 /// `v` is the `?v=<static version>` suffix.
 pub fn render(v: &str) -> Page {
     let icon = format!("/static/atomicdb/app-180.png{v}");
+    let qr = format!("/static/atomicdb/app-qr.svg{v}");
     let body = html(|| {
         view! {
             <div class="app-page">
@@ -34,7 +37,8 @@ pub fn render(v: &str) -> Page {
                 <p class="app-phone">
                     "To keep it: on an iPhone press Share, then \"Add to Home Screen\". On Android open the browser's menu, then \"Add to Home screen\"."
                 </p>
-                <p class="app-wide">"Open this page on your phone."</p>
+                <img class="app-wide app-qr" src=qr width="232" height="232" alt="QR code of this page"/>
+                <p class="app-wide">"Point your phone's camera at the code."</p>
             </div>
         }
     });
@@ -62,6 +66,9 @@ mod tests {
     fn the_link_opens_the_app_and_says_how_to_keep_it() {
         let p = render("?v=1");
         assert!(p.body.contains(&format!("href=\"{START}\"")) && p.body.contains(">Open the app</a>"), "{}", p.body);
+        assert!(p.body.contains(r#"<img class="app-wide app-qr" src="/static/atomicdb/app-qr.svg?v=1""#), "{}", p.body);
+        let qr = include_str!("../../../../../atomicdb/static/atomicdb/app-qr.svg");
+        assert!(qr.contains("<title>https://belzedar.duckdns.org/atomicdb/app/</title>"));
         assert!(p.meta.extra_head.contains("app.webmanifest?v=1"), "not on the other pages yet");
         assert!(p.meta.extra_scripts.contains("atomicdb-app") && p.meta.extra_scripts.contains("location.replace"));
     }
