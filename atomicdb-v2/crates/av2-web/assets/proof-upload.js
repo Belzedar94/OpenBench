@@ -62,6 +62,11 @@ window.atomicdbProofUpload = function () {
           }, 1500); }
           return;
         }
+        if (d && d.status === 'checking') {
+          over('This is a big proof, the check goes on without you. '
+               + 'Look at this position again in half an hour');
+          return;
+        }
         if (d && d.status === 'rejected') {
           over('Proof rejected: ' + d.reason);
         } else if (reply.code === 403) {

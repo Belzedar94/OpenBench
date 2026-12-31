@@ -92,7 +92,9 @@ reason.
 
 **Limits.** Compressed size up to 4 MiB, `positions` up to 50M, check time
 up to 270 s. The check runs on the preparers, like SOLVE certificates, never
-on a land thread.
+on a land thread. A file that a trusted account uploads gets 30 minutes: after
+270 s the answer is `202 {"status": "checking"}` and the check goes on by
+itself (31-Dec-2026).
 
 ## What the tree gets
 
