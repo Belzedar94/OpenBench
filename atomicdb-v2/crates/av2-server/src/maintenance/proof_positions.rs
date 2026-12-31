@@ -20,6 +20,10 @@
 //! contradicts a proven result writes nothing, and its receipt names the
 //! positions.
 //!
+//! [`Config::at_once`] proofs are written at a time: most of the time of a
+//! small one is spent waiting for the writer, and a large one must not hold
+//! up the rest (31-Dec-2026).
+//!
 //! A run cut by a restart leaves no receipt: the next one starts the proof
 //! again and finds the rows already there.  A proof that cannot be walked gets
 //! a receipt with the reason, and is not tried again; nor is one with [`TRIES`]
@@ -59,6 +63,11 @@ const TOO_LARGE: &str = "more than ";
 pub const LINE_WALL: Duration = Duration::from_secs(1_800);
 /// Keys looked up per read of the tree.
 const LOOK: usize = 2_000;
+/// A proof with more positions than this says in the log that its walk starts
+/// and ends, and is written alone among the large ones (its memory).
+const LARGE: u64 = 100_000;
+/// How long a thread without a proof waits for the others.
+const IDLE: Duration = Duration::from_millis(200);
 
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
@@ -71,11 +80,13 @@ pub struct Config {
     /// Positions already in the tree a writer input may change: each is
     /// climbed from.
     pub climbs: usize,
+    /// Proofs at a time.
+    pub at_once: usize,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { most: 4_000_000, walk: 4_000_000, part: 500, climbs: 4 }
+        Config { most: 4_000_000, walk: 4_000_000, part: 500, climbs: 4, at_once: 1 }
     }
 }
 
@@ -265,6 +276,13 @@ fn turn(payload: &Value) -> u8 {
     }
 }
 
+/// Whether the proof has more than [`LARGE`] positions, as far as the event
+/// says.
+fn large(payload: &Value) -> bool {
+    let n = |k: &str| payload.get(k).and_then(Value::as_u64);
+    n("positions").max(n("won_positions")).is_none_or(|n| n > LARGE)
+}
+
 /// What the log says so far: each run reads only the events after the last
 /// one it saw, for the proofs come by the ten thousand.
 #[derive(Default)]
@@ -281,12 +299,18 @@ struct Book {
     failed: HashSet<u64>,
     /// Walks that started and did not end.
     started: HashMap<u64, i64>,
+    /// Being written now, and whether it is large.
+    busy: HashMap<u64, bool>,
+    /// When the log was read.
+    looked: Option<Instant>,
 }
 
 impl Book {
     /// The proof to write now.
     fn next(&self) -> Option<(u64, LoggedEvent)> {
-        let open = self.waiting.iter().filter(|(b, _)| !self.failed.contains(b));
+        let full = self.busy.values().any(|l| *l);
+        let open = self.waiting.iter().filter(|(b, _)| !self.failed.contains(b) && !self.busy.contains_key(b));
+        let open = open.filter(|(_, e)| !(full && large(&e.payload)));
         open.min_by_key(|(_, e)| turn(&e.payload)).cloned()
     }
 
@@ -319,6 +343,15 @@ impl Book {
     }
 }
 
+/// A proof one thread writes, until this is dropped.
+struct Taken<'a>(&'a ProofPositions, u64);
+
+impl Drop for Taken<'_> {
+    fn drop(&mut self) {
+        self.0.book().busy.remove(&self.1);
+    }
+}
+
 /// What `provari line` says of a stored proof.
 pub type LineOf = Box<dyn Fn(&[u8]) -> Result<Value, String> + Send + Sync>;
 
@@ -338,62 +371,95 @@ impl ProofPositions {
     /// Write every accepted proof that has no receipt.
     pub fn run(&self, ctx: &Ctx) -> Result<String, String> {
         let Some(log) = ctx.host.log() else { return Ok("no event log".into()) };
-        let mut book = self.book.lock().unwrap_or_else(|e| e.into_inner());
-        book.update(log, ctx.host.now_ms(), self.line.is_some())?;
-        if book.waiting.is_empty() {
-            return Ok("0 proofs written".into());
+        {
+            let mut book = self.book();
+            (book.looked, book.busy) = (None, HashMap::new());
         }
-        let (mut last, mut written, mut looked) = (String::new(), 0, Instant::now());
+        // How many, and the last receipt.
+        let told = std::sync::Mutex::new((0, String::new()));
+        std::thread::scope(|s| {
+            let others: Vec<_> = (1..self.cfg.at_once).map(|_| s.spawn(|| self.work(ctx, log, &told))).collect();
+            let mine = self.work(ctx, log, &told);
+            others.into_iter().map(|t| t.join().unwrap_or_else(|p| std::panic::resume_unwind(p))).fold(mine, Result::and)
+        })?;
+        let (written, last) = told.into_inner().unwrap_or_else(|e| e.into_inner());
+        Ok(format!("{written} proofs written {last}").trim_end().into())
+    }
+
+    fn book(&self) -> std::sync::MutexGuard<'_, Book> {
+        self.book.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// One thread of a run, until no proof waits and none is being written.
+    fn work(&self, ctx: &Ctx, log: &dyn EventLog, told: &std::sync::Mutex<(usize, String)>) -> Result<(), String> {
         loop {
             if ctx.stopping() {
                 return Err("stopping".into());
             }
-            if looked.elapsed() >= AGAIN {
+            let mut book = self.book();
+            if book.looked.is_none_or(|t| t.elapsed() >= AGAIN) {
                 book.update(log, ctx.host.now_ms(), self.line.is_some())?;
-                looked = Instant::now();
+                book.looked = Some(Instant::now());
             }
-            let Some((blob, e)) = book.next() else { break };
+            let Some((blob, e)) = book.next() else {
+                if book.busy.is_empty() {
+                    return Ok(());
+                }
+                drop(book);
+                std::thread::sleep(IDLE);
+                continue;
+            };
+            let large = large(&e.payload);
+            book.busy.insert(blob, large);
+            let tries = book.started.get(&blob).copied().unwrap_or(0);
+            drop(book);
+            let _taken = Taken(self, blob);
             let t = Instant::now();
-            let write = if book.started.get(&blob).is_some_and(|n| *n >= TRIES) {
+            let write = if tries >= TRIES {
                 Err(never(format!("started {TRIES} times and never ended")))
             } else {
                 let is = |k: &str, v: Value| e.payload.get(k) == Some(&v);
                 let root_margin = is("outcome", json!("improved")) && !is("margin_proved", json!(true));
-                self.write(ctx, BlobRef(blob), root_margin)
+                self.write(ctx, BlobRef(blob), root_margin, large)
             };
             let mut receipt = match write {
                 Ok(v) | Err(Stop::Never(v)) => v,
                 Err(Stop::Now(_)) if ctx.stopping() => return Err("stopping".into()),
                 Err(Stop::Now(why)) => {
                     eprintln!("av2-server: proof positions: event {}: {why}; again after a restart", e.id);
-                    book.failed.insert(blob);
+                    self.book().failed.insert(blob);
                     continue;
                 }
             };
-            written += 1;
             receipt["proof_blob"] = json!(blob);
             receipt[LIST.0] = json!(LIST.1);
             receipt["accepted"] = json!(e.id);
             receipt["key"] = e.payload.get("key").cloned().unwrap_or(Value::Null);
             receipt["seconds"] = json!((t.elapsed().as_secs_f64() * 10.0).round() / 10.0);
-            last = receipt.to_string();
-            eprintln!("av2-server: proof positions: {last}");
+            let said = receipt.to_string();
+            eprintln!("av2-server: proof positions: {said}");
             ctx.submit(MaintInput::Record { now: ctx.host.now_ms(), kind: EVENT.into(), payload: receipt })?;
             // The log may show the receipt a little later.
+            let mut book = self.book();
             book.done.insert(blob);
             book.waiting.retain(|(b, _)| *b != blob);
+            drop(book);
             ctx.metrics.checked.inc(1);
+            let mut told = told.lock().unwrap_or_else(|e| e.into_inner());
+            *told = (told.0 + 1, said);
         }
-        Ok(format!("{written} proofs written {last}"))
     }
 
-    fn write(&self, ctx: &Ctx, blob: BlobRef, root_margin: bool) -> Result<Value, Stop> {
+    fn write(&self, ctx: &Ctx, blob: BlobRef, root_margin: bool, large: bool) -> Result<Value, Stop> {
         let bytes = read(ctx.host, |g| g.blob(blob).map(|b| b.to_vec())).ok_or_else(|| never("the proof is not stored"))?;
         if tablebases(&bytes) > 0 && self.tables.is_none() {
             return Err(Stop::Now("the proof needs tablebases and none are open".into()));
         }
         let probe = |fen: &str, men: usize| self.tables.as_ref().and_then(|t| t.probe_wdl_en_passant(fen, men));
         let log = |payload: Value| {
+            if !large {
+                return Ok(());
+            }
             let kind = STARTED.into();
             ctx.submit(MaintInput::Record { now: ctx.host.now_ms(), kind, payload }).map(drop).map_err(Stop::Now)
         };
