@@ -195,6 +195,7 @@ fn tablebase_proofs_past_the_servers_tables_are_refused() {
         limits: Limits::default(),
         tablebases: Vec::new(),
         tb_max_men: 0,
+        own_tables: Vec::new(),
         work_dir: std::env::temp_dir(),
     };
     let mut blob =
