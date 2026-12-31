@@ -1153,7 +1153,7 @@ fn main_lines(v: &View<'_>, root: PosId, most: usize, seconds: u64) {
             for e in &edges {
                 let k = v.edge_core(id, e);
                 match av2_rules::conv::best_known_eval(&k) {
-                    Some(x) => known.push((x, e.child, k.is_open())),
+                    Some(x) => known.push((i32::from(x), e.child, k.is_open())),
                     None => bare += u64::from(k.is_open()),
                 }
             }
@@ -1162,7 +1162,10 @@ fn main_lines(v: &View<'_>, root: PosId, most: usize, seconds: u64) {
                 bare += legal.saturating_sub(edges.len()) as u64;
             }
             let bound = if black && bare > 0 {
-                av2_rules::backed::showcase_from_graph(v, id).bound.map(|b| v.of_search(id, b) + 1)
+                av2_rules::backed::showcase_from_graph(v, id)
+                    .bound
+                    .and_then(|b| i16::try_from(b).ok())
+                    .map(|b| i32::from(v.of_search(id, b)) + 1)
             } else {
                 None
             };
@@ -1201,7 +1204,9 @@ fn main_lines(v: &View<'_>, root: PosId, most: usize, seconds: u64) {
         n[t][kind] += 1;
     }
     println!("whole up to {}; {} old ends without moves, {} replies under a search with one line", done as i64 - 1, ends, no_bound);
-    println!("given away  positions  of the old net  replies without an eval  of them within  White's best  White's others  Black's with an eval");
+    println!(
+        "given away  positions  of the old net  replies without an eval  of them within  White's best  White's others  Black's with an eval"
+    );
     let mut sum = [0u64; 7];
     for (t, row) in n.iter().enumerate().take(done) {
         sum.iter_mut().zip(row).for_each(|(s, x)| *s += x);
