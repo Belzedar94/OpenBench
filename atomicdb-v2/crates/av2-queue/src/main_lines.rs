@@ -30,7 +30,7 @@ use av2_rules::backed::showcase_from_graph;
 use av2_rules::conv::best_known_eval;
 
 /// The most that both sides together give away on a line, in centipawns.
-pub const TOTAL_CP: i64 = 150;
+pub const TOTAL_CP: i64 = 200;
 
 /// The list holds the best moves only, twice what the machines search in an
 /// hour: it is made again every hour, and the whole of it (380,000 with a

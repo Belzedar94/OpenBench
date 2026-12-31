@@ -618,6 +618,13 @@ pub enum Input {
         #[serde(default)]
         step_budget: Option<usize>,
     },
+    /// The server takes one step of rows from `lists` itself, so that `cap`
+    /// of their searches wait (`QueueState::backlog_house`).
+    BacklogHouse {
+        now: Ms,
+        lists: Vec<String>,
+        cap: usize,
+    },
     /// The +16 sweep: a new plan, the drip, the operator actions (Q-10.1..Q-10.11).
     Sweep16 {
         now: Ms,
@@ -797,6 +804,7 @@ impl Input {
             | Input::BacklogSubscribe { now, .. }
             | Input::BacklogUnsubscribe { now, .. }
             | Input::BacklogTopUp { now, .. }
+            | Input::BacklogHouse { now, .. }
             | Input::Sweep16 { now, .. }
             | Input::LandingArms { now, .. }
             | Input::HistoryWalk { now, .. }

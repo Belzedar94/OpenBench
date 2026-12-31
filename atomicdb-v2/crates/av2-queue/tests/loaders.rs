@@ -1235,6 +1235,67 @@ fn the_main_lines_list_the_moves_nobody_searched() {
     assert_eq!(QueueState::restore(&h.q.snapshot()).unwrap().digest(), h.q.digest());
 }
 
+/// The server searches the list itself: a few of its best rows wait at a time,
+/// for a machine on House first or one that no request keeps busy; people can
+/// still take the others, or one of those.
+#[test]
+fn the_server_takes_from_the_main_lines_itself() {
+    let t = main_tree();
+    let mut h = H::new();
+    let mut state = RefillState::default();
+    let cfg = RefillConfig { held_root: Some(t.root), held_every: 0, main_every: HOUR, main_total: 150, ..Default::default() };
+    main_run(&mut h, &t.g.g, &cfg, &mut state);
+    let house = |h: &mut H, lists: &[&str], cap: usize| {
+        let input = Input::BacklogHouse { now: h.now, lists: lists.iter().map(|l| l.to_string()).collect(), cap };
+        let Output::Adoption(o) = h.apply(input).output else { panic!() };
+        o
+    };
+    assert_eq!(house(&mut h, &[], 9).adopted, 0);
+    assert_eq!(house(&mut h, &["lost-lines", "nothing"], 9).adopted, 0, "only the lists of a walk");
+    let first = house(&mut h, &[HELD_REPLIES, MAIN_LINES], 3);
+    let tasks: Vec<_> = first.task_ids.iter().map(|id| h.t(*id).clone()).collect();
+    assert_eq!(tasks.iter().map(|t| t.pos).collect::<Vec<_>>(), [t.quiet, t.after_old, t.low], "an empty list is passed over");
+    assert!(tasks.iter().all(|t| t.source == Source::Fill && t.requested_by.is_empty() && t.budget == B64 && t.arm == MAIN_LINES_ARM));
+    let full = house(&mut h, &[MAIN_LINES], 3);
+    assert_eq!((full.adopted, full.dropped), (0, 0), "three wait already");
+    // A request goes first on an ordinary machine.
+    let asked = h.user("stranger", B128);
+    assert_eq!(h.lease("me", "home"), Some(asked));
+    let ran = h.lease("me", "home").expect("then one of the server's");
+    assert!(first.task_ids.contains(&ran));
+    assert_eq!(house(&mut h, &[MAIN_LINES], 3).adopted, 1, "one is running, so there is room for one");
+    // People take what is left.
+    let adopt = Input::BacklogAdopt { now: h.now, account: "wolfie".into(), backlog: MAIN_LINES.into(), size: 25 };
+    let Output::Adoption(o) = h.apply(adopt).output else { panic!() };
+    assert_eq!(o.adopted, 1);
+    assert!(main_open(&h).is_empty());
+    h.now += HOUR;
+    assert_eq!(main_run(&mut h, &t.g.g, &cfg, &mut state).main_written, 0, "what waits is not listed again");
+    h.q.check_invariants().unwrap();
+    assert_eq!(QueueState::restore(&h.q.snapshot()).unwrap().digest(), h.q.digest());
+}
+
+/// What was searched, closed or asked for meanwhile is not queued.
+#[test]
+fn the_server_takes_only_what_is_still_needed() {
+    let mut t = main_tree();
+    let mut h = H::new();
+    let cfg = RefillConfig { held_root: Some(t.root), held_every: 0, main_every: HOUR, main_total: 150, ..Default::default() };
+    main_run(&mut h, &t.g.g, &cfg, &mut RefillState::default());
+    let mut x = t.g.g.ext(PosId(t.quiet)).unwrap();
+    x.visits = 1;
+    t.g.g.put_ext(PosId(t.quiet), x).unwrap();
+    main_run(&mut h, &t.g.g, &RefillConfig { main_every: 0, ..cfg }, &mut RefillState::default());
+    h.env.close(t.low, Status::WhiteWin);
+    h.row(B64, |r| (r.pos, r.requested_by, r.source) = (t.wide, "ana".into(), Source::User));
+    let Output::Adoption(o) = h.apply(Input::BacklogHouse { now: h.now, lists: vec![MAIN_LINES.into()], cap: 100 }).output else {
+        panic!()
+    };
+    assert_eq!((o.adopted, o.dropped), (2, 3));
+    assert_eq!(o.task_ids.iter().map(|id| h.t(*id).pos).collect::<Vec<_>>(), [t.after_old, t.blank]);
+    h.q.check_invariants().unwrap();
+}
+
 /// Only the best moves are in the list; the others come up as it empties.
 #[test]
 fn the_main_lines_list_is_short() {

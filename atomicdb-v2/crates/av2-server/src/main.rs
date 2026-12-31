@@ -421,6 +421,8 @@ fn main() {
                 backlog_top_up_every: (!flag("--no-backlog-top-up"))
                     .then(|| secs("--backlog-top-up-every", d.backlog_top_up_every.unwrap_or(Duration::from_secs(300)))),
                 backlog_top_up_first: d.backlog_top_up_first,
+                house_lists: std::env::var("AV2_HOUSE_LISTS").map(|v| v.split_whitespace().map(String::from).collect()).unwrap_or_default(),
+                house_waiting: std::env::var("AV2_HOUSE_WAITING").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(d.house_waiting),
             };
             eprintln!("av2-server: selector on: {cfg:?}");
             // What the arms read besides the queue (`selector::ArmSources`).
@@ -714,9 +716,9 @@ fn server_tables() -> Option<Arc<av2_prepare::tb::ServerTables>> {
 /// (`04:30-07:15` UTC, or `off`); `--maint-backlog-below-mate` is v1's
 /// `load-deep-wins --below-mate`; `--maint-backlog-held-every-secs` (86400,
 /// 0 = off) is how often the list of unsearched replies is made again, and
-/// `--maint-backlog-main-every-secs` (0, off) the one of the main lines that
-/// still end in evals of the old net, up to `--maint-backlog-main-total-cp`
-/// (150) given away on a line.  With it on, `POST /admin/backlog-refill`
+/// `AV2_MAIN_LINES` (off; "3600 200": every hour, up to 200 centipawns given
+/// away on a line) the one of the main lines that still end in evals of the
+/// old net.  With it on, `POST /admin/backlog-refill`
 /// starts a run now and `?dry_run=1` says what one would write.
 ///
 /// The mate lengths of the positions the tables closed before
@@ -823,14 +825,16 @@ fn start_maintenance(
             std::process::exit(2)
         });
         let d = av2_queue::backlog_refill::RefillConfig::default();
+        let main_lines: Vec<i64> =
+            std::env::var("AV2_MAIN_LINES").map(|v| v.split_whitespace().filter_map(|n| n.parse().ok()).collect()).unwrap_or_default();
         let cfg = b::BacklogRefillConfig {
             refill: av2_queue::backlog_refill::RefillConfig {
                 max_writes: arg("--maint-backlog-max-writes").and_then(|v| v.parse().ok()).unwrap_or(d.max_writes),
                 scan_steps: arg("--maint-backlog-scan-steps").and_then(|v| v.parse().ok()).unwrap_or(d.scan_steps),
                 below_mate: flag("--maint-backlog-below-mate"),
                 held_every: arg("--maint-backlog-held-every-secs").and_then(|v| v.parse::<i64>().ok()).map_or(d.held_every, |s| s * 1000),
-                main_every: arg("--maint-backlog-main-every-secs").and_then(|v| v.parse::<i64>().ok()).map_or(d.main_every, |s| s * 1000),
-                main_total: arg("--maint-backlog-main-total-cp").and_then(|v| v.parse().ok()).unwrap_or(d.main_total),
+                main_every: main_lines.first().map_or(d.main_every, |s| s * 1000),
+                main_total: main_lines.get(1).copied().unwrap_or(d.main_total),
                 ..d
             },
             quiet,
