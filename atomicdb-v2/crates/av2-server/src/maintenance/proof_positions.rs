@@ -11,6 +11,11 @@
 //! proof with more than [`Config::most`] positions with the winner to move is
 //! read from its root down to that many.
 //!
+//! A proof too large to walk here (more than [`Config::walk`]: most are the
+//! ones people work on for hours) writes the replies the tree has and the
+//! longest line that `provari line` names, in a process of its own
+//! ([`line_rows`]; Moky, 31-Dec-2026).
+//!
 //! Before the first row the whole list is compared with the tree: a proof that
 //! contradicts a proven result writes nothing, and its receipt names the
 //! positions.
@@ -25,6 +30,7 @@ use super::{Ctx, EventLog, LoggedEvent, MaintInput, MaintOutput, read};
 use av2_closure::proof_rows::{ProofRow, RowsOut};
 use av2_closure::provari::OPERATOR_SOURCE;
 use av2_expand::NewPosition;
+use av2_model::record::NO_MATE;
 use av2_model::{BlobRef, Key, Move, PosId, Status};
 use av2_prepare::provari_walk::{How, Listing, NO_VERDICT, tablebases, uci, walk};
 use av2_rules::conv::is_verified;
@@ -47,6 +53,10 @@ const LIST: (&str, i64) = ("list", 2);
 /// The log is read again this often during a run, for a proof that came
 /// meanwhile.
 const AGAIN: Duration = Duration::from_secs(10);
+/// How the walk says that a proof is too large.
+const TOO_LARGE: &str = "more than ";
+/// How long `provari line` may take: 200 s for 42 million positions.
+pub const LINE_WALL: Duration = Duration::from_secs(1_800);
 /// Keys looked up per read of the tree.
 const LOOK: usize = 2_000;
 
@@ -141,6 +151,67 @@ pub fn rows(l: &Listing, tables: bool) -> Result<Vec<ProofRow>, String> {
     Ok(out)
 }
 
+/// A position won in `plies`; `best` is the winner's move, where it is known.
+fn row(fen: String, plies: usize, best: Move) -> ProofRow {
+    let new = NewPosition { key: Key::of_canonical_fen(&fen), fen, terminal: None };
+    // A mate in N plies holds while N more do not pass the 100 of the rule.
+    let slack = 100usize.saturating_sub(plies) as u8;
+    ProofRow { new, mate: Some(plies.min(usize::from(NO_MATE) - 1) as u16), slack, best, next: Vec::new(), whole: false }
+}
+
+/// Who wins and the rows of a proof from what `provari line` says of it: the
+/// replies to its first move, each with its length, and the longest line.
+/// Children before parents, as [`rows`].
+pub fn line_rows(said: &Value) -> Result<(Status, Vec<ProofRow>), String> {
+    let text = |k: &str| said.get(k).and_then(Value::as_str).ok_or_else(|| format!("no {k}"));
+    let legal = |fen: &str| av2_chess::legal_moves(fen).map_err(|e| e.to_string());
+    let after = |fen: &str, uci: &str| av2_chess::apply_move(fen, uci).map_err(|e| e.to_string());
+    let find = |fen: &str, san: &str| -> Result<String, String> {
+        let san = san.trim_end_matches(['+', '#']);
+        let mut moves = legal(fen)?.into_iter();
+        moves.find(|m| av2_chess::san(fen, m).is_ok_and(|s| s == san)).ok_or_else(|| format!("{san} is not a move in {fen}"))
+    };
+    let mv = |m: &str| Move::parse(m).map_err(|_| format!("move {m}"));
+    let root = av2_chess::canonical_fen(text("fen")?);
+    let (mut line, mut fen) = (Vec::new(), root.clone());
+    // `12.` and `12...` are not moves.
+    for san in text("line")?.split_whitespace().filter(|t| !t.ends_with('.')) {
+        let m = find(&fen, san)?;
+        let next = after(&fen, &m)?;
+        line.push((std::mem::replace(&mut fen, next), m));
+    }
+    // The winner moves first when the proof names a move.
+    let first = usize::from(said.get("move").is_some());
+    let moves = said.get("moves").and_then(Value::as_u64).ok_or("no moves")? as usize;
+    let plies = line.len();
+    if plies == 0 || plies + first != 2 * moves || av2_chess::terminal_status(&fen).map_err(|e| e.to_string())?.is_none() {
+        return Err(format!("a line of {plies} plies for a mate in {moves}"));
+    }
+    let white = (root.split(' ').nth(1) == Some("w")) == (first == 1);
+    let mut out: Vec<ProofRow> = Vec::new();
+    for (i, (fen, m)) in line.iter().enumerate().rev() {
+        let winner = (plies - i) % 2 == 1;
+        let mut r = row(fen.clone(), plies - i, if winner { mv(m)? } else { Move::NONE });
+        // A mate in one has no row after it.
+        if let Some(j) = out.len().checked_sub(1) {
+            r.next.push((mv(m)?, j as u32));
+        }
+        if i == first {
+            for d in said.get("defences").and_then(Value::as_array).into_iter().flatten() {
+                let (Some(san), Some(n)) = (d[0].as_str(), d[1].as_u64().filter(|n| *n > 0)) else { return Err(format!("the reply {d}")) };
+                let reply = find(fen, san)?;
+                if reply != *m {
+                    r.next.push((mv(&reply)?, out.len() as u32));
+                    out.push(row(after(fen, &reply)?, 2 * n as usize - 1, Move::NONE));
+                }
+            }
+            r.whole = r.next.len() == legal(fen)?.len();
+        }
+        out.push(r);
+    }
+    Ok((if white { Status::WhiteWin } else { Status::BlackWin }, out))
+}
+
 /// The rows to write: the ones the tree has (`here`), and with `line`, from
 /// the root, the last row, the winner's moves and the reply with the longest
 /// mate, one the tree has where two are as long.  A move to a row left out is
@@ -227,9 +298,12 @@ impl Book {
         Ok(events)
     }
 
-    fn update(&mut self, log: &dyn EventLog, now: i64) -> Result<(), String> {
+    /// `lines`: proofs left out for their size are written now.
+    fn update(&mut self, log: &dyn EventLog, now: i64, lines: bool) -> Result<(), String> {
         let receipts = self.new_events(log, EVENT, now)?;
+        let left = |p: &Value| p.get("error").and_then(Value::as_str).is_some_and(|e| e.starts_with(TOO_LARGE));
         let ours = receipts.iter().filter(|e| e.payload.get(LIST.0).and_then(Value::as_i64) == Some(LIST.1));
+        let ours = ours.filter(|e| !(lines && left(&e.payload)));
         self.done.extend(ours.filter_map(|e| blob_of(&e.payload)));
         for e in self.new_events(log, "PROVARI_ACCEPTED", now)? {
             if let Some(b) = blob_of(&e.payload).filter(|b| self.listed.insert(*b)) {
@@ -245,22 +319,27 @@ impl Book {
     }
 }
 
+/// What `provari line` says of a stored proof.
+pub type LineOf = Box<dyn Fn(&[u8]) -> Result<Value, String> + Send + Sync>;
+
 pub struct ProofPositions {
     pub cfg: Config,
+    /// For a proof too large to walk; without it such a proof writes nothing.
+    pub line: Option<LineOf>,
     book: std::sync::Mutex<Book>,
     tables: Option<av2_tb::Tablebases>,
 }
 
 impl ProofPositions {
     pub fn new(cfg: Config, tables: Option<av2_tb::Tablebases>) -> ProofPositions {
-        ProofPositions { cfg, book: Default::default(), tables: tables.filter(|t| t.is_open()) }
+        ProofPositions { cfg, line: None, book: Default::default(), tables: tables.filter(|t| t.is_open()) }
     }
 
     /// Write every accepted proof that has no receipt.
     pub fn run(&self, ctx: &Ctx) -> Result<String, String> {
         let Some(log) = ctx.host.log() else { return Ok("no event log".into()) };
         let mut book = self.book.lock().unwrap_or_else(|e| e.into_inner());
-        book.update(log, ctx.host.now_ms())?;
+        book.update(log, ctx.host.now_ms(), self.line.is_some())?;
         if book.waiting.is_empty() {
             return Ok("0 proofs written".into());
         }
@@ -270,7 +349,7 @@ impl ProofPositions {
                 return Err("stopping".into());
             }
             if looked.elapsed() >= AGAIN {
-                book.update(log, ctx.host.now_ms())?;
+                book.update(log, ctx.host.now_ms(), self.line.is_some())?;
                 looked = Instant::now();
             }
             let Some((blob, e)) = book.next() else { break };
@@ -321,23 +400,30 @@ impl ProofPositions {
         log(json!({"proof_blob": blob.0}))?;
         let w = walk(&bytes, self.tables.is_some().then_some(&probe), self.cfg.walk);
         let ended = || log(json!({"proof_blob": blob.0, "ended": true}));
-        let w = match w {
-            Ok(w) => w,
-            Err(e) => {
+        let (win, winner_rows, complete, rows) = match (w, &self.line) {
+            (Ok(w), _) => {
+                let win = if w.attacker_white { Status::WhiteWin } else { Status::BlackWin };
+                let tables = w.tablebases > 0;
+                let l = w.list(self.cfg.most);
+                drop(w);
+                let (winner_rows, complete) = (l.winner_rows, l.complete);
+                let rows = rows(&l, tables);
+                drop(l);
+                // The list is the last large thing in memory.
+                ended()?;
+                (win, winner_rows, complete, rows.map_err(never)?)
+            }
+            // Lines that end in the tables have no length.
+            (Err(e), Some(line)) if e.starts_with(TOO_LARGE) && tablebases(&bytes) == 0 => {
+                ended()?;
+                let (win, rows) = line(&bytes).and_then(|said| line_rows(&said)).map_err(|e| never(format!("provari's line: {e}")))?;
+                (win, rows.iter().filter(|r| r.mate.is_some_and(|m| m % 2 == 1)).count(), false, rows)
+            }
+            (Err(e), _) => {
                 ended()?;
                 return Err(if e.starts_with(NO_VERDICT) { Stop::Now(e) } else { never(e) });
             }
         };
-        let win = if w.attacker_white { Status::WhiteWin } else { Status::BlackWin };
-        let tables = w.tablebases > 0;
-        let l = w.list(self.cfg.most);
-        drop(w);
-        let (winner_rows, complete) = (l.winner_rows, l.complete);
-        let rows = rows(&l, tables);
-        drop(l);
-        // The list is the last large thing in memory.
-        ended()?;
-        let rows = rows.map_err(never)?;
         let (mut here, mut against) = (Vec::with_capacity(rows.len()), Vec::new());
         for part in rows.chunks(LOOK) {
             if ctx.stopping() {
