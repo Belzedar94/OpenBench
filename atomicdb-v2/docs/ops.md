@@ -379,6 +379,10 @@ with `AV2_RESTIC_GRAPH_KEEP` (`--keep-daily 3 --keep-weekly 2`) and
 `--prune`; the daily `offsite_backup.sh` prune frees the data. A failed
 `forget` (lock held) is logged and left for the next night.
 
+A run starts with `restic unlock`, which removes only the locks of processes
+that are gone (a stopped drill left one on 30-Dec-2026, and the next backup
+failed at its `tag`), and waits up to 30 minutes for a lock that is held.
+
 restic is production's: `/root/restic_env.sh` (repository on the Storage
 Box over SFTP port 23, password file in `/root/.config/restic`, the same
 `--limit-upload 60000` as `offsite_backup.sh`). Retention needs nothing new:
