@@ -367,7 +367,7 @@ impl SiteRead for FixtureSite {
             moves: PROOF.moves.into(),
             tables: false,
             positions: 249,
-            small: true,
+            closed: None,
         })
     }
     #[cfg(feature = "store")]

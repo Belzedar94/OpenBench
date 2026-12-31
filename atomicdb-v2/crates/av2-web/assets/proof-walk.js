@@ -67,13 +67,13 @@
     // The line, each move a way back to it.
     const first = (host.dataset.fen.split(" ")[1] === "b") ? 1 : 0;
     lineBox.replaceChildren(...seen.line.flatMap((san, i) => {
-      const b = document.createElement("button"), ply = i + first;
+      const b = document.createElement("button"), one = document.createElement("span"), ply = i + first;
       b.type = "button";
       b.dataset.ply = i + 1;
       b.textContent = san;
       if (i + 1 === seen.line.length) b.setAttribute("aria-current", "true");
-      const no = ply % 2 === 0 ? (ply >> 1) + 1 + ". " : i === 0 ? (ply >> 1) + 1 + "... " : "";
-      return [no, b, " "];
+      one.append(ply % 2 === 0 ? (ply >> 1) + 1 + ". " : i === 0 ? (ply >> 1) + 1 + "... " : "", b);
+      return [one, " "];
     }));
     list.replaceChildren(...seen.moves.map((m, i) => {
       const li = document.createElement("li"), b = document.createElement("button"), left = document.createElement("span");

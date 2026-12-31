@@ -895,12 +895,24 @@ impl StoreSite {
         (Key::of_canonical_fen(&v.fen(id)?) == k).then_some(id)
     }
 
+    /// Why the site cannot open a proof (`proof/<key>/`), from its receipt.
+    fn proof_closed(e: &av2_projection::query::Event) -> Option<&'static str> {
+        let number = |k: &str| e.payload.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
+        if number("won_positions").max(number("positions")) > PROOF_OPENS_MOST {
+            Some("This proof is too large to open here.")
+        } else if number("tablebases") > 6 {
+            // The walk reads Syzygy tables, and there are none with more pieces.
+            Some("This proof ends in our own tables of pawn endings, and this page cannot read them yet.")
+        } else {
+            None
+        }
+    }
+
     /// The uploaded proof of a position.
     fn proof_of(&self, key: &str) -> Option<ProofFile> {
         let e = self.meta.as_ref()?.accepted_proof(key).ok().flatten()?;
         let number = |k: &str| e.payload.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
-        let opens = number("won_positions").max(number("positions")) <= PROOF_OPENS_MOST;
-        Some(ProofFile { bytes: number("bytes"), positions: number("positions"), opens })
+        Some(ProofFile { bytes: number("bytes"), positions: number("positions"), opens: Self::proof_closed(&e).is_none() })
     }
 
     /// The nearest uploaded proof above `id` that goes through it: a proof has
@@ -1664,17 +1676,17 @@ impl SiteRead for StoreSite {
             moves: number("moves"),
             tables: number("tablebases") > 0,
             positions: number("positions"),
-            small: number("won_positions").max(number("positions")) <= PROOF_OPENS_MOST,
+            closed: Self::proof_closed(&e),
         })
     }
 
     fn proof_look(&self, key: &str, play: &[&str]) -> ProofLook {
         let no = |why: &str| ProofLook::No(why.into());
         let event = self.meta.as_ref().and_then(|m| m.accepted_proof(key).ok().flatten());
-        let number = |k: &str| event.as_ref()?.payload.get(k)?.as_u64();
-        let Some(blob) = number("proof_blob") else { return no("There is no proof of this position.") };
-        if number("won_positions").max(number("positions")) > Some(PROOF_OPENS_MOST) {
-            return no("This proof is too large to open here.");
+        let blob = event.as_ref().and_then(|e| e.payload.get("proof_blob")?.as_u64());
+        let (Some(event), Some(blob)) = (event, blob) else { return no("There is no proof of this position.") };
+        if let Some(why) = Self::proof_closed(&event) {
+            return no(why);
         }
         let reader = self.reader.clone();
         let proof = match self.shelf.open(blob, self.tables.clone(), move || reader.read(|v| v.blob(av2_model::BlobRef(blob)))) {
@@ -3375,7 +3387,7 @@ pub(crate) mod tests {
         c.execute(add, (&key, payload.to_string())).unwrap();
         let site = StoreSite::new(s.reader(), None, None).with_meta(Arc::new(MetaReader::open(&db).unwrap()));
         let h = site.proof_head(&key).unwrap();
-        assert_eq!((h.white_wins, h.moves, h.tables, h.positions, h.small), (true, 8, false, 249, true));
+        assert_eq!((h.white_wins, h.moves, h.tables, h.positions, h.closed), (true, 8, false, 249, None));
         let look = |play: &[&str]| {
             for _ in 0..600 {
                 match site.proof_look(&key, play) {
@@ -3400,9 +3412,13 @@ pub(crate) mod tests {
         // One that is too large is not even read.
         payload["won_positions"] = 1_000_001.into();
         c.execute(add, (&key, payload.to_string())).unwrap();
-        drop(c);
-        assert!(!site.proof_head(&key).unwrap().small);
+        assert!(site.proof_head(&key).unwrap().closed.is_some_and(|w| w.contains("too large")));
         assert!(look(&[]).is_err_and(|e| e.contains("too large")));
+        // Nor one that ends in tables of more pieces than Syzygy has.
+        (payload["won_positions"], payload["tablebases"]) = (9.into(), 9.into());
+        c.execute(add, (&key, payload.to_string())).unwrap();
+        drop(c);
+        assert!(look(&[]).is_err_and(|e| e.contains("our own tables")));
         done((site, reader), s, dir);
     }
 

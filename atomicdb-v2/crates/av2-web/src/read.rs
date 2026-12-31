@@ -459,8 +459,8 @@ pub struct ProofHead {
     pub moves: u64,
     pub tables: bool,
     pub positions: u64,
-    /// Small enough to be opened on the site.
-    pub small: bool,
+    /// Why the site cannot open it.
+    pub closed: Option<&'static str>,
 }
 
 /// What a proof plays after some moves.
