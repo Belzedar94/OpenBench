@@ -41,10 +41,16 @@
     return fetch(navUrl(u), {headers: headers, credentials: 'same-origin'});
   }
 
+  // With "Search all new moves" on, evals land while the reader moves around.
+  function freshFor() {
+    try { if (localStorage.getItem('atomicdb-every-move') === '1') { return 3000; } } catch (e) {}
+    return FRESH_MS;
+  }
+
   function load(u, early) {
     const key = u.pathname + u.search;
     let hit = cache.get(key);
-    if (hit && Date.now() - hit.at > FRESH_MS) { cache.delete(key); hit = null; }
+    if (hit && Date.now() - hit.at > freshFor()) { cache.delete(key); hit = null; }
     if (!hit) {
       hit = {at: Date.now(), early: early};
       hit.p = ask(u, early).then(r => { if (!r.ok) { throw new Error('nav ' + r.status); } return r.json(); });
@@ -152,6 +158,20 @@
     const row = cell && explorerUrl(cell.parentNode.getAttribute('href'));
     return row && row.pathname.startsWith(EXPLORE) ? row.href : href;
   }
+
+  // The same position again, with what has landed since (multiselect.js).
+  window.atomicdbRefresh = async function () {
+    const at = location.href;
+    const gen = window.__av2Gen;
+    const u = explorerUrl(at);
+    if (!u || !ready()) { return; }
+    cache.delete(u.pathname + u.search);
+    try {
+      const data = await load(u, false);
+      // Not over a move played in the meantime.
+      if (location.href === at && window.__av2Gen === gen) { apply(data); }
+    } catch (e) {}
+  };
 
   // Board moves and play-a-line go through here (islands/board.rs, explore.js).
   window.atomicdbNavigate = function (href) {
