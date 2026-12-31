@@ -464,6 +464,28 @@ fn a_build_without_lease_tokens_is_refused() {
     assert_eq!(h.lease_out(r), LeaseOut::UpgradeRequired);
 }
 
+// ------------------------------------------------------------ old nets
+
+/// math_god, 31-Dec-2026: a machine whose engine has an old net gets no large
+/// search of somebody else and no main line; its own requests and the first
+/// searches it still does.
+#[test]
+fn an_old_net_gets_no_large_search_of_others() {
+    let mut h = H::new();
+    let (large, small, own) = (h.user("ann", B512), h.user("ann", B64), h.user("bob", B512));
+    let line = h.row(B64, |t| {
+        t.source = Source::User;
+        t.requested_by = "ann".into();
+        t.arm = av2_queue::backlog::MAIN_LINES_ARM.into();
+    });
+    let mut lease = |machine: &str, old| h.lease_with("bob", machine, |r| r.old_net = old);
+    let mut got = [lease("b#1", true), lease("b#2", true)];
+    got.sort();
+    assert_eq!((got, lease("b#3", true)), ([Some(small), Some(own)], None));
+    let mut got = [lease("b#4", false), lease("b#5", false)];
+    got.sort();
+    assert_eq!(got, [Some(large), Some(line)]);
+}
 // ------------------------------------------------------------ max_budget
 
 /// test_max_budget.py::CappedLeaseTests::test_the_cap_is_inclusive / test_a_capped_lease_skips_the_larger_task_ahead
