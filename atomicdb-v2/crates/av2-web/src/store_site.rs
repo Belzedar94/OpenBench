@@ -36,7 +36,7 @@ mod live;
 /// What players say of endgames.
 mod notes;
 /// The proofs that people click through.
-mod shelf;
+pub(crate) mod shelf;
 pub use live::{CatalogueEntry, Census, ReachRow, catalogue_entries, measure_census, measure_reach};
 pub use notes::NoteRules;
 
@@ -1682,17 +1682,7 @@ impl SiteRead for StoreSite {
             shelf::Opened::Soon => return ProofLook::Soon,
             shelf::Opened::Never(_) => return no("This proof cannot be opened here. You can still download it."),
         };
-        let mut seen = ProofSeen { fen: proof.root_fen(), ..Default::default() };
-        let Some(mut at) = proof.see(&seen.fen) else { return no("This proof cannot be opened here. You can still download it.") };
-        for mv in play {
-            let Some(m) = at.moves.into_iter().find(|m| m.uci == *mv) else { return no("The proof does not have this line.") };
-            let Some(next) = proof.see(&m.fen) else { return no("The proof does not have this line.") };
-            seen.line.push(m.san);
-            (seen.fen, at) = (m.fen, next);
-        }
-        (seen.winner_to_move, seen.length, seen.table) = (at.winner_to_move, at.length, at.table);
-        seen.moves = at.moves.into_iter().map(|m| ProofMove { uci: m.uci, san: m.san, length: m.length }).collect();
-        ProofLook::Seen(seen)
+        shelf::look(&proof, play)
     }
     fn mate_line(&self, key: &str, play: &str) -> Vec<LineStep> {
         let steps = self.reader.read(|v| Self::lookup(v, key).map(|id| mate_line(v, id))).unwrap_or_default();

@@ -2304,6 +2304,35 @@ mod tests {
         assert_eq!(r.status(), StatusCode::NOT_FOUND);
     }
 
+    /// math_god and jean_heibig, 31-Dec-2026: click through a proof.
+    #[cfg(feature = "store")]
+    #[tokio::test]
+    async fn a_proof_has_a_page_to_click_through() {
+        use crate::fixture::PROOF_KEY;
+        let (app, _) = app();
+        let page = format!("/atomicdb/proof/{PROOF_KEY}/");
+        let html = text(get(&app, &format!("{page}?play=c4c5"), &[]).await).await;
+        assert!(html.contains("White wins in 8") && html.contains("data-play=\"c4c5\"") && html.contains("proof-walk.js"), "{html}");
+        let look = |play: String| {
+            let (app, uri) = (app.clone(), format!("{page}look/?play={play}"));
+            async move {
+                let r = get(&app, &uri, &[]).await;
+                (r.status(), serde_json::from_str::<serde_json::Value>(&text(r).await).unwrap())
+            }
+        };
+        let (status, first) = look(String::new()).await;
+        assert_eq!((status, &first["winner"], &first["length"]), (StatusCode::OK, &true.into(), &8.into()), "{first}");
+        assert_eq!(first["moves"].as_array().unwrap().len(), 1, "the winner's one move: {first}");
+        let (_, then) = look(first["moves"][0][0].as_str().unwrap().into()).await;
+        assert!(then["winner"] == false && then["line"].as_array().unwrap().len() == 1, "{then}");
+        let left: Vec<u64> = then["moves"].as_array().unwrap().iter().map(|m| m[2].as_u64().unwrap()).collect();
+        assert!(left.len() > 1 && left.is_sorted_by(|a, b| a >= b), "the longest first: {left:?}");
+        let (status, no) = look("a1a1".into()).await;
+        assert!(status == StatusCode::NOT_FOUND && no["error"].is_string(), "{no}");
+        assert_eq!(look(vec!["a1a1"; 500].join(",")).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(get(&app, &format!("/atomicdb/proof/{ROOT}/"), &[]).await.status(), StatusCode::NOT_FOUND);
+    }
+
     #[tokio::test]
     async fn people_pages_render() {
         let (app, _) = app();

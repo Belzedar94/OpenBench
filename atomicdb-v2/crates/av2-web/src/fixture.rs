@@ -348,7 +348,36 @@ fn with_days(rows: &[RootRow]) -> Vec<RootRow> {
     rows
 }
 
+/// The position of the one proof here (`proof/<key>/`).
+#[cfg(feature = "store")]
+pub const PROOF_KEY: &str = "8cb03702c7c55ef74ed76de108c6912f2315c2a4b4fd15178bc3100e2d502791";
+#[cfg(feature = "store")]
+static PROOF: std::sync::LazyLock<av2_prepare::provari_walk::Walked> = std::sync::LazyLock::new(|| {
+    let file = include_bytes!("../../av2-prepare/tests/fixtures/provari/turned-v3.pvr");
+    av2_prepare::provari_walk::walk(file, None, 100_000).expect("a proof that the checker accepts")
+});
+
 impl SiteRead for FixtureSite {
+    #[cfg(feature = "store")]
+    fn proof_head(&self, key: &str) -> Option<ProofHead> {
+        let fen = PROOF.root_fen();
+        (key == PROOF_KEY).then(|| ProofHead {
+            fen,
+            white_wins: true,
+            moves: PROOF.moves.into(),
+            tables: false,
+            positions: 249,
+            small: true,
+        })
+    }
+    #[cfg(feature = "store")]
+    fn proof_look(&self, key: &str, play: &[&str]) -> ProofLook {
+        if key == PROOF_KEY {
+            crate::store_site::shelf::look(&PROOF, play)
+        } else {
+            ProofLook::No("There is no proof of this position.".into())
+        }
+    }
     fn endings(&self) -> Option<&av2_tb::endings::Endings> {
         self.endings.as_ref()
     }

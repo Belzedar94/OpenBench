@@ -4,7 +4,7 @@
 //! whole (`av2_prepare::provari_walk`).  So the first click unpacks it, and it
 //! stays here while somebody looks at it.
 
-use crate::read::PROOF_OPENS_MOST;
+use crate::read::{PROOF_OPENS_MOST, ProofLook, ProofMove, ProofSeen};
 use av2_prepare::provari_walk::{Walked, walk};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -96,6 +96,22 @@ impl Shelf {
             k.blob == blob || k.what.is_none() || room <= ROOM
         });
     }
+}
+
+/// What the proof plays after `play` (UCI moves from its position).
+pub fn look(proof: &Walked, play: &[&str]) -> ProofLook {
+    let no = |why: &str| ProofLook::No(why.into());
+    let mut seen = ProofSeen { fen: proof.root_fen(), ..Default::default() };
+    let Some(mut at) = proof.see(&seen.fen) else { return no("This proof cannot be opened here. You can still download it.") };
+    for mv in play {
+        let Some(m) = at.moves.into_iter().find(|m| m.uci == *mv) else { return no("The proof does not have this line.") };
+        let Some(next) = proof.see(&m.fen) else { return no("The proof does not have this line.") };
+        seen.line.push(m.san);
+        (seen.fen, at) = (m.fen, next);
+    }
+    (seen.winner_to_move, seen.length, seen.table) = (at.winner_to_move, at.length, at.table);
+    seen.moves = at.moves.into_iter().map(|m| ProofMove { uci: m.uci, san: m.san, length: m.length }).collect();
+    ProofLook::Seen(seen)
 }
 
 #[cfg(test)]
