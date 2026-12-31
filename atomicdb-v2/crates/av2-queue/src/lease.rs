@@ -8,7 +8,7 @@
 //! row in the total order" (OQ-16): no row is locked and skipped, and a slot
 //! cannot hold two leases from two concurrent calls.
 
-use crate::backlog::RELINES_ARM;
+use crate::backlog::{MAIN_LINES_ARM, RELINES_ARM};
 use crate::budget::white_lines;
 use crate::consts::*;
 use crate::env::QueueEnv;
@@ -581,10 +581,20 @@ impl QueueState {
         taken.split_off(1)
     }
 
+    /// A search that a machine with an old net does not get: somebody else's
+    /// request larger than a first search (math_god, 31-Dec-2026: 512M nodes
+    /// that he had asked for ran with the old net, and the site does not
+    /// search the same size again), and the main lines, which are there for
+    /// the evals of the new one.
+    fn wants_the_new_net(r: &LeaseReq, t: &Task) -> bool {
+        !t.asked_by(&r.account) && (t.budget > FIRST_SEARCH_NODES || t.arm == MAIN_LINES_ARM)
+    }
+
     /// Whether this worker may run this row at all.
     fn may_run(&self, r: &LeaseReq, t: &Task, trusted: bool, env: &dyn QueueEnv) -> bool {
         (!t.trusted_only || trusted)
             && !r.max_budget.is_some_and(|m| t.budget > m)
+            && !(r.old_net && Self::wants_the_new_net(r, t))
             && env.serves_task(t)
             && !self.waits_for_a_visit(t, env.visits(t.pos))
             && fits_slot(t, r.telemetry.threads)

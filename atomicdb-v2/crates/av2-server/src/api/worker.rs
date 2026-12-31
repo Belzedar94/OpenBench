@@ -193,6 +193,7 @@ fn next_tasks(st: &ApiState, f: &Form, user: &Account) -> Result<Vec<Json>, Resp
         tb: f.get("tb") == Some("1"),
         batch: f.str("batch").parse::<usize>().unwrap_or(1).min(st.lease_batch),
         only,
+        old_net: old_net(&sha_field(f.str("engine_sha")), build),
     });
     match queue_input(st, input)?.0 {
         Output::Lease(LeaseOut::Task { grant }) => Ok(vec![task_of(st, f, grant, looks_for(f), user)]),
@@ -201,6 +202,15 @@ fn next_tasks(st: &ApiState, f: &Form, user: &Account) -> Result<Vec<Json>, Resp
         Output::Lease(LeaseOut::UpgradeRequired) => Err(Resp::error(400, "upgrade-required")),
         other => Err(unexpected(other)),
     }
+}
+
+/// The first worker that asks for the engines with the net of 27-Dec-2026.
+const NEW_NET_BUILD: i64 = 2026122701;
+
+/// Whether an engine has an older net: its print says so, and without one the
+/// age of the worker, which would have fetched the newer engine.
+fn old_net(engine_sha: &str, build: i64) -> bool {
+    if engine_sha.is_empty() { build < NEW_NET_BUILD } else { !av2_model::nets::is_new(engine_sha) }
 }
 
 /// Whether this worker gets blocks of quick looks (`looks.rs`): it says so
@@ -726,5 +736,18 @@ pub fn solve_submit(st: &ApiState, req: &Req) -> Resp {
                 ("certificate_nodes", Json::Int(s.certificate_nodes as i64)),
             ]))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn which_workers_have_an_old_net() {
+        let (old, new) = ("e273e31ff99d", "c59c0bebe8a2");
+        assert!(old_net(old, 2026112501) && old_net(old, 2027010201) && old_net("", 2026112501));
+        assert!(!old_net(new, 2026112501) && !old_net(new, 2027010201) && !old_net("", NEW_NET_BUILD));
+        assert!(!old_net("0123456789ab", 2026112501), "an engine that nobody knows is a later one");
     }
 }
