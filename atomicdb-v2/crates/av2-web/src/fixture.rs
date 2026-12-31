@@ -8,7 +8,7 @@
 //! simplest faithful way and says so (request ladder, summaries).
 
 use crate::format::thousands;
-use crate::pages::notes::{MAX_MEN, ending, men, own_tags};
+use crate::pages::notes::{MAX_MEN, ending, men, own_tags, takes};
 use crate::read::*;
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -811,7 +811,7 @@ impl SiteRead for FixtureSite {
     }
 
     fn takes_note(&self, key: &str) -> bool {
-        self.positions.get(key).is_some_and(|p| !p.status.is_closed() && men(&p.fen) <= MAX_MEN)
+        self.positions.get(key).is_some_and(|p| !p.status.is_closed() && takes(&p.fen))
     }
 
     fn noted(&self, _key: &str, account: &str) -> bool {
@@ -819,11 +819,11 @@ impl SiteRead for FixtureSite {
     }
 
     fn next_note(&self, after: &str, _user: &str) -> Option<String> {
-        self.positions.keys().find(|k| *k != after && self.takes_note(k)).cloned()
+        self.positions.iter().find(|(k, p)| *k != after && self.takes_note(k) && men(&p.fen) <= MAX_MEN).map(|(k, _)| k.clone())
     }
 
     fn note_flags(&self) -> Vec<(String, String)> {
-        let shown = self.positions.iter().filter(|(k, _)| crate::pages::notes::on() && self.takes_note(k));
+        let shown = self.positions.iter().filter(|(k, p)| crate::pages::notes::on() && self.takes_note(k) && men(&p.fen) <= MAX_MEN);
         shown.take(1).map(|(k, p)| (k.clone(), ending(&p.fen))).collect()
     }
 
