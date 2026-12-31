@@ -1561,7 +1561,7 @@ mod web {
             println!("av2-server: {} tables of endings on the site", endings.list.len());
             site = site.with_endings(endings);
         }
-        if let Some((packs, tables)) = proof_cache() {
+        if let Some((packs, tables)) = super::proof_cache() {
             site = site.with_proof_cache(packs, tables);
         }
         // Notes on endgames (jean_heibig, 29-Dec-2026): `AV2_NOTES` names the
@@ -1892,7 +1892,7 @@ mod api_main {
         // Shown wins that the workers' provari tries to prove (`api/wins.rs`):
         #[cfg(feature = "web")]
         {
-            st.packs = proof_cache().map(|(p, _)| p);
+            st.packs = super::proof_cache().map(|(p, _)| p);
         }
         // `prove-wins/`, next to the store; off until AV2_PROVE_WINS says for
         // how long and how often.
