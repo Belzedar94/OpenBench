@@ -80,6 +80,29 @@ pub fn multipv_for(visits: i32, budget: Option<u64>, seeding: bool, clamp: Optio
     if visits < 3 { 5 } else { 3 }
 }
 
+/// Whether [`white_lines`] is on.
+static WHITE_LINES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Set [`white_lines`] (server startup only; `AV2_WHITE_LINES`).
+pub fn set_white_lines(on: bool) {
+    WHITE_LINES.store(on, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The lines a search goes out with (math_god, 31-Dec-2026).  With White to
+/// move one winning move is enough, and 5 lines took twice the nodes of 2 to
+/// find it: at most 2 from 128M on and 1 from 2B on.  The first look of 64M
+/// keeps its 5, for the candidate moves.  With Black to move every reply must
+/// fall, and fewer lines saved nothing.
+pub fn white_lines(white_to_move: bool, budget: u64, lines: u32) -> u32 {
+    let most = match budget {
+        _ if !white_to_move || !WHITE_LINES.load(std::sync::atomic::Ordering::Relaxed) => return lines,
+        0..WHITE_TWO_LINES_FROM => return lines,
+        WHITE_TWO_LINES_FROM..WHITE_ONE_LINE_FROM => 2,
+        _ => 1,
+    };
+    lines.min(most)
+}
+
 /// `caps_interior(pos, budget)` (PRI-5.7).
 pub fn caps_interior(p: Option<&PosInfo>, budget: u64, interior_deep_rungs: bool) -> bool {
     match p {
