@@ -447,7 +447,7 @@ pub struct ProofAbove {
 
 /// The most positions with the winner to move that a proof reaches, for the
 /// site to open it (jean_heibig: "at least for small proof sizes under 1M"):
-/// all but one in 1,000.  Each costs about 15 microseconds at the first click.
+/// all but one in 1,000.  Each costs about 25 microseconds at the first click.
 pub const PROOF_OPENS_MOST: u64 = 1_000_000;
 
 /// An uploaded proof, for the page that clicks through it.
