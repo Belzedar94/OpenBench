@@ -118,9 +118,14 @@ impl<T: Send + Sync + 'static> Snap<T> {
         self.get_within(fresh, Duration::MAX, required, background, build)
     }
 
+    /// The value as it is, whatever its age.
+    pub(super) fn peek(&self) -> Option<Arc<T>> {
+        self.slot.lock().ok().and_then(|s| s.as_ref().map(|(_, v)| v.clone()))
+    }
+
     /// [`Snap::get`], but a value older than `oldest` is not served: it counts
     /// as missing.
-    fn get_within(
+    pub(super) fn get_within(
         &self,
         fresh: Duration,
         oldest: Duration,

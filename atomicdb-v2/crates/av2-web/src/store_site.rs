@@ -3054,13 +3054,33 @@ pub(crate) mod tests {
             let flags = site(true).note_flags();
             assert_eq!(flags.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), if who == "eve" { vec![below.as_str()] } else { vec![] });
         }
+        // The first click is an intuition; what jean says next shows on the
+        // same site at once, and so does taking it back.
+        let kept = site(true);
+        for (seq, sure, want) in [
+            (4, 1, [Status::Unknown, Status::Unknown, Status::WhiteWin]),
+            (5, 3, [Status::WhiteWin, Status::WhiteWin, Status::WhiteWin]),
+            (6, 2, [Status::Unknown, Status::WhiteWin, Status::WhiteWin]),
+        ] {
+            let op = MetaOp::Note {
+                account: "jean".into(),
+                key: below.clone(),
+                result: "WHITE_WIN".into(),
+                sure,
+                tags: vec![],
+                why: "".into(),
+            };
+            p.apply_frame(seq, &[Meta::new(seq as i64, op).to_fact()]).unwrap();
+            p.commit().unwrap();
+            assert_eq!(kept.explorer(&start, &[]).unwrap().notes.and_then(|n| n.levels), Some(want));
+        }
         // bob's record: a note of theirs on a position that is solved.
         let e = site(true).explorer(&start, &[]).unwrap();
         let solved = e.rows.iter().find(|r| r.status == Status::Draw).unwrap().key.clone();
         let of = |k: &str| site(true).page_version(PageKind::Explorer, Some(k));
         let below_before = of(&below);
         let op = MetaOp::Note { account: "bob".into(), key: solved, result: "DRAW".into(), sure: 1, tags: vec![], why: "".into() };
-        p.apply_frame(4, &[Meta::new(2, op).to_fact()]).unwrap();
+        p.apply_frame(7, &[Meta::new(7, op).to_fact()]).unwrap();
         p.commit().unwrap();
         assert_ne!(of(&below), below_before, "a page with a note of bob's shows the new record");
         // Too many men for a note of its own; and the switch off.
