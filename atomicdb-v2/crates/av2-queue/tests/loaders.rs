@@ -1260,8 +1260,8 @@ fn the_server_takes_from_the_main_lines_itself() {
     assert_eq!((full.adopted, full.dropped), (0, 0), "three wait already");
     // A request goes first on an ordinary machine.
     let asked = h.user("stranger", B128);
-    assert_eq!(h.lease("me", "home"), Some(asked));
-    let ran = h.lease("me", "home").expect("then one of the server's");
+    assert_eq!(h.lease("me", "home#1"), Some(asked));
+    let ran = h.lease("me", "home#2").expect("then one of the server's");
     assert!(first.task_ids.contains(&ran));
     assert_eq!(house(&mut h, &[MAIN_LINES], 3).adopted, 1, "one is running, so there is room for one");
     // People take what is left.
@@ -1302,7 +1302,8 @@ fn the_main_lines_list_is_short() {
     let t = main_tree();
     let mut h = H::new();
     let mut state = RefillState::default();
-    let cfg = RefillConfig { held_root: Some(t.root), held_every: 0, main_every: HOUR, main_rows: 2, ..Default::default() };
+    let cfg =
+        RefillConfig { held_root: Some(t.root), held_every: 0, main_every: HOUR, main_total: 150, main_rows: 2, ..Default::default() };
     let rep = main_run(&mut h, &t.g.g, &cfg, &mut state);
     assert_eq!((rep.main_found, rep.main_listed), (5, 2));
     assert_eq!(main_open(&h), [t.quiet, t.after_old]);
