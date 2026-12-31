@@ -44,6 +44,20 @@ const FT5: &str = "atomic-ft5-0p8B.nnue";
 /// The net new searches run with.
 pub const NEWEST: &str = "atomic-a3e16ec61fc6.nnue";
 
+/// The first worker that asks for the engines with the net of 27-Dec-2026.
+pub const NEW_NET_BUILD: i64 = 2026122701;
+
+/// Whether a worker searches with an older net: the print of its engine says
+/// so, and without one its age (it would have fetched the newer engine).
+pub fn worker_is_old(engine_sha: &str, build: i64) -> bool {
+    if engine_sha.is_empty() { build < NEW_NET_BUILD } else { !is_new(engine_sha) }
+}
+
+/// The last engine for macOS: there is none with the new net.
+pub fn last_for_mac(engine_sha: &str) -> bool {
+    engine_sha.starts_with("74339e240af5")
+}
+
 /// The net of the engine with this sha256.
 pub fn net_of(engine_sha: &str) -> Option<&'static str> {
     let head = engine_sha.get(..12)?;
@@ -96,5 +110,15 @@ mod tests {
         assert!(is_new("0123456789abcdef"));
         assert!(!is_new("e273e31ff99daf0bbed4638de8bb1f2f763768e0a185f174843d3849f8d08424"));
         assert!(!is_new("3aeef2a3ffffffff") && !is_new(""));
+    }
+
+    #[test]
+    fn which_workers_have_an_old_net() {
+        let (old, new) = ("e273e31ff99d", "c59c0bebe8a2");
+        assert!(worker_is_old(old, 2026112501) && worker_is_old(old, 2027010201) && worker_is_old("", 2026112501));
+        assert!(!worker_is_old(new, 2026112501) && !worker_is_old(new, 2027010201) && !worker_is_old("", NEW_NET_BUILD));
+        assert!(!worker_is_old("0123456789ab", 2026112501), "an engine that nobody knows is a later one");
+        let macs: Vec<&str> = ENGINES.iter().map(|e| e.0).filter(|sha| last_for_mac(sha)).collect();
+        assert_eq!(macs.len(), 1, "take it out when macOS gets the new net");
     }
 }

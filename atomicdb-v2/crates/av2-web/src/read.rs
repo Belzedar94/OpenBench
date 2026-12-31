@@ -1048,6 +1048,9 @@ pub struct Notice {
     /// It is about the account's workers.
     #[serde(default)]
     pub workers: bool,
+    /// They need the current version.
+    #[serde(default)]
+    pub update: bool,
 }
 
 impl Notice {
@@ -1065,7 +1068,7 @@ impl Notice {
     /// Where it leads: its position, or the account's own queue page.
     pub fn href(&self) -> String {
         if self.workers {
-            return "/atomicdb/workers/".into();
+            return if self.update { "/atomicdb/docs/contributing/" } else { "/atomicdb/workers/" }.into();
         }
         if self.key.is_empty() {
             return "/atomicdb/me/queue/".into();

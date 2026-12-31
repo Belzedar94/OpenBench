@@ -224,7 +224,7 @@ Errors, checked in this order:
 |---|---|---|
 | 403 | `{"error": "bad credentials"}` | 1.2 |
 | 400 | `{"error": "max_budget must be a positive whole number of nodes"}` | `max_budget` present and not a positive integer (checked before anything is written) |
-| 400 | `{"error": "upgrade-required"}` | **v2 only (D8, section 10):** `worker_build` below 2026072203 or absent; checked after `max_budget`, nothing is written |
+| 400 | `{"error": "upgrade-required"}` | **v2 only (D8, section 10):** `worker_build` below 2026072203 or absent; checked after `max_budget`, nothing is written. With `AV2_NEW_NET_ONLY=1` also a worker whose `engine_sha` is an engine with a net from before 27-Dec-2026 (without `engine_sha`: a `worker_build` below 2026122701), except the last engine for macOS |
 
 Note: `api/lease` does **not** check the method; a GET runs the same code
 with an empty form and is answered 403.
