@@ -4,8 +4,8 @@ import sqlite3
 import unittest
 
 from av2meta import values_of
-from events_feed import (OPENINGS, RENAMED, closings_after, opening_records, record_mate_in, renamed,
-                         short_day)
+from events_feed import (OPENINGS, RECORDS_FROM, RENAMED, closings_after, opening_records,
+                         record_mate_in, renamed, saved_records, short_day)
 
 
 class Explain(unittest.TestCase):
@@ -106,6 +106,12 @@ class OpeningRecords(unittest.TestCase):
         _, rose = opening_records({'1.e4': (460, 'k')}, sealed, '2027-01-02')
         self.assertEqual(rose, [('1.e4', 460, 420, '2026-12-28', 'k')])
         self.assertEqual(short_day('2027-01-02'), '2 Jan')
+
+    def test_the_records_of_the_old_net_do_not_count(self):
+        row = {'1.d4': {'best': 358, 'last': 297}}
+        self.assertEqual(saved_records({'openings': row}), {})
+        self.assertEqual(saved_records({'openings': row, 'records_from': RECORDS_FROM}), row)
+        self.assertEqual(saved_records({'records_from': RECORDS_FROM}), {})
 
     def test_a_renamed_line_keeps_its_record(self):
         row = {'best': 385, 'last': 385}
