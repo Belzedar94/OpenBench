@@ -276,6 +276,7 @@ dependencies = [
  "av2-rules",
  "av2-tb",
  "flate2",
+ "foldhash",
  "libc",
  "ruzstd",
  "serde",
