@@ -185,6 +185,23 @@ fn the_memory_cap_is_enforced() {
     accepted(c.check(&fixture("jean-m84.pvr"), M84_FEN));
 }
 
+/// The checks of the live service: in the namespaces, and with the same caps.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_sandbox_of_the_service() {
+    let Some(mut c) = checker() else { return };
+    c.sandbox = Sandbox::Namespaces;
+    accepted(c.check(&fixture("jean-m16.pvr"), M16_FEN));
+    let line = c.line(&fixture("jean-m16.pvr"), Duration::from_secs(60)).unwrap();
+    assert!(line.is_object(), "{line}");
+    c.limits = Limits { process_cap_mb: 40, ..Limits::default() };
+    let e = rejected(c.check(&fixture("jean-m84.pvr"), M84_FEN));
+    assert!(e.contains("without a verdict"), "{e}");
+    c.limits = Limits { wall: Duration::from_millis(500), ..Limits::default() };
+    let e = rejected(c.check(&fixture("jean-m84.pvr"), M84_FEN));
+    assert!(e.contains("did not finish within 0.5 s"), "{e}");
+}
+
 #[test]
 fn tablebase_proofs_past_the_servers_tables_are_refused() {
     // No binary needed: refused before provari runs.
