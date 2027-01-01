@@ -3199,7 +3199,6 @@ pub(crate) mod tests {
             "the new ones"
         );
         assert!(meta.proof_uploads(None, "size", 0, 9).unwrap().iter().all(|(_, more)| more.is_empty()));
-        c.execute("DELETE FROM db_event WHERE source IN ('operator', 'worker')", []).unwrap();
         drop(c);
         assert_eq!(meta.proof_upload_counts("amy").unwrap(), (0, 0));
         let page = crate::pages::feeds::proofs(all, None, "size", 1).body;
@@ -3226,7 +3225,7 @@ pub(crate) mod tests {
         assert_eq!(site.proofs(Some("eve"), "size", 0)[0].ts, 1, "of one account: its own");
         let page = crate::pages::feeds::proofs(all, None, "", 1).body;
         assert!(page.contains(">2 more<") && page.matches("class=\"proof-more\"").count() == 2, "{page}");
-        assert!(page.contains(&format!("href=\"/atomicdb/api/proof?key={nf3}&amp;upload=5\"")), "{page}");
+        assert!(page.contains(&format!("href=\"/atomicdb/api/proof?key={nf3}&amp;upload=7\"")), "{page}");
         done((site, reader), s, dir);
     }
 
