@@ -225,7 +225,7 @@ mod tests {
             "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
             "r3k2r/pppq1ppp/2npbn2/4p3/4P3/2NPBN2/PPPQ1PPP/R3K2R w KQkq - 0 1",
             "r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1",
-            "4k3/PPPPPPPP/8/8/8/8/pppppppp/4K3 w - - 0 1",
+            "4k3/PPP3PP/8/8/8/8/ppp3pp/4K3 w - - 0 1",
             "8/2p1p1p1/8/1P1P1P2/1p1p1p2/8/2P1P1P1/K6k w - - 0 1",
             "8/8/2p5/3k4/3K4/5Q2/1r6/8 w - - 0 1",
             "3q4/8/2nkb3/3r4/3R4/2NKB3/8/3Q4 b - - 0 1",
