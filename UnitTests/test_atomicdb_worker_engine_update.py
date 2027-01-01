@@ -152,6 +152,13 @@ class _EngineCase(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.log = []
+        # Our bytes are no program: whatever is downloaded "plays", unless a
+        # test says otherwise.  (EngineUpdater gets its probe by hand.)
+        self.real_probe = worker._probe_engine
+        patcher = mock.patch.object(worker, '_probe_engine',
+                                    side_effect=_plays)
+        self.probe = patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _log(self, *args, **kwargs):
         self.log.append(' '.join(str(arg) for arg in args))
@@ -349,6 +356,28 @@ class ProvisioningTests(_EngineCase):
 
         self.assertEqual(info['net']['sha256'], _sha(NET))
         self.assertEqual(Path('nn-test.nnue').read_bytes(), NET)
+
+    def test_a_fresh_engine_is_checked_once_with_its_bench(self):
+        self.served.publish('A.exe', ENGINE_A, bench={'nnue': 741199})
+
+        with redirect_stdout(io.StringIO()):
+            info = worker._provision_engine(SERVER)
+            worker._provision_engine(SERVER)
+
+        self.probe.assert_called_once_with(info['path'], bench=741199)
+
+    def test_an_engine_that_does_not_play_here_stops_and_is_not_kept(self):
+        self.served.publish('A.exe', GARBAGE)
+        self.probe.side_effect = self.real_probe
+
+        for downloads in (1, 2):
+            with redirect_stdout(io.StringIO()), \
+                    self.assertRaises(SystemExit) as caught:
+                worker._provision_engine(SERVER)
+            self.assertIn('does not work on this computer',
+                          str(caught.exception))
+            self.assertEqual(list(Path('Engines').iterdir()), [])
+            self.assertEqual(self.served.downloads('A.exe'), downloads)
 
 
 class EngineUpdaterTests(_EngineCase):

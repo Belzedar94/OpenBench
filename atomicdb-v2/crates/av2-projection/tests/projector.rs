@@ -329,16 +329,14 @@ fn a_computer_that_stops_again_is_still_one() {
 }
 
 /// math_god, 31-Dec-2026: a worker with an old net gets no search, and the
-/// notice says what to do; not when another of them only stopped.  A Mac
-/// has no newer engine (Max).
+/// notice says what to do; not when another of them only stopped.
 #[test]
 fn the_bell_tells_that_a_worker_is_too_old() {
     const MIN: i64 = 60_000;
     let mut p = Projector::in_memory(resolver()).unwrap();
     let mut beat = |at: i64, who: &[(&str, &str, i64)]| {
         let one = |(m, u, build): &(&str, &str, i64)| {
-            let os = if m.starts_with("mac") { "Darwin 27.0.0" } else { "Linux 6.8" }.into();
-            let ping = Ping { threads: 1, last_seen: T0 + at * MIN, worker_build: Some(*build), os, ..Default::default() };
+            let ping = Ping { threads: 1, last_seen: T0 + at * MIN, worker_build: Some(*build), ..Default::default() };
             Delta::Ping { machine: m.to_string(), user: u.to_string(), ping }
         };
         apply_all(&mut p, &[vec![queue(T0 + at * MIN, "heartbeat", who.iter().map(one).collect())]]);
@@ -347,17 +345,12 @@ fn the_bell_tells_that_a_worker_is_too_old() {
     let run = |beat: &mut dyn FnMut(i64, &[(&str, &str, i64)]), from: i64, to: i64, who: &[(&str, &str, i64)]| {
         (from..to).for_each(|at| beat(at, who));
     };
-    run(
-        &mut beat,
-        0,
-        40,
-        &[("a", "alice", old), ("b", "bob", new), ("c", "carol", old), ("d", "carol", new), ("e", "eve", new), ("mac", "mia", old)],
-    );
+    run(&mut beat, 0, 40, &[("a", "alice", old), ("b", "bob", new), ("c", "carol", old), ("d", "carol", new), ("e", "eve", new)]);
     run(&mut beat, 40, 50, &[("d", "carol", new), ("e", "eve", new)]);
     run(&mut beat, 50, 100, &[("e", "eve", new)]);
     let mut st = p.conn().prepare("SELECT username, count, after FROM news WHERE kind = 'workers' ORDER BY username").unwrap();
     let rows: Vec<(String, i64, i64)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(Result::unwrap).collect();
-    assert_eq!(rows, [("alice".into(), 1, 1), ("bob".into(), 1, 0), ("carol".into(), 2, 0), ("mia".into(), 1, 2)]);
+    assert_eq!(rows, [("alice".into(), 1, 1), ("bob".into(), 1, 0), ("carol".into(), 2, 0)]);
 }
 
 /// Max, 27-Dec-2026: a followed line has one unread notice, which follows

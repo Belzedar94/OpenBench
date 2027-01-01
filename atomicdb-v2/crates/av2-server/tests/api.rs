@@ -767,7 +767,7 @@ fn a_submit_can_bring_the_next_task() {
 
 /// `AV2_NEW_NET_ONLY` (math_god, 31-Dec-2026): an engine with an old net gets
 /// no search, neither with a lease nor after its last one, which still
-/// counts.  The same for macOS, which has no newer engine yet (jean_heibig).
+/// counts.  The same on a Mac (jean_heibig).
 #[test]
 fn an_old_net_gets_no_search() {
     use av2_model::{GraphRead, PosId};

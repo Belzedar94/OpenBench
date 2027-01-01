@@ -78,7 +78,7 @@ from urllib3.util.retry import Retry
 # start.  Such a worker refuses any file that does not speak its protocol,
 # so it never installs this build and never takes that path because of it.
 ATOMICDB_WORKER_UPDATE_PROTOCOL = 2
-ATOMICDB_WORKER_BUILD = 2027010201
+ATOMICDB_WORKER_BUILD = 2027010202
 WORKER_UPDATE_INTERVAL_SECONDS = 30 * 60
 # Windows restart: how long the new worker must stay up before this one
 # hands over and exits.  Failures of the restart itself (a mangled command
@@ -914,7 +914,6 @@ def _heartbeat_loop(server, auth, current_task, stop, on_lease_lost=None,
 def _refusal(response, server):
     """Why the server gives no lease.  "upgrade-required": the engine has an
     old net (from 2-Jan-2027 on), or this program is too old."""
-    import platform
     try:
         payload = response.json()
     except (ValueError, TypeError):
@@ -923,9 +922,6 @@ def _refusal(response, server):
     if reason != 'upgrade-required':
         return f'HTTP {response.status_code}'
     guide = f'{server}/atomicdb/docs/contributing/'
-    if platform.system() == 'Darwin':
-        return ('the engine for Mac still has the old net and gets no work; '
-                f'use the browser for now: {guide}')
     return ('this engine has an old net and gets no work; download the worker '
             f'again and start it without --engine: {guide}')
 
@@ -2609,9 +2605,9 @@ def _download_verified(server, entry, dest):
 
 def _fetch_verified(server, entry, dest):
     """Descarga un archivo del manifest con sha256 verificado; reutiliza la
-    copia local si ya coincide."""
+    copia local si ya coincide.  True si lo ha descargado."""
     try:
-        _download_verified(server, entry, dest)
+        return _download_verified(server, entry, dest)
     except EngineUpdateError as exc:
         sys.exit(str(exc))
 
@@ -2624,7 +2620,11 @@ def provision_engine(server):
 
 def _provision_engine(server):
     """``provision_engine`` plus the net entry the engine loads (None when
-    the binary embeds its net), so the provenance can name it exactly."""
+    the binary embeds its net), so the provenance can name it exactly.
+
+    A binary that was just downloaded has to play here, and search as its
+    build did, before it gets any work: the same probe as an update.  One
+    that does not is deleted, so that the next start tries again."""
     key = _engine_platform_key()
     man = _http_session().get(
         server + ENGINE_MANIFEST_PATH,
@@ -2638,13 +2638,24 @@ def _provision_engine(server):
         sys.exit(str(exc))
     Path('Engines').mkdir(exist_ok=True)
     dest = Path('Engines') / _engine_local_name(b)
-    _fetch_verified(server, b, dest)
+    fresh = _fetch_verified(server, b, dest)
     net = None
     if b.get('needs_net') and 'net' in man:
         # la red va al cwd del worker: el default EvalFile del motor la
         # resuelve desde ahi
         net = man['net']
         _fetch_verified(server, net, net['file'])
+    if fresh:
+        print('checking the engine on this computer...', flush=True)
+        try:
+            _probe_engine(str(dest), bench=_manifest_bench(man, b))
+        except EngineUpdateError as exc:
+            try:
+                dest.unlink()
+            except OSError:
+                pass
+            sys.exit(f'the engine does not work on this computer: {exc}\n'
+                     f'Please tell us: {server}/atomicdb/docs/contributing/')
     print(f'engine ready: {dest}', flush=True)
     # str en el contrato: quien llama lo pasa a subprocess y telemetria tal
     # cual llevaba anos recibiendolo; pathlib es de puertas adentro.
