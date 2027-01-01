@@ -26,7 +26,19 @@ const START: &str = crate::pages::shell::START_EXPLORE_URL;
 const NF3: &str = "/atomicdb/explore/05d0959198faa0410b36326cccb84d3b1f4ccbaf9824f9d5088bda723e97cf61/?play=g1f3";
 
 /// Newest first.
-const CHANGES: [Change; 44] = [
+const CHANGES: [Change; 46] = [
+    change(
+        "2027-01-02",
+        "open-proof",
+        "/atomicdb/proofs/",
+        "\"Open the proof\" shows the mate of every move the proof has, also of moves that are not in the tree.",
+    ),
+    change(
+        "2027-01-02",
+        "queue-turns",
+        "/atomicdb/docs/queue/#settings",
+        "Share your workers with \"house\": they take the main lines after your requests, before those of others.",
+    ),
     change(
         "2027-01-01",
         "net",
