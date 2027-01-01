@@ -452,18 +452,14 @@ class WorkerAutoUpdateTests(unittest.TestCase):
         post = self.session.post
         post.return_value.status_code = 400
         post.return_value.json.return_value = {'error': 'upgrade-required'}
-        for system, words in (('Linux', 'download the worker again'),
-                              ('Darwin', 'use the browser for now')):
-            with mock.patch('platform.system', return_value=system):
-                with self.assertRaises(
-                        atomicdb_worker.LeaseRequestError) as caught:
-                    atomicdb_worker._request_tasks(
-                        'https://example.invalid', {'machine': 'm1'},
-                        'request-nonce-a')
-            self.assertFalse(caught.exception.ambiguous)
-            self.assertIn(words, str(caught.exception))
-            self.assertIn('https://example.invalid/atomicdb/docs/contributing/',
-                          str(caught.exception))
+        with self.assertRaises(atomicdb_worker.LeaseRequestError) as caught:
+            atomicdb_worker._request_tasks(
+                'https://example.invalid', {'machine': 'm1'},
+                'request-nonce-a')
+        self.assertFalse(caught.exception.ambiguous)
+        self.assertIn('download the worker again', str(caught.exception))
+        self.assertIn('https://example.invalid/atomicdb/docs/contributing/',
+                      str(caught.exception))
 
 
 def _wait_until(predicate, timeout, step=0.05):

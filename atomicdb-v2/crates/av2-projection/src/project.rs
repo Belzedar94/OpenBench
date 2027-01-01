@@ -776,8 +776,8 @@ impl Projector {
     /// are still silent: one that stops three times is one (rhaxier,
     /// 1-Jan-2027).
     /// `after` = 1: all of them ran a worker with an old net, which gets no
-    /// search (`AV2_NEW_NET_ONLY`; math_god, 31-Dec-2026); 2: and on a Mac,
-    /// for which there is no newer engine (Max, 31-Dec-2026).
+    /// search (`AV2_NEW_NET_ONLY`; math_god, 31-Dec-2026).  A 2 in an old
+    /// notice: and on a Mac, which had no newer engine until 2-Jan-2027.
     fn stopped_workers(&mut self) -> Result<()> {
         let minute = self.clock.div_euclid(60_000);
         if minute == self.minute {
@@ -803,11 +803,11 @@ impl Projector {
         set("workers_told", upto)?;
         let stopped: Vec<(String, i64, String, i64)> = c
             .prepare_cached(
-                "WITH ping AS (SELECT user, last_seen, COALESCE(worker_build, 0) AS build, os,
+                "WITH ping AS (SELECT user, last_seen, COALESCE(worker_build, 0) AS build,
                                       substr(machine, 1, instr(machine || '#', '#') - 1) AS computer
                                FROM worker_ping WHERE last_seen > ?1 AND user <> '' AND machine NOT LIKE 'browser-%')
                  SELECT user, COUNT(DISTINCT computer), MIN(computer),
-                        MIN(CASE WHEN build >= ?3 THEN 0 WHEN os LIKE 'Darwin%' THEN 2 ELSE 1 END) FROM ping AS p WHERE last_seen <= ?2 AND NOT EXISTS
+                        MIN(build < ?3) FROM ping AS p WHERE last_seen <= ?2 AND NOT EXISTS
                      (SELECT 1 FROM ping AS o WHERE o.user = p.user AND o.computer = p.computer AND o.last_seen > ?2)
                  GROUP BY user ORDER BY user",
             )?
