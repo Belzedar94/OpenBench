@@ -37,6 +37,7 @@ use av2_expand::NewPosition;
 use av2_model::record::NO_MATE;
 use av2_model::{BlobRef, Key, Move, PosId, Status};
 use av2_prepare::provari_walk::{How, Listing, NO_VERDICT, tablebases, uci, walk};
+use av2_prepare::tb::proof_verdict;
 use av2_rules::conv::is_verified;
 use av2_rules::exact::{Board, edge_slack};
 use serde_json::{Value, json};
@@ -376,13 +377,16 @@ pub struct ProofPositions {
     pub cfg: Config,
     /// For a proof too large to walk; without it such a proof writes nothing.
     pub line: Option<LineOf>,
+    /// Our own pawn tables (`AV2_PROVARI_OWN_TABLES`), for the proofs that end
+    /// in them (1-Jan-2027).
+    pub own: Vec<av2_tb::sure::SureSet>,
     book: std::sync::Mutex<Book>,
     tables: Option<av2_tb::Tablebases>,
 }
 
 impl ProofPositions {
     pub fn new(cfg: Config, tables: Option<av2_tb::Tablebases>) -> ProofPositions {
-        ProofPositions { cfg, line: None, book: Default::default(), tables: tables.filter(|t| t.is_open()) }
+        ProofPositions { cfg, line: None, own: Vec::new(), book: Default::default(), tables: tables.filter(|t| t.is_open()) }
     }
 
     /// Write every accepted proof that has no receipt.
@@ -472,7 +476,7 @@ impl ProofPositions {
         if tablebases(&bytes) > 0 && self.tables.is_none() {
             return Err(Stop::Now("the proof needs tablebases and none are open".into()));
         }
-        let probe = |fen: &str, men: usize| self.tables.as_ref().and_then(|t| t.probe_wdl_en_passant(fen, men));
+        let probe = |fen: &str, men: usize| self.tables.as_ref().and_then(|t| proof_verdict(t, &self.own, fen, men));
         let log = |payload: Value| {
             if !large {
                 return Ok(());

@@ -105,3 +105,31 @@ fn a_damaged_file_is_refused() {
     other.extend_from_slice(&good[good.iter().position(|b| *b == b'\n').unwrap()..]);
     assert!(walk(&other, None, MOST).is_err());
 }
+
+/// Proofs that end in our own pawn tables, with the real ones: the fixture, and
+/// every `.pvr` of `AV2_OWN_PROOFS` (the variables of `provari_check.rs`).  One
+/// other answer of a table and the moves would not fit.
+#[test]
+fn proofs_that_end_in_our_own_tables() {
+    let own = |name: &str| std::env::var_os(name).filter(|s| !s.is_empty());
+    let (Some(tables), Some(syzygy)) = (own("AV2_PROVARI_OWN_TABLES"), own("AV2_PROVARI_SYZYGY")) else {
+        eprintln!("skipped: AV2_PROVARI_OWN_TABLES or AV2_PROVARI_SYZYGY is not set");
+        return;
+    };
+    let sets: Vec<_> = std::env::split_paths(&tables).map(|d| av2_tb::sure::SureSet::open(&d).unwrap()).collect();
+    let paths: Vec<String> = std::env::split_paths(&syzygy).map(|d| d.display().to_string()).collect();
+    let syzygy = av2_tb::Tablebases::open_list_with(&paths.join(";"), av2_tb::Access::Mmap);
+    let probe = |fen: &str, men: usize| av2_prepare::tb::proof_verdict(&syzygy, &sets, fen, men);
+    let w = walk(&fixture("own-tables.pvr"), Some(&probe), MOST).unwrap();
+    assert_eq!((w.attacker_white, w.moves, w.tablebases), (true, 10, 8));
+    let l = w.list(MOST);
+    assert!(l.complete && l.rows.iter().any(|r| r.step.is_some_and(|s| s.how == How::Table)));
+    let Some(dir) = own("AV2_OWN_PROOFS") else { return };
+    let (mut read, mut ours) = (0, 0);
+    for f in std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().path()).filter(|f| f.extension().is_some_and(|e| e == "pvr")) {
+        let w = walk(&std::fs::read(&f).unwrap(), Some(&probe), MOST).unwrap_or_else(|e| panic!("{}: {e}", f.display()));
+        (read, ours) = (read + 1, ours + usize::from(w.tablebases > 6));
+    }
+    eprintln!("{read} proofs walked, {ours} with our own tables");
+    assert!(ours > 0);
+}

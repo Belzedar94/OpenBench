@@ -5429,6 +5429,13 @@ span.line-go { opacity: .35; }
    phone.js makes the `.ph-` pieces from the page that is there. ---- */
 html.ph-pos body > :is(header, footer), html.ph-pos .pos-page .name-row > h2, html.ph-pos .line-go { display: none; }
 html.ph-pos body { overscroll-behavior-y: none; }
+/* No zoom with two taps or two fingers, and a held finger selects no text
+   (jean_heibig, 1-Jan-2027). Below 16px an iPhone zooms in on a field. */
+html.phone-app, html.phone-app body { touch-action: pan-x pan-y; }
+html.phone-app :is(input, select, textarea) { font-size: 16px !important; }
+html.ph-pos body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+html.ph-pos :is(input, textarea) { -webkit-user-select: text; user-select: text; }
+html.ph-pos a { -webkit-user-drag: none; }
 html.ph-pos main.pos-page, html.ph-pos main.pos-page:has(.act-main) { --board: 100vw; --edge: 0px; margin: 0; padding: env(safe-area-inset-top) 0 calc(92px + env(safe-area-inset-bottom)); }
 html.ph-pos .pos-page .cols, html.ph-pos .pos-page .cols > .board-col { display: block; }
 .ph-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 52px; padding: 0 14px; }
@@ -5453,7 +5460,6 @@ html.ph-pos .line-strip .linebox { overflow-x: auto; padding: 0 14px; line-heigh
 .ph-win > a:active, .ph-moves .held { background: var(--surface-2); }
 .ph-about { display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 0 14px; padding: 9px 12px; border-radius: 8px; background: var(--surface-2); color: var(--ink); font-size: 14px; line-height: 1.5; }
 .ph-tiles + .ph-about { margin-bottom: 6px; }
-.ph-moves { user-select: none; -webkit-touch-callout: none; }
 .ph-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 46px; margin: 0 14px; border-bottom: 1px solid var(--border); color: var(--ink); text-decoration: none; }
 .ph-row > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ph-row b { font-size: 16px; font-weight: 600; }

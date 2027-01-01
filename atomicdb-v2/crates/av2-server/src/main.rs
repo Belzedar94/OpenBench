@@ -813,6 +813,13 @@ fn start_maintenance(
             Ok(c) => job.line = Some(Box::new(move |blob: &[u8]| c.line(blob, m::proof_positions::LINE_WALL))),
             Err(why) => eprintln!("av2-server: a proof too large to read writes nothing: {why}"),
         }
+        // As the door of the proofs reads it (`api::proof`).
+        for dir in std::env::var("AV2_PROVARI_OWN_TABLES").unwrap_or_default().split(';').map(str::trim).filter(|d| !d.is_empty()) {
+            match av2_tb::sure::SureSet::open(std::path::Path::new(dir)) {
+                Ok(t) => job.own.push(t),
+                Err(e) => eprintln!("error: the positions of proofs that end in our own tables wait: {dir}: {e}"),
+            }
+        }
         let every = Duration::from_secs(60);
         jobs.push(Job::new("proof_positions", Cadence::Every { first: every, every }, move |ctx| job.run(ctx)));
     }
