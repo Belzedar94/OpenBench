@@ -30,6 +30,7 @@
 #include <string>
 
 #include "misc.h"
+#include "movegen.h"
 #include "types.h"
 #include "bitboard.h"
 #include "evaluate.h"
@@ -180,6 +181,26 @@ int av2fsf_legal_move_count(const char* fen) {
     }
 }
 
+// len(pf.legal_moves('atomic', fen, [])) > 0: generate<LEGAL> (movegen.cpp)
+// up to its first legal move.  1, 0, or -1 on an exception.
+int av2fsf_has_legal_move(const char* fen) {
+    try {
+        StateInfo st;
+        Position pos;
+        set_position(pos, st, fen);
+        if (pos.is_immediate_game_end())
+            return 0;
+        ExtMove list[MAX_MOVES];
+        const ExtMove* end = pos.checkers() ? generate<EVASIONS>(pos, list) : generate<NON_EVASIONS>(pos, list);
+        for (const ExtMove* m = list; m != end; ++m)
+            if (pos.legal(*m) && !pos.virtual_drop(*m))
+                return 1;
+        return 0;
+    } catch (...) {
+        return -1;
+    }
+}
+
 // pf.get_fen('atomic', fen, moves): moves separated by single spaces (may be
 // empty).  Returns 0, or k > 0 when the k-th move (1-based) is not legal
 // (pyffish raises ValueError there), or -1 on an exception.
@@ -208,9 +229,11 @@ int av2fsf_get_fen(const char* fen, const char* moves, const char** out, size_t*
 }
 
 // Every legal move with the FEN after it, as pf.get_fen(fen, [uci]) gives it:
-// "uci fen\n" per move, movegen order.  Each child is computed on a freshly
-// set position (no undo_move), exactly as a separate pyffish call would.
-// Returns the number of moves, or -1 on an exception.
+// "uci fen\n" per move, movegen order.  The position is set up once and every
+// move is made and taken back on it: the same FENs as a separate pyffish call
+// per move (tests/children.rs, examples/children_dump.rs), without parsing the
+// parent's FEN again for each.  Returns the number of moves, or -1 on an
+// exception.
 int av2fsf_children(const char* fen, const char** out, size_t* len) {
     try {
         StateInfo st;
@@ -218,14 +241,13 @@ int av2fsf_children(const char* fen, const char** out, size_t* len) {
         set_position(pos, st, fen);
         outBuf.clear();
         int n = 0;
+        StateInfo st1;
         for (const auto& m : MoveList<LEGAL>(pos)) {
-            StateInfo st0, st1;
-            Position child;
-            set_position(child, st0, fen);
             outBuf += UCI::move(pos, m);
             outBuf.push_back(' ');
-            child.do_move(m, st1);
-            std::string f = child.fen(false, false, 0);
+            pos.do_move(m, st1);
+            std::string f = pos.fen(false, false, 0);
+            pos.undo_move(m);
             outBuf += f;
             fenout_spare() = std::move(f);  // av2_fenio.h: no allocation per child
             outBuf.push_back('\n');
