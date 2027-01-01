@@ -1176,8 +1176,9 @@ fn main_pick(white: bool, rows: &[ChildRow], offtree: &[LegalMove], first: u64) 
         k => format!("Search {k}{kind} moves \u{b7} {}", short_nodes(nodes)),
     };
     let title = if picked.is_empty() { "For a deeper search, tick moves in the table and pick the size".into() } else { what };
+    let nodes = if is_new || picked.is_empty() { 0 } else { nodes };
     let moves = picked.into_iter().take(cap).collect();
-    Some(BigButton { words, title, moves, nodes: if is_new { 0 } else { nodes } })
+    Some(BigButton { words, title, moves, nodes })
 }
 
 /// The pieces on the board of a FEN.
