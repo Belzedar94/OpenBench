@@ -1,7 +1,8 @@
 //! Our own tables of endings with 8 and 9 men (`av2_tb::sure`; jean and Max,
 //! 29-Dec-2026: only the endings of pawns), as the server asks them.
 
-use av2_prepare::tb::ServerTables;
+use av2_prepare::tb::{ServerTables, proof_verdict};
+use av2_tb::Tablebases;
 use av2_tb::sure::SureSet;
 use std::io::{Seek, SeekFrom, Write};
 
@@ -55,5 +56,39 @@ fn tables_of_eight_and_nine_men_close_their_positions() {
     assert!(own.reload().is_err());
     assert_eq!((own.len(), tables.server_tables_wdl(late)), (3, Some(-2)));
     drop(tables);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// What the walk of a provari proof hears of the tables: provari takes from
+/// ours only White's wins, with kings and pawns alone and no en passant
+/// capture on the board.
+#[test]
+fn the_walk_of_a_proof_reads_our_tables_as_provari_does() {
+    let dir = std::env::temp_dir().join(format!("av2-own-walk-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["KPPPvKPP_abh-ab", "KNPPvKPP_ah-ab"] {
+        // White wins all of them.
+        std::fs::write(dir.join(format!("{name}.sure")), vec![0xff; 6usize.pow(name.matches('P').count() as u32) << 10]).unwrap();
+    }
+    let own = [SureSet::open(&dir).unwrap()];
+    let none = Tablebases::open_list_with("", av2_tb::Access::Mmap);
+    let say = |fen: &str| proof_verdict(&none, &own, fen, 16);
+    for (fen, wdl) in [
+        ("4k3/pp6/8/8/8/8/PP5P/4K3 w - - 0 1", Some(2)),
+        ("4k3/pp6/8/8/8/8/PP5P/4K3 b - - 0 1", Some(-2)),
+        // A table that holds it, and a knight: provari does not ask.
+        ("4k3/pp6/8/8/8/8/P6P/4K1N1 w - - 0 1", Some(0)),
+        ("4k3/p7/8/1pP5/8/8/P6P/4K3 w - b6 0 1", Some(0)),
+        ("4k3/p7/8/Pp6/8/8/1P5P/4K3 w - b6 0 1", Some(0)),
+        // Nobody has the table.
+        ("4k3/pp6/8/8/8/8/PPP5/4K3 w - - 0 1", Some(0)),
+        // Syzygy's men are Syzygy's.
+        ("4k3/p7/8/8/8/8/PP5P/4K3 w - - 0 1", None),
+    ] {
+        assert_eq!(say(fen), wdl, "{fen}");
+    }
+    assert!(own[0].white_wins("4k3/pp6/8/8/8/8/P6P/4K1N1 w - - 0 1"), "the knight's table is there");
+    assert_eq!(proof_verdict(&none, &[], "4k3/pp6/8/8/8/8/PP5P/4K3 w - - 0 1", 16), None, "without our tables it waits");
+    drop(own);
     std::fs::remove_dir_all(&dir).unwrap();
 }
