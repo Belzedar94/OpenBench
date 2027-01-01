@@ -97,8 +97,9 @@ fn the_row_says_both_things_about_it() {
     let (f, node, _) = family("ENGINE-ROW", 363, 776);
     let (_, by, _) = table(&f, node);
     let row = &by["c8h3"];
-    // Not "unexplored": a search stands below it.  A floor all the same.
-    assert!(!row.unexplored);
+    // Unexplored: the search stands below it, not on it (math_god and
+    // jean_heibig, 1-Jan-2027).  A floor all the same.
+    assert!(row.unexplored && row.searched);
     assert!(row.floor);
     assert_eq!(claim_of(&f, node, "c8h3").as_deref(), Some(FLOOR_NOTE));
 }
