@@ -697,8 +697,8 @@ impl RefillIo for HIo<'_> {
         self.quick.iter().copied().collect()
     }
 
-    fn last(&mut self) -> Vec<u64> {
-        self.last.clone()
+    fn last(&mut self) -> Vec<(u32, u64)> {
+        (0..).zip(self.last.iter().copied()).filter(|(_, pos)| *pos != 0).collect()
     }
     fn history(&mut self, _floor: u64, _cursor: u64) -> Result<Vec<HistoryRow>, String> {
         Ok(Vec::new())
@@ -1055,6 +1055,32 @@ fn the_held_list_ends_with_the_last_open_replies() {
     assert_eq!(held_run(&mut h, &t.g.g, &cfg, &mut state).held_gone, 3);
 }
 
+/// A last open reply that leaves the file's list does not move those after it;
+/// and the held list is written whole, whatever the main lines wrote before.
+#[test]
+fn the_held_list_is_written_once() {
+    let mut t = held_tree();
+    let more: Vec<u64> = (0..30).map(|_| t.g.pos(P { eval: Some(900), ..Default::default() })).collect();
+    let mut h = H::new();
+    let cfg = RefillConfig { held_root: Some(t.root), held_every: 1, ..Default::default() };
+    let mut state = RefillState::default();
+    held_run_with(&mut h, &t.g.g, &cfg, &mut state, &[], &more);
+    // The first one is done (0: the file's place is kept, the position is not there).
+    let left: Vec<u64> = [0].into_iter().chain(more[1..].iter().copied()).collect();
+    h.now += 1;
+    let rep = held_run_with(&mut h, &t.g.g, &cfg, &mut state, &[], &left);
+    assert_eq!((rep.held_last, rep.held_written, rep.held_gone), (29, 0, 1));
+    // Room for 5 + 30 rows in all, and 5 of the main lines go first.
+    let m = main_tree();
+    let mut h = H::new();
+    let mut state = RefillState::default();
+    let cfg = RefillConfig { held_root: Some(m.root), held_every: HOUR, main_every: HOUR, main_total: 150, max_writes: 5, chunk: 1, ..cfg };
+    let mut io = HIo { graph: Some(&m.g.g), last: vec![m.quiet, m.wide, m.blank], ..HIo::new(&mut h) };
+    let rep = refill::run(&cfg, &mut state, &mut io).unwrap();
+    assert_eq!((rep.main_written, rep.held_last, rep.held_written, rep.stopped.as_deref()), (5, 3, rep.held_listed, None));
+    assert!(state.held_at == h.now && state.main_at == h.now, "both lists are whole");
+}
+
 /// Max, 30-Dec-2026: a last open reply that White wins by what the site shows
 /// gets one more search, at 64M; any other searched one is done.
 #[test]
@@ -1314,6 +1340,36 @@ fn the_main_lines_list_is_short() {
     h.now += HOUR;
     main_run(&mut h, &g.g, &cfg, &mut state);
     assert_eq!(main_open(&h), [t.after_old, t.low]);
+}
+
+/// Many rows with the same place, and room for some of them: the list keeps
+/// those it has, in whatever order the next walk meets them.
+#[test]
+fn the_main_lines_keep_the_rows_they_have() {
+    let mut g = G::new();
+    let root = g.pos(P { black: true, eval: Some(500), visits: 1, nodes: ONCE, ..Default::default() });
+    let mut reply = |mv: &str, eval: i16| {
+        let p = g.pos(P { eval: Some(eval), ..Default::default() });
+        g.edge(root, mv, p);
+        p
+    };
+    // The walk meets these two first; they are 60 worse for Black at first.
+    let others = [reply("e8d7", 560), reply("e8d8", 560)];
+    let listed = [reply("e8e7", 500), reply("e8f7", 500)];
+    let mut h = H::new();
+    let mut state = RefillState::default();
+    let cfg = RefillConfig { held_root: Some(root), held_every: 0, main_every: HOUR, main_total: 150, main_rows: 2, ..Default::default() };
+    main_run(&mut h, &g.g, &cfg, &mut state);
+    assert_eq!(main_open(&h), listed);
+    for p in others {
+        let mut c = g.g.core(PosId(p));
+        c.eval_cp = 500;
+        g.g.put_core(PosId(p), c).unwrap();
+    }
+    h.now += HOUR;
+    let rep = main_run(&mut h, &g.g, &cfg, &mut state);
+    assert_eq!((rep.main_found, rep.main_written, rep.main_gone), (4, 0, 0), "the same place for all four");
+    assert_eq!(main_open(&h), listed);
 }
 
 /// A higher limit lists more, and what was listed stays.
