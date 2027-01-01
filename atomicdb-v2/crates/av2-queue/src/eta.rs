@@ -174,6 +174,7 @@ fn neutral_ctx() -> crate::lease::ServeCtx {
         campaign: None,
         house: false,
         house_first: false,
+        share_house: false,
     }
 }
 

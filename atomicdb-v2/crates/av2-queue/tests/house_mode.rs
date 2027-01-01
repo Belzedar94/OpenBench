@@ -126,6 +126,42 @@ fn house_keeps_the_campaign_band_among_the_servers_tasks() {
     assert_eq!(drain_as(&mut h, "me", "hc", 4), vec![camp, high, req]);
 }
 
+/// jean_heibig, 1-Jan-2027: "house" among the accounts to share with is the
+/// server's own work.
+#[test]
+fn house_in_the_share_list() {
+    let order = |order: ServeOrder, mine_before_shared: bool, names: &str, mode: WorkerMode| {
+        let mut h = H::new();
+        let ids = [
+            ("stranger", h.user("stranger", B128)),
+            ("friend", h.user("friend", B128)),
+            ("own", h.user("me", B128)),
+            ("auto", h.auto(B128)),
+            ("fill", h.row(B128, |t| t.source = Source::Fill)),
+        ];
+        let pref = Pref { serve_order: order, mine_before_shared, serve_for: parse_serve_for(names), ..Default::default() };
+        h.q.import_pref("me", pref);
+        set_mode(&mut h, "me", "pc", mode, None);
+        let got = drain_as(&mut h, "me", "pc#0", 6);
+        got.iter().map(|id| ids.iter().find(|x| x.1 == *id).unwrap().0).collect::<Vec<_>>().join(" ")
+    };
+    use ServeOrder::{Others, Own, Queue};
+    let account = WorkerMode::Account;
+    assert_eq!(order(Own, true, "", account), "own stranger friend fill auto");
+    assert_eq!(order(Own, true, "house", account), "own fill auto stranger friend");
+    assert_eq!(order(Own, true, "friend, House", account), "own friend fill auto stranger");
+    assert_eq!(order(Own, false, "house", account), "own fill auto stranger friend");
+    assert_eq!(order(Others, false, "house", account), "fill auto stranger friend own");
+    // Queue order has no share list, and a machine with a mode of its own
+    // goes by that.
+    assert_eq!(order(Queue, false, "house", account), "stranger friend own fill auto");
+    assert_eq!(order(Own, true, "house", WorkerMode::Server), "stranger friend own fill auto");
+    assert_eq!(order(Own, true, "friend", WorkerMode::House), "fill auto stranger friend own");
+    // Mine only: the House too, and nothing of the others.
+    assert_eq!(order(Own, true, "", WorkerMode::Personal), "own");
+    assert_eq!(order(Own, true, "house", WorkerMode::Personal), "own fill auto");
+}
+
 #[test]
 fn house_mode_words_and_serde() {
     for m in [WorkerMode::Account, WorkerMode::Server, WorkerMode::Personal, WorkerMode::House] {

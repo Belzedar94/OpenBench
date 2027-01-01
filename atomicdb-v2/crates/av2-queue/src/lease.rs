@@ -36,7 +36,14 @@ pub(crate) struct ServeCtx {
     /// `WorkerMode::House`: every AUTO/FILL row before every USER row, each
     /// group in the order a `Server` machine sees it.
     pub house_first: bool,
+    /// The share list names [`HOUSE`]: the AUTO/FILL rows come after the
+    /// requests the account puts first and before everyone else's.
+    pub share_house: bool,
 }
+
+/// In a share list, the server's own work: what `anonymous` is for requests
+/// without an account (jean_heibig, 1-Jan-2027).
+const HOUSE: &str = "house";
 
 impl ServeCtx {
     pub(crate) fn new(q: &QueueState, user: &str, machine: &str) -> ServeCtx {
@@ -66,6 +73,8 @@ impl ServeCtx {
             WorkerMode::Personal => personal_for = if user.is_empty() { Vec::new() } else { share },
             WorkerMode::Account => {}
         }
+        let listed = if mode == WorkerMode::Personal { &personal_for } else { &serve_first };
+        let share_house = listed.iter().any(|n| n.eq_ignore_ascii_case(HOUSE));
         ServeCtx {
             user: user.to_string(),
             serve_order,
@@ -76,14 +85,17 @@ impl ServeCtx {
             campaign,
             house: q.config.house_accounts.iter().any(|h| h == user),
             house_first: mode == WorkerMode::House,
+            share_house,
         }
     }
 
-    /// The first order key: 1 for a USER row of a House machine (after every
-    /// AUTO/FILL row), else 0 (no effect: every other worker's order is
-    /// unchanged).
+    /// The first order key: 1 for a USER row that comes after every AUTO/FILL
+    /// row, all of them on a House machine, and those of accounts that are
+    /// not in the share list when the list has the House.  Else 0 (no effect:
+    /// every other worker's order is unchanged).
     fn tier(&self, t: &Task) -> i8 {
-        (self.house_first && t.source == Source::User) as i8
+        let after = self.house_first || self.share_house && self.listed_band().is_some_and(|b| self.own_first(t) < b);
+        (t.source == Source::User && after) as i8
     }
 
     /// `own_q`: authored (exact) or backed by this account.
@@ -335,7 +347,8 @@ impl QueueState {
         }
         if ctx.personal {
             let in_campaign = ctx.campaign.map(|c| env.campaign(t.pos) == c).unwrap_or(false);
-            if !(ctx.first_band(t) || in_campaign) {
+            let house = ctx.share_house && t.source != Source::User;
+            if !(ctx.first_band(t) || in_campaign || house) {
                 return false;
             }
         }
@@ -611,7 +624,7 @@ impl QueueState {
         if let Some(n) = normal.map(|id| &self.tasks[&id]) {
             let first = match n.source {
                 Source::User => ctx.serve_order != ServeOrder::Own || ctx.own_first(n) > 0,
-                _ => ctx.house_first,
+                _ => ctx.house_first || ctx.share_house && ctx.serve_order != ServeOrder::Own,
             };
             if first {
                 return None;

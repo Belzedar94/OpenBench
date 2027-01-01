@@ -1014,6 +1014,7 @@ impl QueueState {
             campaign: None,
             house: false,
             house_first: false,
+            share_house: false,
         };
         // With this neutral worker every USER row comes before AUTO/FILL.
         let mut order = self.merge(&ctx, now, env);
