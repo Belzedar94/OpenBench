@@ -5444,7 +5444,21 @@ html.ph-pos a { -webkit-user-drag: none; }
 html.ph-pos main.pos-page, html.ph-pos main.pos-page:has(.act-main) { --board: 100vw; --edge: 0px; margin: 0; padding: env(safe-area-inset-top) 0 calc(92px + env(safe-area-inset-bottom)); }
 html.ph-pos .pos-page .cols, html.ph-pos .pos-page .cols > .board-col { display: block; }
 .ph-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 52px; padding: 0 14px; }
-.ph-top > b { overflow: hidden; color: var(--ink-strong, #dcdfe4); font-size: 17px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.ph-name { display: flex; align-items: center; gap: 9px; min-width: 0; height: 52px; margin: 0; padding: 0; border: 0; background: none; color: var(--ink-strong, #dcdfe4); font: inherit; font-size: 17px; font-weight: 600; }
+.ph-name > b { overflow: hidden; font-weight: inherit; text-overflow: ellipsis; white-space: nowrap; }
+.ph-name > svg, .ph-x > svg { flex: none; width: 18px; height: 18px; fill: none; stroke: var(--ink-muted); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.ph-find { position: fixed; z-index: 45; top: 0; right: 0; left: 0; display: none; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; padding: calc(6px + env(safe-area-inset-top)) 10px 8px; border-bottom: 1px solid var(--border); background: var(--surface-1); }
+html.ph-pos.ph-finding .ph-find { display: grid; }
+.ph-find form { display: contents; }
+.ph-find kbd { display: none; }
+.ph-find input { box-sizing: border-box; width: 100%; height: 44px; padding: 0 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); color: var(--ink); font: inherit; }
+.ph-find input:focus { outline: none; border-color: var(--accent); }
+.ph-find > button { height: 44px; margin: 0; padding: 0 14px; border: 0; border-radius: 10px; background: var(--surface-2); color: var(--ink); font: inherit; font-size: 16px; }
+.ph-find > .ph-x { padding: 0 6px; background: none; }
+.ph-find > .ph-paste { order: 1; }
+.ph-find .nav-search-list { order: 2; grid-column: 1 / -1; overflow-y: auto; max-height: 55vh; }
+.ph-find .nav-search-list a { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 10px 6px; border-top: 1px solid var(--border); color: var(--ink); font-size: 16px; text-decoration: none; }
+.ph-find .nav-search-line { white-space: nowrap; }
 .ph-top > span { flex: none; color: var(--ink); font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .ph-top > .ph-verdict { font-size: 17px; }
 html.ph-pos .board-row { display: block; width: 100vw; margin: 0; }
@@ -5483,7 +5497,7 @@ html.ph-pos .ph-dock { display: grid; }
 .ph-note, html.ph-pos #provehere.ph-live { position: fixed; z-index: 39; right: 10px; bottom: calc(86px + env(safe-area-inset-bottom)); left: 10px; margin: 0; padding: 11px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); color: var(--ink); font-size: 14px; line-height: 1.4; }
 .ph-note[hidden], html:not(.ph-pos) .ph-note, html.ph-pos #provehere:not(.ph-live) { display: none; }
 .ph-shade { position: fixed; z-index: 29; inset: 0; background: rgb(0 0 0 / .55); }
-html:not(.ph-open) .ph-shade { display: none; }
+html:not(.ph-open, .ph-finding) .ph-shade { display: none; }
 .ph-sheet { position: fixed; z-index: 30; right: 0; bottom: 0; left: 0; overflow-y: auto; box-sizing: border-box; max-height: 82vh; padding: 8px 14px calc(100px + env(safe-area-inset-bottom)); border-radius: 16px 16px 0 0; background: var(--surface-1); transform: translateY(101%); visibility: hidden; transition: transform .18s ease-out, visibility 0s .18s; }
 html.ph-open .ph-sheet { transform: none; visibility: visible; transition: transform .18s ease-out; }
 .ph-grip { display: block; width: 38px; height: 4px; margin: 2px auto 14px; border-radius: 2px; background: var(--border); }

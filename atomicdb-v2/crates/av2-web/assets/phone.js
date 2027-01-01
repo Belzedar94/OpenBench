@@ -21,6 +21,7 @@
     flip: 'M7 4v15M3.5 7.5L7 4l3.5 3.5M17 20V5M13.5 16.5L17 20l3.5-3.5',
     copy: 'M9 9h10v11H9zM5 15V4h10',
     share: 'M12 15V4M8 7.5L12 4l4 3.5M6 11v9h12v-9',
+    close: 'M6 6l12 12M18 6L6 18',
   };
 
   const $ = (css, from) => (from || document).querySelector(css);
@@ -208,6 +209,53 @@
     say(otherwise, 4000);
   }
 
+  const svg = icon => '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + ICON[icon] + '"/></svg>';
+
+  // ---- a tap on the name finds an opening or opens a FEN or a PGN
+  // (jean_heibig and Max, 1-Jan-2027): the field of the site's top bar, which
+  // is not here (search.js lists the names that match).
+  function find(open) {
+    const form = $('#nav-search');
+    if (!form) { return; }
+    let box = $('#ph-find');
+    if (!box) {
+      if (!open) { return; }
+      box = el('div', 'ph-find');
+      box.id = 'ph-find';
+      const button = function (act, css, label) {
+        const b = el('button', css, label);
+        b.type = 'button';
+        b.addEventListener('click', act);
+        return b;
+      };
+      const close = button(() => find(false), 'ph-x');
+      close.innerHTML = svg('close');
+      close.setAttribute('aria-label', 'Close');
+      box.append(close, form, button(paste, 'ph-paste', 'Paste'));
+      document.body.append(box);
+      form.elements.fen.placeholder = 'Opening, FEN or PGN';
+      form.elements.fen.setAttribute('enterkeyhint', 'go');
+      form.elements.fen.setAttribute('autocapitalize', 'off');
+    }
+    const field = form.elements.fen;
+    root.classList.toggle('ph-finding', open);
+    field.value = '';
+    if (open) { sheet(false); field.focus(); } else { field.blur(); }
+  }
+
+  // Straight to the position.  A browser that does not let the page read what
+  // was copied leaves the field ready for a paste by hand.
+  function paste() {
+    const form = $('#nav-search');
+    const field = form.elements.fen;
+    const by_hand = function () { field.focus(); say('Hold the field to paste', 4000); };
+    if (!navigator.clipboard || !navigator.clipboard.readText) { by_hand(); return; }
+    navigator.clipboard.readText().then(function (text) {
+      field.value = text.trim();
+      if (field.value) { form.submit(); } else { field.focus(); say('Nothing is copied yet', 4000); }
+    }, by_hand);
+  }
+
   function sheet(open) {
     root.classList.toggle('ph-open', open);
     const more = $('#ph-more');
@@ -231,15 +279,14 @@
       d.append(b);
     }
     const shade = el('div', 'ph-shade');
-    shade.addEventListener('click', () => sheet(false));
+    shade.addEventListener('click', function () { sheet(false); find(false); });
     document.body.append(note, d, shade);
     return d;
   }
 
   function face(id, icon, word, act) {
     const b = $('#ph-' + id);
-    const svg = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + ICON[icon] + '"/></svg>';
-    b.innerHTML = svg;
+    b.innerHTML = svg(icon);
     b.append(el('span', '', word));
     b.disabled = !act;
     b.onclick = act || null;
@@ -285,7 +332,7 @@
     const add = function (icon, word, act) {
       const b = el('button', '');
       b.type = 'button';
-      b.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + ICON[icon] + '"/></svg>';
+      b.innerHTML = svg(icon);
       b.append(el('span', '', word));
       b.addEventListener('click', function () { sheet(false); act(); });
       row.append(b);
@@ -342,7 +389,13 @@
     const steps = $$('.linebox a', main);
     const last = words(steps[steps.length - 1]);
     const plain = !$('a', title || top) && /^Position$/.test(words(title));
-    top.append(el('b', '', plain && last ? last : words(title)));
+    const name = el('button', 'ph-name');
+    name.type = 'button';
+    name.title = 'Find an opening, or open a FEN or a PGN';
+    name.innerHTML = svg('search');
+    name.prepend(el('b', '', plain && last ? last : words(title)));
+    name.addEventListener('click', () => find(true));
+    top.append(name);
     // "White wins · M3 · MATE_PV": how it was closed is for the site.
     // On the board of the mate itself, "M0" says nothing.
     const won = words(verdict).split(' \u00b7 ');
@@ -398,6 +451,7 @@
     }
     face('more', 'more', 'More', () => sheet(!root.classList.contains('ph-open')));
     sheet(false);
+    find(false);
     follow();
     const cur = $('.linebox .cur', keep);
     if (cur) { cur.scrollIntoView({block: 'nearest', inline: 'center'}); }

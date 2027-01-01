@@ -26,7 +26,26 @@ const START: &str = crate::pages::shell::START_EXPLORE_URL;
 const NF3: &str = "/atomicdb/explore/05d0959198faa0410b36326cccb84d3b1f4ccbaf9824f9d5088bda723e97cf61/?play=g1f3";
 
 /// Newest first.
-const CHANGES: [Change; 46] = [
+const CHANGES: [Change; 50] = [
+    change("2027-01-02", "big-button", NF3, "The orange button searches all the new moves in one click. It says how many, and how deep."),
+    change(
+        "2027-01-02",
+        "phone-find",
+        "/atomicdb/app/",
+        "In the phone app, tap the name at the top to find an opening, or to paste a FEN or a PGN.",
+    ),
+    change(
+        "2027-01-02",
+        "queue-share",
+        "/atomicdb/queue/",
+        "The queue page shows how much of the fleet each person gets, and how long their oldest request waits.",
+    ),
+    change(
+        "2027-01-02",
+        "how-solved",
+        "/atomicdb/docs/reading/#col-how",
+        "A new column says how a move was solved: a search, a proof, the tables. Turn it on in Settings.",
+    ),
     change(
         "2027-01-02",
         "open-proof",
