@@ -411,16 +411,20 @@ struct Book {
 }
 
 impl Book {
-    /// The proof to write now, by one of `threads`.
+    /// The proof to write now, by one of `threads`: the first in turn, and
+    /// where that is a large one without room yet, a small one.  No large one
+    /// passes it: a person's with 3 million positions would never get room.
     fn next(&self, threads: usize) -> Option<(u64, LoggedEvent)> {
-        let large: Vec<u64> = self.busy.values().copied().filter(|n| *n > LARGE).collect();
-        let most = threads.saturating_sub(2).max(1);
-        let fits = |n: u64| n <= LARGE || large.is_empty() || (large.len() < most && large.iter().sum::<u64>() + n <= MOST_AT_ONCE);
-        let open = self.waiting.iter().filter(|(b, _)| !self.failed.contains(b) && !self.busy.contains_key(b));
-        let open = open.filter(|(_, e)| fits(size(&e.payload)));
         let again = self.busy.keys().any(|b| self.old.contains(b));
-        let open = open.filter(|(b, _)| !(again && self.old.contains(b)));
-        open.min_by_key(|(b, e)| (self.old.contains(b), turn(&e.payload))).cloned()
+        let open = self.waiting.iter().enumerate().filter(|(_, (b, _))| !self.failed.contains(b) && !self.busy.contains_key(b));
+        let open = open.filter(|(_, (b, _))| !(again && self.old.contains(b)));
+        let place = |(i, (b, e)): &(usize, &(u64, LoggedEvent))| (self.old.contains(b), turn(&e.payload), *i);
+        let first = |large: bool| open.clone().filter(|(_, (_, e))| (size(&e.payload) > LARGE) == large).min_by_key(place);
+        let busy: Vec<u64> = self.busy.values().copied().filter(|n| *n > LARGE).collect();
+        let most = threads.saturating_sub(2).max(1);
+        let room = |n: u64| busy.is_empty() || (busy.len() < most && busy.iter().sum::<u64>() + n <= MOST_AT_ONCE);
+        let large = first(true).filter(|(_, (_, e))| room(size(&e.payload)));
+        large.into_iter().chain(first(false)).min_by_key(place).map(|(_, p)| p.clone())
     }
 
     fn new_events(&mut self, log: &dyn EventLog, kind: &'static str, now: i64) -> Result<Vec<LoggedEvent>, String> {
@@ -726,5 +730,48 @@ impl ProofPositions {
         }
         all.positions += rows.0.len();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The proof of a person with 3 million positions waits for room, and no
+    /// other large one goes before it meanwhile; the small ones do.
+    #[test]
+    fn no_large_proof_passes_the_first_one() {
+        let mut book = Book::default();
+        let sizes = [(1, 1_500_000, "worker"), (2, 200_000, "worker"), (3, 3_000_000, "person"), (4, 50, "worker"), (5, 60, "operator")];
+        for (b, positions, source) in sizes {
+            let mut payload = json!({"positions": positions});
+            if source != "person" {
+                payload["source"] = json!(source);
+            }
+            book.waiting.push((b, LoggedEvent { id: b as i64, ts: 0, payload }));
+        }
+        let mut next = |done: Option<u64>| {
+            if let Some(b) = done {
+                book.busy.remove(&b);
+                book.waiting.retain(|(w, _)| *w != b);
+            }
+            let b = book.next(5).map(|(b, e)| (b, size(&e.payload)));
+            b.map(|(b, n)| (book.busy.insert(b, n), b).1)
+        };
+        // The person's first, then whatever fits with it, in turn.
+        assert_eq!([next(None), next(None), next(None), next(None)], [Some(3), Some(4), Some(5), None]);
+        assert_eq!([next(Some(3)), next(None), next(None)], [Some(1), Some(2), None]);
+
+        // The worker's came first and is being written: the person's waits,
+        // and the other large one too.
+        let event = |b: i64, n: u64, source: Value| LoggedEvent { id: b, ts: 0, payload: json!({"positions": n, "source": source}) };
+        let mut book = Book { busy: HashMap::from([(1, 1_500_000)]), ..Default::default() };
+        book.waiting.push((2, event(2, 200_000, json!("worker"))));
+        book.waiting.push((3, event(3, 3_000_000, Value::Null)));
+        assert!(book.next(5).is_none());
+        book.waiting.push((4, event(4, 50, json!("operator"))));
+        assert_eq!(book.next(5).unwrap().0, 4);
+        book.busy.clear();
+        assert_eq!(book.next(5).unwrap().0, 3);
     }
 }
