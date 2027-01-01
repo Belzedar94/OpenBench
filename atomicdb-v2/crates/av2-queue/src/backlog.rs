@@ -1041,6 +1041,11 @@ impl QueueState {
         self.is_dead(pos) || self.has_live_task(pos) || self.slot(pos, 0).is_some_and(|t| t.state == TState::Completed)
     }
 
+    /// Is `pos` an OPEN row of `backlog`?
+    pub fn backlog_offers(&self, backlog: &str, pos: u64) -> bool {
+        self.backlog.by_key.get(&(backlog.to_string(), pos)).is_some_and(|id| self.backlog.items[id].state == ItemState::Open)
+    }
+
     /// What the walk of a list changes in it: `(rows to write, OPEN rows to
     /// drop)`.  A row that left the list (its search was withdrawn or
     /// failed) and is still needed comes back.
@@ -1049,7 +1054,7 @@ impl QueueState {
         let write = found
             .iter()
             .filter(|r| match row_of(r.pos) {
-                Some(i) if i.state == ItemState::Open => i.rank != r.rank,
+                Some(i) if i.state == ItemState::Open => crate::held::out_of_place(i.rank, r.rank),
                 _ => !self.held_waits(r.pos),
             })
             .copied()

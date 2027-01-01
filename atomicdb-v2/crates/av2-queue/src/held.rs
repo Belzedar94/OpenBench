@@ -72,6 +72,15 @@ pub(crate) fn rank_of(lost: i64) -> Rank {
     (lost / LOST_STEP).clamp(0, i64::from(SECOND) - 1) as Rank
 }
 
+/// Must a row that stands at `old` be written again, now that its place is
+/// `new`?  Exact at the head of each part of a list, and the looser the
+/// further down: one move of the main line's eval shifts every place a little,
+/// and each walk wrote all the rows again.
+pub(crate) fn out_of_place(old: Rank, new: Rank) -> bool {
+    let (low, high) = (old.min(new), old.max(new));
+    low / SECOND != high / SECOND || high - low > low % SECOND / 4
+}
+
 /// Read one batch of `(lost, position)`; no side effects, so a retried read
 /// is the same step again.
 pub fn held_step(g: &dyn GraphRead, batch: &[(i64, u64)]) -> HeldStep {
