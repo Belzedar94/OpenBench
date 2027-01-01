@@ -5454,7 +5454,7 @@ html.ph-pos.ph-finding .ph-find { display: grid; }
 .ph-find input { box-sizing: border-box; width: 100%; height: 44px; padding: 0 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); color: var(--ink); font: inherit; }
 .ph-find input:focus { outline: none; border-color: var(--accent); }
 .ph-find > button { height: 44px; margin: 0; padding: 0 14px; border: 0; border-radius: 10px; background: var(--surface-2); color: var(--ink); font: inherit; font-size: 16px; }
-.ph-find > .ph-x { padding: 0 6px; background: none; }
+.ph-find > .ph-x { display: flex; align-items: center; padding: 0 6px; background: none; }
 .ph-find > .ph-paste { order: 1; }
 .ph-find .nav-search-list { order: 2; grid-column: 1 / -1; overflow-y: auto; max-height: 55vh; }
 .ph-find .nav-search-list a { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 10px 6px; border-top: 1px solid var(--border); color: var(--ink); font-size: 16px; text-decoration: none; }
