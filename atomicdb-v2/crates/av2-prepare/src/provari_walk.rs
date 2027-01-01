@@ -17,15 +17,22 @@
 //! first, up to a number of positions with the winner to move, and
 //! [`Walked::see`] what the proof plays from one of them.
 
+use crate::atomic_moves::{Leaves, Look, legal_moves};
 use shakmaty::fen::Fen;
 use shakmaty::san::SanPlus;
 use shakmaty::variant::Atomic;
 use shakmaty::{CastlingMode, Color, EnPassantMode, KnownOutcome, Move, MoveList, Outcome, Position, PositionError, Role, Setup, Square};
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::io::Read;
 
 pub mod pack;
+
+/// The positions are the keys, a hundred bytes and more each, and a large
+/// proof looks up millions of them: the standard hash took a tenth of the
+/// time (1-Jan-2027).
+type HashMap<K, V> = std::collections::HashMap<K, V, foldhash::fast::RandomState>;
+type HashSet<K> = std::collections::HashSet<K, foldhash::fast::RandomState>;
 
 /// The format's last 50-move counter of an open position.
 pub const LAST_COUNTER: u32 = 99;
@@ -298,7 +305,7 @@ fn after(pos: &Atomic, m: Move) -> Atomic {
 }
 
 fn in_order(pos: &Atomic) -> MoveList {
-    let mut moves = pos.legal_moves();
+    let mut moves = legal_moves(pos);
     moves.sort_unstable_by_key(|&m| number(m));
     moves
 }
@@ -341,18 +348,7 @@ fn through(next: &Atomic, holds: u32) -> u32 {
     if next.halfmoves() == 0 { LAST_COUNTER } else { holds.saturating_sub(1) }
 }
 
-/// Did the move to `next` win the game for `winner`?
-fn won_at_once(winner: Color, next: &Atomic, check: bool) -> bool {
-    // Only a check mates: the replies of other positions are not listed.
-    let moves = if check { next.legal_moves().len() } else { 1 };
-    game(next, moves) == Game::Won(winner)
-}
-
 impl Walker<'_> {
-    fn won_at_once(&self, next: &Atomic, check: bool) -> bool {
-        won_at_once(self.attacker, next, check)
-    }
-
     fn open(&self, pos: &Atomic, moves: usize) -> bool {
         game(pos, moves) == Game::Open && pos.halfmoves() <= LAST_COUNTER
     }
@@ -368,10 +364,6 @@ impl Walker<'_> {
     }
 
     fn attacks(&mut self, pos: &Atomic, budget: u32) -> Result<Found, String> {
-        let legal = pos.legal_moves();
-        if game(pos, legal.len()) != Game::Open {
-            return Err(format!("{}: the game ends before the win", show(pos)));
-        }
         let counter = pos.halfmoves();
         if counter > LAST_COUNTER {
             return Err(format!("{}: past the 50-move limit", show(pos)));
@@ -385,8 +377,14 @@ impl Walker<'_> {
             let best = fits.min_by_key(|(_, s)| (s.length, Reverse(if self.images { s.holds } else { 0 })));
             best.map(|(_, s)| (s.length, s.holds))
         });
+        // The lines meet again at most positions: a known one is open, its
+        // moves need no second look.
         if let Some(found) = known {
             return Ok(found);
+        }
+        let legal = legal_moves(pos);
+        if game(pos, legal.len()) != Game::Open {
+            return Err(format!("{}: the game ends before the win", show(pos)));
         }
         if self.won >= self.most {
             return Err(format!("more than {} positions", self.most));
@@ -410,22 +408,23 @@ impl Walker<'_> {
         if budget == 0 {
             return Err(format!("{}: its line has no move left", show(pos)));
         }
+        let look = Look::new(pos).ok_or_else(|| format!("{}: a king is missing", show(pos)))?;
         let mut moves = Vec::with_capacity(legal.len());
         for m in legal {
-            let next = after(pos, m);
-            let check = next.is_check();
-            if self.won_at_once(&next, check) {
+            let leaves = look.leaves(m);
+            if look.wins(m, leaves) {
                 return Ok(Step { length: 1, holds: LAST_COUNTER, how: How::AtOnce, mv: Some(m) });
             }
-            moves.push((!check, number(m), m, next));
+            moves.push((leaves != Leaves::Check, number(m), m));
         }
         // The checks first, each group by square number.
-        moves.sort_unstable_by_key(|(quiet, number, ..)| (*quiet, *number));
-        for (_, _, m, next) in moves.iter().take_while(|(quiet, ..)| !quiet) {
-            if let Some((length, holds)) = self.wins_in_two(next)?
+        moves.sort_unstable_by_key(|(quiet, number, _)| (*quiet, *number));
+        for &(_, _, m) in moves.iter().take_while(|(quiet, ..)| !quiet) {
+            let next = after(pos, m);
+            if let Some((length, holds)) = self.wins_in_two(&next)?
                 && length <= budget
             {
-                return Ok(Step { length, holds: through(next, holds), how: How::InTwo, mv: Some(*m) });
+                return Ok(Step { length, holds: through(&next, holds), how: How::InTwo, mv: Some(m) });
             }
         }
         let index = if moves.len() == 1 {
@@ -437,15 +436,16 @@ impl Walker<'_> {
         if index >= moves.len() {
             return Err(format!("{}: move {index} of {}", show(pos), moves.len()));
         }
-        let (_, _, m, next) = moves.swap_remove(index);
+        let m = moves[index].2;
         drop(moves);
+        let next = after(pos, m);
         let (length, holds) = self.defends(&next, budget - 1)?;
         Ok(Step { length: 1 + length, holds: through(&next, holds), how: How::Move, mv: Some(m) })
     }
 
     /// The check reaching `pos` leaves the defender lost whatever it plays.
     fn wins_in_two(&self, pos: &Atomic) -> Result<Option<Found>, String> {
-        let replies = pos.legal_moves();
+        let replies = legal_moves(pos);
         if !self.open(pos, replies.len()) {
             return Ok(None);
         }
@@ -455,18 +455,14 @@ impl Walker<'_> {
         let (mut longest, mut holds) = (0, LAST_COUNTER);
         for reply in replies {
             let next = after(pos, reply);
-            let answers = next.legal_moves();
+            let answers = legal_moves(&next);
             if !self.open(&next, answers.len()) {
                 return Ok(None);
             }
             if self.verdict(&next)? == Some(2) {
                 continue;
             }
-            let wins = answers.iter().any(|&m| {
-                let last = after(&next, m);
-                self.won_at_once(&last, last.is_check())
-            });
-            if !wins {
+            if !Look::new(&next).is_some_and(|look| answers.iter().any(|&m| look.wins(m, look.leaves(m)))) {
                 return Ok(None);
             }
             longest = 1;
@@ -519,8 +515,8 @@ pub fn walk(bytes: &[u8], probe: Option<Probe>, most: usize) -> Result<Walked, S
         images: h.images,
         indices: &indices,
         read: 0,
-        proven: HashMap::new(),
-        line: HashSet::new(),
+        proven: HashMap::default(),
+        line: HashSet::default(),
         won: 0,
         most: most as u64,
     };
@@ -584,7 +580,7 @@ impl Walked {
     /// the loser to move always has all of its replies.
     pub fn list(&self, most: usize) -> Listing {
         let mut l =
-            Lister { walked: self, at: HashMap::new(), queue: VecDeque::new(), out: Listing { complete: true, ..Listing::default() } };
+            Lister { walked: self, at: HashMap::default(), queue: VecDeque::new(), out: Listing { complete: true, ..Listing::default() } };
         if self.root.turn() == self.attacker() {
             l.winner(self.root.clone());
         } else {
@@ -597,7 +593,7 @@ impl Walked {
                 Some(&j) => j,
                 None => {
                     let new: HashSet<Setup> =
-                        next.legal_moves().into_iter().map(|r| place(&after(&next, r))).filter(|p| !l.at.contains_key(p)).collect();
+                        legal_moves(&next).into_iter().map(|r| place(&after(&next, r))).filter(|p| !l.at.contains_key(p)).collect();
                     if l.out.winner_rows + new.len() > most {
                         l.out.complete = false;
                         continue;
@@ -624,12 +620,8 @@ impl Book<'_> {
     /// down below a check that wins in two.
     fn wins(&self, pos: &Atomic) -> Option<Step> {
         (self.step)(pos).or_else(|| {
-            let ends = |m: &Move| {
-                let next = after(pos, *m);
-                let check = next.is_check();
-                won_at_once(self.attacker, &next, check)
-            };
-            let mv = in_order(pos).into_iter().find(ends)?;
+            let look = Look::new(pos)?;
+            let mv = in_order(pos).into_iter().find(|m| look.wins(*m, look.leaves(*m)))?;
             Some(Step { length: 1, holds: LAST_COUNTER, how: How::AtOnce, mv: Some(mv) })
         })
     }
