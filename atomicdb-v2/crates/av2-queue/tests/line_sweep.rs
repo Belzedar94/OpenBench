@@ -122,6 +122,8 @@ fn slow(t: &[P], root: usize, goal: Goal) -> HashSet<Ask> {
     let open = |i: usize| !t[i].solved;
     let weak = |v: Option<i32>| v.is_some_and(|v| goal.weak.is_some_and(|w| v < w));
     let known = |i: usize| t[i].searched && t[i].eval.is_some();
+    // An eval from below leads on, and the reply still needs its own search.
+    let done = |i: usize| known(i) && !t[i].from_below;
     let mut main: Vec<usize> = Vec::new();
     let mut at = Some(root);
     while let Some(i) = at.filter(|&i| open(i) && !main.contains(&i)) {
@@ -166,7 +168,7 @@ fn slow(t: &[P], root: usize, goal: Goal) -> HashSet<Ask> {
         } else if goal.replies && near.contains(&i) && !t[i].expanded {
             asks.insert(Ask::RepliesOf(i as u64));
         } else if goal.replies && near.contains(&i) {
-            asks.extend(t[i].kids.iter().filter(|&&k| open(k) && !known(k)).map(|&k| Ask::Position(k as u64)));
+            asks.extend(t[i].kids.iter().filter(|&&k| open(k) && !done(k)).map(|&k| Ask::Position(k as u64)));
         }
         // The leaves below a position with a search of its own.
         if !t[i].searched || t[i].from_below {
@@ -355,7 +357,7 @@ fn a_sweep_goes_on_until_the_cap_or_until_nothing_is_missing() {
                 let new: Vec<usize> = (first..t.len()).collect();
                 t[k].kids.extend(new);
                 let kids = t[k].kids.clone();
-                t[k].searched = true;
+                (t[k].searched, t[k].from_below) = (true, false);
                 t[k].expanded = true;
                 t[k].eval = Some(100 * r.below(14) as i32);
                 t[k].top = if kids.is_empty() { None } else { Some(kids[r.below(kids.len() as u64) as usize]) };
