@@ -287,7 +287,7 @@ pub fn immediate_end(fen: &str) -> Result<bool> {
 /// result (`WhiteWin`, `BlackWin`, `Draw`; the reason is always `terminal`).
 /// The halfmove clock is ignored: mate and explosion precede the claim.
 pub fn terminal_status(fen: &str) -> Result<Option<Status>> {
-    if pf::legal_move_count(fen)? != 0 && !immediate_end(fen)? {
+    if pf::has_legal_move(fen)? && !immediate_end(fen)? {
         return Ok(None);
     }
     let res = pf::game_result(fen)?;

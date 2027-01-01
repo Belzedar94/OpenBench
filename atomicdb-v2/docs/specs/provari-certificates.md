@@ -130,6 +130,12 @@ An accepted proof also writes some of the positions below its root (jean,
   main line can be followed. It ends where the proof does: at a mate in two at
   most, or at a tablebase win. When the tree already knows a shorter mate, this
   line is not the one shown and is not created.
+- the proof's move in every position the tree already has with the winner to
+  move, unless the tree has a move that is as good: the number that the page
+  shows has to follow from the moves below it (cz_eclipsia, 1-Jan-2027);
+- where the line that the page shows, from the proof's own position down,
+  stops at a position of the proof before the mate, the longest line from there
+  too (at most 15 of them).
 
 The other positions are branches below a solved position. They stay in the
 stored proof only, and a move to one of them is not written: a position with
@@ -158,7 +164,8 @@ the loser to move counts as expanded only with every reply in the tree.
 - It is done after the upload, in the background, in small parts
   (`maintenance/proof_positions.rs`), with one `PROOF_POSITIONS` event at the
   end. New positions are born closed and have no event of their own.
-  Uploads accepted before this existed are written too.
+  The proofs of people that were written by an older version are written
+  again, one at a time, when no other proof waits.
 - `AV2_PROOF_POSITIONS` is the most positions with the winner to move looked up
   per proof, from its root down (4,000,000 by default); 0 turns it off.
 

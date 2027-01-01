@@ -1226,6 +1226,62 @@ fn an_accepted_proof_creates_its_longest_line() {
     assert_eq!(host.inputs.lock().unwrap().len(), n);
 }
 
+/// cz_eclipsia, 1-Jan-2027: the tree had positions of the proof, won by the
+/// engine in more moves.  They took the proof's length and kept only the
+/// engine's move, so the line on the page said M11 and then M15.
+#[test]
+fn the_line_on_the_page_follows_the_proof() {
+    let (host, root, _) = proved();
+    let whole = whole().0;
+    let proof: Vec<PosId> = (0..whole.len()).map(PosId).filter(|&p| whole.core(p).proof() == Proof::Provari).collect();
+    let keys: std::collections::HashSet<String> = proof.iter().map(|&p| hex_of(&whole, p)).collect();
+    let mut there = Vec::new();
+    host.edit(|g| {
+        for &p in proof.iter().step_by(2) {
+            let (fen, c) = (whole.fen(p).unwrap(), whole.core(p));
+            let id = av2_expand::get_or_create_position(g, &av2_expand::NewPosition::from_fen(&fen).unwrap(), None).unwrap().0;
+            let mate = c.mate().unwrap();
+            if c.black_to_move() || mate <= 3 || id == root {
+                continue;
+            }
+            // Another move of the engine, two moves longer.
+            let other = av2_chess::legal_moves(&fen).unwrap().into_iter().find_map(|m| {
+                let next = av2_chess::canonical_fen(&av2_chess::apply_move(&fen, &m).unwrap());
+                let free = av2_chess::terminal_status(&next).unwrap().is_none() && !keys.contains(&av2_chess::key_of(&next).to_hex());
+                free.then_some((m, next))
+            });
+            let (m, next) = other.unwrap();
+            let child = av2_expand::get_or_create_position(g, &av2_expand::NewPosition::from_fen(&next).unwrap(), None).unwrap().0;
+            let mv = av2_model::Move::parse(&m).unwrap();
+            for (q, mate, best) in [(child, mate + 3, av2_model::Move::NONE), (id, mate + 4, mv)] {
+                let mut c = g.core(q);
+                c.set_status(Status::WhiteWin, Closure::MatePv, Proof::Engine);
+                (c.mate_in, c.best_move) = (mate, best);
+                g.put_core(q, c).unwrap();
+            }
+            g.set_children(id, &[av2_model::Edge { child, mv }]).unwrap();
+            there.push((id, mate));
+        }
+    });
+    assert!(there.len() > 50, "{}", there.len());
+    let r = write_proofs(&host, usize::MAX);
+    assert_eq!((&r["error"], &r["conflicts"]), (&Value::Null, &json!(0)), "{r}");
+    let (g, mut edges) = (host.g(), Vec::new());
+    for (p, mate) in there {
+        let c = g.core(p);
+        assert_eq!(c.mate(), Some(mate));
+        edges.clear();
+        g.children(p, &mut edges);
+        let best = edges.iter().find(|e| e.mv == c.best_move).expect("its move is in the tree");
+        assert_eq!((g.core(best.child).mate(), edges.len()), (Some(mate - 1), 2));
+    }
+    // From the root to where the proof stops: a check that every reply loses
+    // to, or a mate in one.
+    let end = proof_positions::stops(&g, root, Status::WhiteWin).unwrap();
+    assert!(g.core(end).mate().unwrap() <= 3, "{:?} {r}", g.core(end).mate());
+    assert!(r["lines"].as_u64().unwrap() > 0, "{r}");
+}
+
 /// The tree knows a shorter mate: the proof's line is not the one shown.
 #[test]
 fn a_proof_longer_than_the_known_mate_creates_nothing() {
@@ -1360,16 +1416,32 @@ fn a_proof_too_large_to_read_writes_its_line() {
     assert_eq!(run(&host, Some(bad)).len(), 1);
 }
 
-/// A receipt from before the list was fixed does not count.
+/// A receipt from before the last change does not count for the proof of a
+/// person, that comes after the new ones; it does for a worker's.
 #[test]
 fn a_proof_with_an_old_receipt_is_written_again() {
     let (host, root, _) = proved();
-    let blob = host.log().of_kind("PROVARI_ACCEPTED")[0]["proof_blob"].clone();
-    host.log().push(T0, proof_positions::EVENT, json!({"proof_blob": blob, "created": 1112}));
+    let old = |host: &TestHost| {
+        let blob = host.log().of_kind("PROVARI_ACCEPTED")[0]["proof_blob"].clone();
+        host.log().push(T0, proof_positions::EVENT, json!({"proof_blob": blob, "created": 1112, "list": 2}));
+        blob
+    };
+    let first = old(&host);
     all_there(&host);
+    let mut blob = av2_model::BlobRef(0);
+    host.edit(|g| blob = g.put_blob(&proof_file()).unwrap());
+    let event = json!({"outcome": "unchanged", "key": hex_of(&host.g(), root), "proof_blob": blob.0, "source": "operator"});
+    host.log().push(T0, "PROVARI_ACCEPTED", event);
     let r = write_proofs(&host, usize::MAX);
-    assert_eq!((&r["list"], &r["created"]), (&json!(2), &json!(0)), "{r}");
+    assert_eq!((&r["list"], &r["created"], &r["proof_blob"]), (&json!(3), &json!(0), &first), "{r}");
+    let order: Vec<Value> = host.log().of_kind(proof_positions::EVENT).iter().map(|r| r["proof_blob"].clone()).collect();
+    assert_eq!(order, [first.clone(), json!(blob.0), first]);
     check_proof(&host.g(), root);
+
+    let (host, _, _) = proved_as(json!({"outcome": "closed", "margin_proved": true, "source": "worker"}));
+    old(&host);
+    write_proofs(&host, usize::MAX);
+    assert_eq!(host.log().of_kind(proof_positions::EVENT).len(), 1);
 }
 
 /// What the tree has already does not go to the writer again: a second proof
