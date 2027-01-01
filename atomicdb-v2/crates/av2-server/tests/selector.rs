@@ -30,6 +30,7 @@ fn lease_req(account: &str, machine: &str, now: i64, n: u64) -> LeaseReq {
         batch: 0,
         only: None,
         old_net: false,
+        main_line: false,
     }
 }
 
