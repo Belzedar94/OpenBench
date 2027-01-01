@@ -66,6 +66,9 @@ pub struct LeaseReq {
     /// update itself.  See `QueueState::wants_the_new_net`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub old_net: bool,
+    /// This lease takes a main line first (`QueueState::main_line_before`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub main_line: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

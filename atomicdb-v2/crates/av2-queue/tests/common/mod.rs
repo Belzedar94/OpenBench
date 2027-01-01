@@ -122,6 +122,7 @@ impl H {
             batch: 0,
             only: None,
             old_net: false,
+            main_line: false,
         }
     }
 

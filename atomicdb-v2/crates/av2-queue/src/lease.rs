@@ -637,6 +637,23 @@ impl QueueState {
         })
     }
 
+    /// One lease in so many goes to the main lines, whatever else waits, so
+    /// that they get done while people ask for more than the workers can do
+    /// (Max; yes of jean_heibig, 1-Jan-2027).  Not before a request that the
+    /// account put first, its own or those of its share list, and not on a
+    /// machine that works for these only, or for a campaign.
+    fn main_line_before(&self, r: &LeaseReq, ctx: &ServeCtx, env: &dyn QueueEnv, normal: Option<u64>) -> Option<u64> {
+        let first = normal.is_some_and(|id| ctx.own_first(&self.tasks[&id]) > 0);
+        if !r.main_line || first || ctx.personal || ctx.campaign.is_some() {
+            return None;
+        }
+        let trusted = env.account_trusted(&r.account);
+        self.idx.pending_arm.get(MAIN_LINES_ARM)?.iter().copied().find(|id| {
+            let t = &self.tasks[id];
+            self.may_run(r, t, trusted, env) && (r.tb || !env.tb_applicable(t.pos))
+        })
+    }
+
     /// `sweep.waiting_tasks()`: PENDING sweep16 FILL rows on open positions, oldest first.
     pub(crate) fn sweep_waiting_tasks(&self, env: &dyn QueueEnv) -> Vec<u64> {
         self.idx
@@ -698,6 +715,9 @@ impl QueueState {
         // fraction of the leases that had no user request to serve.
         let normal = self.choose_pending(r, &ctx, env, true, false);
         let normal = self.own_extra_before(r, &ctx, env, normal, &[]).or(normal);
+        if let Some(line) = self.main_line_before(r, &ctx, env, normal) {
+            return (Some(line), Vec::new());
+        }
         let user_waiting = normal.map(|id| self.tasks[&id].source == Source::User).unwrap_or(false);
         if !user_waiting && !ctx.personal && self.sweep_take_share(now, env) {
             chosen = self.choose_pending(r, &ctx, env, true, true);

@@ -292,6 +292,11 @@ pub struct ApiState {
     /// The most small searches a worker that can hold them gets at once
     /// (`AV2_LEASE_BATCH`; Max, 29-Dec-2026).  1 gives one, as before.
     pub lease_batch: usize,
+    /// One lease in this many takes a main line first (`AV2_MAIN_LINES_EVERY`;
+    /// Max, 1-Jan-2027): 0 for none.
+    pub main_lines_every: u64,
+    /// The leases so far, for `main_lines_every`.
+    pub lease_count: std::sync::atomic::AtomicU64,
     /// A worker whose engine has an old net gets no search until it is
     /// updated (`AV2_NEW_NET_ONLY`; math_god, 31-Dec-2026).
     pub new_net_only: bool,
@@ -342,6 +347,8 @@ impl ApiState {
             look_nodes: 0,
             look_blocks: None,
             lease_batch: 1,
+            main_lines_every: 0,
+            lease_count: Default::default(),
             new_net_only: false,
             prove_seconds: 0,
             wins: None,

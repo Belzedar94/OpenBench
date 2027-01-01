@@ -188,6 +188,7 @@ fn next_tasks(st: &ApiState, f: &Form, user: &Account) -> Result<Vec<Json>, Resp
             None => return Err(Resp::error(404, "no position with that key")),
         },
     };
+    let turn = st.lease_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let input = Input::Lease(LeaseReq {
         now: st.now(),
         account: user.username.clone(),
@@ -201,6 +202,7 @@ fn next_tasks(st: &ApiState, f: &Form, user: &Account) -> Result<Vec<Json>, Resp
         batch: f.str("batch").parse::<usize>().unwrap_or(1).min(st.lease_batch),
         only,
         old_net,
+        main_line: st.main_lines_every > 0 && turn.is_multiple_of(st.main_lines_every),
     });
     match queue_input(st, input)?.0 {
         Output::Lease(LeaseOut::Task { grant }) => Ok(vec![task_of(st, f, grant, looks_for(f), user)]),

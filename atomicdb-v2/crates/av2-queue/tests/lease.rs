@@ -486,6 +486,42 @@ fn an_old_net_gets_no_large_search_of_others() {
     got.sort();
     assert_eq!(got, [Some(large), Some(line)]);
 }
+
+// ------------------------------------------------------------ main lines
+
+/// Max and jean_heibig, 1-Jan-2027: a lease that is the one in so many takes
+/// a main line whatever else waits, but not before what the account put
+/// first, and only one that the worker may run.
+#[test]
+fn one_lease_in_so_many_takes_a_main_line() {
+    use av2_queue::{Pref, ServeOrder, Serving, WorkerMode};
+    let line = |h: &mut H| {
+        h.row(B64, |t| {
+            t.source = Source::Fill;
+            t.arm = av2_queue::backlog::MAIN_LINES_ARM.into();
+        })
+    };
+    let mut h = H::new();
+    let asked = [h.user("ann", B64), h.user("ann", B64), h.user("ann", B64), h.user("ann", B64)];
+    let (first, second) = (line(&mut h), line(&mut h));
+    assert_eq!(h.lease("bob", "m0"), Some(asked[0]));
+    assert_eq!(h.lease_with("bob", "m1", |r| r.main_line = true), Some(first), "the one that waits longest");
+    // An old net, and a worker that takes only smaller searches.
+    assert_eq!(h.lease_with("bob", "m2", |r| (r.main_line, r.old_net) = (true, true)), Some(asked[1]));
+    assert_eq!(h.lease_with("bob", "m3", |r| (r.main_line, r.max_budget) = (true, Some(B64 - 1))), None);
+    // Its own request comes first, and that of a name in its share list.
+    assert_eq!(h.lease_with("ann", "m4", |r| r.main_line = true), Some(asked[2]));
+    h.q.import_pref("carl", Pref { serve_order: ServeOrder::Own, serve_for: vec!["ann".into()], ..Pref::default() });
+    assert_eq!(h.lease_with("carl", "m5", |r| r.main_line = true), Some(asked[3]));
+    // Nobody waits before it; a machine that works for its account only.
+    h.q.import_serving("dora", "only", Serving { mode: WorkerMode::Personal, campaign: None, serve_for: None });
+    assert_eq!(h.lease_with("dora", "only", |r| r.main_line = true), None);
+    assert_eq!(h.lease_with("carl", "m6", |r| r.main_line = true), Some(second));
+    // None left: the lease is like any other.
+    let last = h.user("ann", B64);
+    assert_eq!(h.lease_with("bob", "m7", |r| r.main_line = true), Some(last));
+}
+
 // ------------------------------------------------------------ max_budget
 
 /// test_max_budget.py::CappedLeaseTests::test_the_cap_is_inclusive / test_a_capped_lease_skips_the_larger_task_ahead
