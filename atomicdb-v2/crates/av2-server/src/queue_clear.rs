@@ -15,34 +15,46 @@ use crate::selector::QueueLook;
 use av2_queue::{Input, Ms, Output, Source, TState};
 use serde_json::{Value, json};
 
-/// `POST /admin/clear-queue?username=NAME[&apply=1]`: withdraws the waiting
-/// requests of one account, as its own "Clear my queue" does (a request that
-/// others asked for too goes to them, running searches go on).  Without
-/// `apply=1` it only counts them.  For an account that the owner blocks: the
-/// block (`auth_user.is_active`, Django's database) stops new requests, not
-/// the ones that already wait.
+/// `POST /admin/clear-queue?username=NAME[&budget=NODES][&apply=1]`: withdraws
+/// the waiting requests of one account, as its own "Clear my queue" does (a
+/// request that others asked for too goes to them, running searches go on).
+/// Without `apply=1` it only counts them.  For an account that the owner
+/// blocks: the block (`auth_user.is_active`, Django's database) stops new
+/// requests, not the ones that already wait.  With `budget` only the requests
+/// of that size: somebody had asked for 2B searches without meaning to
+/// (1-Jan-2027).
 pub fn admin(svc: &Service<PipelineInput, PipelineOutput>, queue: &QueueLook, query: &str) -> Result<Value, (u16, String)> {
     let param = |name: &str| crate::trust_admin::param(query, name);
     let username = param("username").map(|u| u.trim().to_string()).unwrap_or_default();
     if username.is_empty() {
         return Err((400, "username=NAME is required".into()));
     }
-    let mut waiting = 0;
+    let size = match param("budget").map(|b| b.parse::<u64>()) {
+        None => None,
+        Some(Ok(nodes)) => Some(nodes),
+        Some(Err(_)) => return Err((400, "budget=NODES is a number".into())),
+    };
+    let mut tasks = Vec::new();
     let mut look = |q: &av2_queue::QueueState| {
-        waiting = q.tasks().filter(|t| t.requested_by == username && t.source == Source::User && t.state == TState::Pending).count();
+        let of = |t: &&av2_queue::Task| t.requested_by == username && t.source == Source::User && t.state == TState::Pending;
+        tasks = q.tasks().filter(of).filter(|t| size.is_none_or(|nodes| t.budget == nodes)).map(|t| t.id).collect();
     };
     if !queue(&mut look) {
         return Err((503, "no queue copy".into()));
     }
+    let waiting = tasks.len();
     if param("apply").as_deref() != Some("1") {
         return Ok(json!({"username": username, "waiting": waiting, "applied": false}));
     }
-    let r = clear_in_chunks(&username, av2_queue::CLEAR_CHUNK, crate::trust_admin::now_ms, |input| {
-        match svc.submit_wait(PipelineInput::Queue(Box::new(input))).map_err(|e| e.to_string())?.output {
-            PipelineOutput::Queue(o) => Ok(o),
-            other => Err(format!("unexpected writer output {other:?}")),
-        }
-    })
+    let send = |input| match svc.submit_wait(PipelineInput::Queue(Box::new(input))).map_err(|e| e.to_string())?.output {
+        PipelineOutput::Queue(o) => Ok(o),
+        other => Err(format!("unexpected writer output {other:?}")),
+    };
+    let now = crate::trust_admin::now_ms;
+    let r = match size {
+        None => clear_in_chunks(&username, av2_queue::CLEAR_CHUNK, now, send),
+        Some(_) => batch(&username, &tasks, false, now, |inputs| inputs.into_iter().map(send).collect()),
+    }
     .map_err(|e| (503, e))?;
     Ok(
         json!({"username": username, "waiting": waiting, "applied": true, "withdrawn": r.withdrawn, "handed": r.handed, "left": r.left, "error": r.error}),
@@ -312,10 +324,12 @@ mod tests {
         let create = crate::landing::Door::Create { now: 1, new, campaign: None, moves: Vec::new() };
         svc.submit_wait(PipelineInput::Door(Box::new(create))).unwrap();
         // Two addresses: from one, the second request within the hour joins nothing.
-        for (now, account) in [(1_000, "alice"), (2_000, "bob")] {
+        let ask = |now, account: &str| {
             let req = Input::Request(RequestReq { now, account: account.into(), ip: account.into(), pos: 0, ..Default::default() });
             svc.submit_wait(PipelineInput::Queue(Box::new(req))).unwrap();
-        }
+        };
+        ask(1_000, "alice");
+        ask(2_000, "bob");
         // The writer answers first and publishes the copy right after: wait for
         // the copy of the last answered batch.
         let writer = svc.clone();
@@ -341,5 +355,14 @@ mod tests {
         assert_eq!((call("username=alice")["waiting"].as_u64(), call("username=bob")["waiting"].as_u64()), (Some(0), Some(1)));
         assert_eq!(call("username=bob&apply=1")["withdrawn"], 1);
         assert_eq!(call("username=bob")["waiting"], 0);
+        // Only one size: a request of another size stays.
+        ask(3_000, "carol");
+        assert_eq!(admin(&svc, &look, "username=carol&budget=2B").unwrap_err().0, 400);
+        let v = call("username=carol&budget=2000000000&apply=1");
+        assert_eq!((v["waiting"].as_u64(), v["withdrawn"].as_u64()), (Some(0), Some(0)), "{v}");
+        assert_eq!(call("username=carol")["waiting"], 1);
+        let v = call("username=carol&budget=64000000&apply=1");
+        assert_eq!((v["waiting"].as_u64(), v["withdrawn"].as_u64(), v["left"].as_u64()), (Some(1), Some(1), Some(0)), "{v}");
+        assert_eq!(call("username=carol")["waiting"], 0);
     }
 }
