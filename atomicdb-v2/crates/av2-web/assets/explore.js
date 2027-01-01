@@ -276,7 +276,7 @@ window.atomicdbExploreInit = function () {
         head.className = 'fold-row';
         head.dataset.ord = '-1';
         head.dataset.tail = tail;
-        cell.colSpan = 6;
+        cell.colSpan = 7;
         button.type = 'button';
         words(button);
         cell.append(button);

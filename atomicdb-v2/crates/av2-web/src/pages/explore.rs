@@ -32,8 +32,9 @@ const CAMPAIGN_NAME_MAX: u32 = 64;
 /// with `data-proofcol="est"` the entropy column, right after it, takes its
 /// place.  The "pn" checkbox of "Explorer columns" hides whichever of the
 /// two is shown.  `atomicdb.css` hides pn / dn by position (4), depth is
-/// hidden by class here (`.depthcol`).
-pub const EST_COL_CSS: &str = ".movecols table tr > .estcol{display:none}:root[data-hidecols~=\"depth\"] .movecols table tr > .depthcol{display:none}:root[data-proofcol=\"est\"] .movecols table tr > :nth-child(4){display:none}:root[data-proofcol=\"est\"]:not([data-hidecols~=\"pn\"]) .movecols table tr > .estcol{display:table-cell}";
+/// hidden by class here (`.depthcol`).  How a move was solved (math_god,
+/// 31-Dec-2026) is off until its box is ticked (`data-howcol`).
+pub const EST_COL_CSS: &str = ".movecols table tr > .estcol{display:none}:root[data-hidecols~=\"depth\"] .movecols table tr > .depthcol{display:none}:root[data-proofcol=\"est\"] .movecols table tr > :nth-child(4){display:none}:root[data-proofcol=\"est\"]:not([data-hidecols~=\"pn\"]) .movecols table tr > .estcol{display:table-cell}.movecols table tr > .howcol{display:none}:root[data-howcol] .movecols table tr > .howcol{display:table-cell}";
 
 /// The entropy column header's note (as the other columns' notes).
 pub const EST_PROOF_NOTE: &str = "Entropy, shown as log10 of the estimated number of positions in the finished proof of the win from here (6.00 = a million positions): the minimum over every White move that has a value, summed over Black's replies (every legal one); \u{221e} when there is no winning estimate. A move nobody has explored yet counts at the estimate from its own eval (40 - 3.6 ln e + 0.25 n bits at +e cp with n pieces, 0 from +9900; \u{221e} at or below 0); a Black reply nobody has searched yet uses the last line of its parent's MultiPV analysis (else its parent's eval). A position whose moves have no value yet is priced from its own eval. A value in italics with a ~ comes from an eval rather than from the moves below. Queued moves don't change it.";
@@ -470,6 +471,7 @@ fn tree_row(
         None if looked => ("10k".to_string(), Some("only a quick look of 10,000 nodes".to_string())),
         None => ("-".to_string(), r.unexplored.then(|| "no engine has searched this position itself yet".to_string())),
     };
+    let how = r.status.is_closed().then(|| closure_words(r.closure.as_deref().unwrap_or_default()).to_string());
     let enters = r.enters_opening.clone();
     let link_title = enters.as_ref().map(|o| format!("Enters {o}"));
     let san_title = (r.san != r.uci).then(|| r.uci.clone());
@@ -492,6 +494,7 @@ fn tree_row(
             <td class="dim proofnums">{proof}</td>
             <td class=est_class style=est_style title=est_title>{est}</td>
             <td class="dim depthcol" title=depth_title>{depth}</td>
+            <td class="dim howcol">{how}</td>
         </tr>
     }
 }
@@ -517,6 +520,7 @@ fn offtree_row(
             <td class="dim proofnums"></td>
             <td class="dim estproof estcol"></td>
             <td class="dim depthcol">"-"</td>
+            <td class="dim howcol"></td>
         </tr>
     }
 }
@@ -1273,7 +1277,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
     let entropy_sort = if e.entropy_attacker == Some(false) { "desc" } else { "asc" };
     let best = best_open(&e.rows);
     let rows_view = if terminal {
-        view! { <tr><td colspan="6" class="dim">"Terminal position: the game ended here."</td></tr> }.into_any()
+        view! { <tr><td colspan="7" class="dim">"Terminal position: the game ended here."</td></tr> }.into_any()
     } else {
         let tree = e
             .rows
@@ -1386,6 +1390,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
                                 {col_head("pn / dn", "pndn", Some("Estimated proof / disproof effort for the active campaign. Not a probability."))}
                                 {col_head_class("entropy", "estproof", Some(EST_PROOF_NOTE), Some("estcol"))}
                                 {col_head_class("depth", "depth", Some("The node budget of the deepest search each move's position has had, a dash where none has yet. Hover a cell for its visits."), Some("depthcol"))}
+                                {col_head_class("solved by", "how", Some("How each solved move was solved: a proof, a mate an engine found, its own moves, or a tablebase."), Some("howcol"))}
                             </tr>
                             {rows_view}
                         </tbody>
@@ -1757,6 +1762,26 @@ mod est_proof_tests {
         assert!(page.contains(".movecols table tr > .estcol{display:none}") && page.contains("data-proofcol"), "{page}");
         // depth is the 7th cell now: hidden by class, not by atomicdb.css's 6th-column rule.
         assert!(page.contains("[data-hidecols~=\"depth\"] .movecols table tr > .depthcol{display:none}"), "{page}");
+    }
+
+    /// math_god, 31-Dec-2026: how a move was solved, in a column of its own
+    /// that is off until Settings switch it on.
+    #[test]
+    fn the_solved_by_column() {
+        let row = |uci: &str, status, closure: &str| ChildRow {
+            uci: uci.into(),
+            key: uci.into(),
+            status,
+            closure: Some(closure.into()),
+            ..Default::default()
+        };
+        let rows = vec![row("a1a8", Status::WhiteWin, "SOLVE"), row("a1a7", Status::BlackWin, "TB"), row("a1a6", Status::Unknown, "")];
+        let pos = PositionView { key: "a".repeat(64), fen: "4k3/8/8/8/8/8/8/R3K3 w - - 0 1".into(), ..Default::default() };
+        let page = render_for(ExplorerView { pos, rows, ..Default::default() }, &[], None).body.replace("<!>", "");
+        for (words, n) in [("proof", 1), ("tablebase", 1), ("", 1)] {
+            assert_eq!(page.matches(&format!("<td class=\"dim howcol\">{words}</td>")).count(), n, "{words}: {page}");
+        }
+        assert!(page.contains("> .howcol{display:none}:root[data-howcol]") && page.contains("#col-how"), "{page}");
     }
 }
 
@@ -2183,7 +2208,8 @@ mod lost_to_move_tests {
     fn a_position_inside_a_proof_links_to_it() {
         let mut e = won("SOLVE", Some(51));
         let key = "ab".repeat(32);
-        e.proof_above = Some(ProofAbove { key: key.clone(), plies: 3, file: ProofFile { bytes: 2_367_000, positions: 2_365_055, opens: false } });
+        e.proof_above =
+            Some(ProofAbove { key: key.clone(), plies: 3, file: ProofFile { bytes: 2_367_000, positions: 2_365_055, opens: false } });
         let html = render(e.clone(), &[]).body;
         assert!(html.contains(&format!("href=\"/atomicdb/api/proof?key={key}\"")), "{html}");
         assert!(html.contains(&format!("href=\"/atomicdb/explore/{key}/\"")) && html.contains("3 plies up"), "{html}");
