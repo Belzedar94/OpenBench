@@ -1133,7 +1133,7 @@ pub fn request_offer(p: &PositionView, unexplored: u32, signed_in: bool) -> Requ
 /// picked on purpose, in the table: until then a click on three moves with
 /// 128M was three searches of 512M.
 fn main_pick(white: bool, rows: &[ChildRow], offtree: &[LegalMove], first: u64) -> Option<BigButton> {
-    use super::viewer::{LADDER, MULTI_REQUEST_CAP};
+    use super::viewer::{LADDER, MULTI_REQUEST_CAP, short_nodes};
     const TOP: usize = 3;
     let open: Vec<_> = rows.iter().filter(|r| r.status == Status::Unknown && !r.blocked && !r.outside).collect();
     if white && !open.iter().any(|r| r.score.is_some()) {
@@ -1165,15 +1165,15 @@ fn main_pick(white: bool, rows: &[ChildRow], offtree: &[LegalMove], first: u64) 
     let (kind, what) = if is_new {
         (" new", "Queues the first engine search of each of these moves, from the top of the table".to_string())
     } else {
-        ("", format!("Each of these moves has a smaller search. Queues one of {} nodes for each", human(nodes)))
+        ("", format!("Each of these moves has a smaller search. Queues one of {} nodes for each", short_nodes(nodes)))
     };
     let words = match picked.len() {
         0 if moves.iter().any(|m| m.2) => "In the queue".to_string(),
         0 if n > moves.len() => format!("Top {} searched", moves.len()),
         0 => "All searched".into(),
-        1 => format!("Search 1{kind} move \u{b7} {}", human(nodes)),
-        k if k > cap => format!("Search {cap} of {k}{kind} moves \u{b7} {}", human(nodes)),
-        k => format!("Search {k}{kind} moves \u{b7} {}", human(nodes)),
+        1 => format!("Search 1{kind} move \u{b7} {}", short_nodes(nodes)),
+        k if k > cap => format!("Search {cap} of {k}{kind} moves \u{b7} {}", short_nodes(nodes)),
+        k => format!("Search {k}{kind} moves \u{b7} {}", short_nodes(nodes)),
     };
     let title = if picked.is_empty() { "For a deeper search, tick moves in the table and pick the size".into() } else { what };
     let moves = picked.into_iter().take(cap).collect();
