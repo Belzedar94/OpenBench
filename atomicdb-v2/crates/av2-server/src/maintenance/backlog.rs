@@ -219,17 +219,19 @@ struct CtxIo<'a> {
 }
 
 impl CtxIo<'_> {
-    /// The positions of a file of keys next to the state, in its order, that
-    /// `want` takes.
-    fn listed(&self, file: &str, want: impl Fn(&dyn GraphRead, PosId) -> bool) -> Vec<u64> {
+    /// The positions of a file of keys next to the state that `want` takes, in
+    /// its order, each with its place in it.
+    fn listed(&self, file: &str, want: impl Fn(&dyn GraphRead, PosId) -> bool) -> Vec<(u32, u64)> {
         let text = std::fs::read_to_string(self.state_path.with_file_name(file)).unwrap_or_default();
-        let keys: Vec<Key> = text.lines().filter_map(|l| Key::from_hex(l.split(' ').next()?).ok()).collect();
+        let keys: Vec<(u32, Key)> =
+            (0..).zip(text.lines()).filter_map(|(i, l)| Some((i, Key::from_hex(l.split(' ').next()?).ok()?))).collect();
         let mut found = Vec::new();
         for part in keys.chunks(100) {
             let mut ids = Vec::new();
             // A read may run again: it starts over.
             self.ctx.host.read(&mut |g| {
-                ids = part.iter().filter_map(|k| g.lookup(&k.fingerprint())).filter(|id| want(g, *id)).map(|id| id.0).collect();
+                let known = part.iter().filter_map(|(i, k)| Some((*i, g.lookup(&k.fingerprint())?)));
+                ids = known.filter(|(_, id)| want(g, *id)).map(|(i, id)| (i, id.0)).collect();
             });
             found.append(&mut ids);
         }
@@ -265,10 +267,10 @@ impl RefillIo for CtxIo<'_> {
     }
 
     fn quick(&mut self) -> HashSet<u64> {
-        self.listed(QUICK_FILE, |_, _| true).into_iter().collect()
+        self.listed(QUICK_FILE, |_, _| true).into_iter().map(|(_, id)| id).collect()
     }
 
-    fn last(&mut self) -> Vec<u64> {
+    fn last(&mut self) -> Vec<(u32, u64)> {
         self.listed(LAST_FILE, |g, id| {
             let (c, visits) = (g.core(id), g.ext(id).map_or(0, |x| x.visits));
             c.is_open() && (visits == 0 || second_look(!c.black_to_move(), visits, c.backed().or(c.eval()).map(i32::from)))

@@ -44,7 +44,9 @@
 //! chunk or step) over a private copy of the queue taken once per run.
 //! Writes are queue inputs of at most one chunk each.  A run stops at about
 //! `max_writes` rows written (tier moves plus rows added) and after
-//! `scan_steps` steps per scan; the next run goes on from there.  Before
+//! `scan_steps` steps per scan; the next run goes on from there.  The held
+//! list has `max_writes` of its own: a walk that could not write all it found
+//! is made again on the next run, and it reads 7.5M positions.  Before
 //! every input the run asks [`RefillIo::hold`] (stopping, a quiet window)
 //! and stops without moving the cursor past what it did not write.
 
@@ -82,8 +84,9 @@ pub trait RefillIo {
     }
     /// Replies nobody searched that are the only open one of their position,
     /// wherever that is: the `held` list offers them after its own (Max,
-    /// 29-Dec-2026).
-    fn last(&mut self) -> Vec<u64> {
+    /// 29-Dec-2026).  Each with its place, which must stay the same from one
+    /// walk to the next.
+    fn last(&mut self) -> Vec<(u32, u64)> {
         Vec::new()
     }
     /// COMPLETED task rows with `floor <= id < cursor` the queue may have
@@ -294,6 +297,8 @@ struct Run<'a> {
     io: &'a mut dyn RefillIo,
     rep: RefillReport,
     now: Ms,
+    /// What was written before the list that is being made now.
+    before: usize,
 }
 
 enum Gate {
@@ -307,7 +312,7 @@ impl Run<'_> {
         if self.rep.stopped.is_some() {
             return Gate::Stop;
         }
-        if self.rep.written >= self.cfg.max_writes {
+        if self.rep.written - self.before >= self.cfg.max_writes {
             self.rep.stopped = Some("cap".into());
             return Gate::Stop;
         }
@@ -581,14 +586,18 @@ impl Run<'_> {
         let complete = walk.complete();
         let mut found = walk.into_rows();
         let own: HashSet<u64> = found.iter().map(|r| r.pos).collect();
-        let last = self.io.last().into_iter().filter(|p| !own.contains(p));
-        found.extend(last.enumerate().map(|(i, pos)| HeldRow { pos, rank: LAST + i as Rank }));
+        let last = self.io.last().into_iter().filter(|(_, pos)| !own.contains(pos));
+        found.extend(last.map(|(place, pos)| HeldRow { pos, rank: LAST + place as Rank }));
         self.rep.held_last = found.len() - own.len();
         let quick = self.io.quick();
         for r in found.iter_mut().filter(|r| quick.contains(&r.pos)) {
             r.rank = 0;
         }
         self.rep.held_listed = found.len();
+        self.before = self.rep.written;
+        if self.rep.stopped.as_deref() == Some("cap") {
+            self.rep.stopped = None;
+        }
         let (done, whole) = self.bring(q, HELD_REPLIES, &found, complete)?;
         (self.rep.held_written, self.rep.held_gone) = done;
         if whole {
@@ -613,6 +622,9 @@ impl Run<'_> {
         let complete = walk.complete();
         let mut found = walk.into_rows();
         self.rep.main_found = found.len();
+        // The list ends in the middle of thousands of rows with the same place:
+        // those it has stay.
+        found.sort_by_cached_key(|r| (r.rank, !q.backlog_offers(MAIN_LINES, r.pos)));
         found.truncate(self.cfg.main_rows);
         self.rep.main_listed = found.len();
         let (done, whole) = self.bring(q, MAIN_LINES, &found, complete)?;
@@ -630,7 +642,7 @@ impl Run<'_> {
 pub fn run(cfg: &RefillConfig, state: &mut RefillState, io: &mut dyn RefillIo) -> Result<RefillReport, String> {
     let q = io.queue()?;
     let now = io.now();
-    let mut r = Run { cfg, io, rep: RefillReport { dry_run: cfg.dry_run, ..Default::default() }, now };
+    let mut r = Run { cfg, io, rep: RefillReport { dry_run: cfg.dry_run, ..Default::default() }, now, before: 0 };
     if cfg.tier {
         r.tier(&q)?;
     }
