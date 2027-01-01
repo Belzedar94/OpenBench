@@ -106,6 +106,12 @@
 //! target fen`: the positions above the target that its proof closes too, and
 //! the target's value, pieces and open replies.
 //!
+//! With `--gains` (Max, 1-Jan-2027: "first the ones that close something above
+//! them") standard input has keys of positions that White wins, by proofs not
+//! loaded yet.  A line for each open one: `key alone together above`: how many
+//! positions above fall with this one alone, whether one right above falls
+//! with all of them (1 or 0), and how many right above are open.
+//!
 //! With `--above` (Max, 31-Dec-2026: "if it says +25 or more, give provari 10 s
 //! first") a line for every key on standard input with what the positions
 //! above say of it by their own searches: `line`, the value of its move in the
@@ -1682,6 +1688,40 @@ fn lone(v: &View<'_>) {
     }
 }
 
+/// `--gains`.
+fn gains(v: &View<'_>) {
+    use std::io::Write;
+    let mut ids = Vec::new();
+    let (mut missing, mut solved) = (0u64, 0u64);
+    for l in std::io::stdin().lines().map_while(Result::ok) {
+        match Fingerprint::from_hex(l.trim()).ok().and_then(|f| v.lookup(&f)) {
+            None => missing += 1,
+            Some(id) if !v.core(id).is_open() => solved += 1,
+            Some(id) => ids.push((l.trim().to_string(), id)),
+        }
+    }
+    let mut all: HashSet<PosId> = ids.iter().map(|x| x.1).collect();
+    let plies = climb(v, &mut all, true);
+    let (mut alone, mut together, mut nothing_open) = (0u64, 0u64, 0u64);
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    for (key, id) in &ids {
+        let n = gain(v, &[*id]) - 1;
+        let mut up = Vec::new();
+        v.parents(*id, &mut up);
+        up.retain(|p| p.0 < v.len() && v.core(*p).is_open());
+        let falls = up.iter().any(|p| all.contains(p));
+        alone += u64::from(n > 0);
+        together += u64::from(n == 0 && falls);
+        nothing_open += u64::from(up.is_empty());
+        let _ = writeln!(out, "{key} {n} {} {}", u8::from(falls), up.len());
+    }
+    eprintln!(
+        "{}",
+        json!({"open": ids.len(), "solved": solved, "missing": missing, "close_alone": alone, "close_only_together": together,
+            "nothing_open_above": nothing_open, "closed_above_by_all": all.len() - ids.len(), "plies": plies})
+    );
+}
+
 /// The value of `mv` in the last search of `id`, from White's side.
 fn line_of(v: &View<'_>, id: PosId, mv: &str) -> Option<i32> {
     let blob = v.ext(id).filter(|e| !e.analysis.is_none()).and_then(|e| v.blob(e.analysis))?;
@@ -1793,6 +1833,10 @@ fn main() {
     }
     if a.flag("unanalysed") {
         return unanalysed(&v);
+    }
+    if a.flag("gains") {
+        gains(&v);
+        return;
     }
     if a.flag("above") {
         for key in std::io::stdin().lines().map_while(Result::ok) {
