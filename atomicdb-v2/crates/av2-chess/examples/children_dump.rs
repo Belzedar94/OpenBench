@@ -24,6 +24,7 @@ fn main() {
         })
         .unwrap();
         kids += n;
+        assert_eq!(av2_chess::pf::has_legal_move(fen).unwrap(), n > 0, "{fen}");
         writeln!(w, "{n} {h:016x}").unwrap();
     }
     w.flush().unwrap();

@@ -30,6 +30,7 @@
 #include <string>
 
 #include "misc.h"
+#include "movegen.h"
 #include "types.h"
 #include "bitboard.h"
 #include "evaluate.h"
@@ -175,6 +176,26 @@ int av2fsf_legal_move_count(const char* fen) {
         Position pos;
         set_position(pos, st, fen);
         return int(MoveList<LEGAL>(pos).size());
+    } catch (...) {
+        return -1;
+    }
+}
+
+// len(pf.legal_moves('atomic', fen, [])) > 0: generate<LEGAL> (movegen.cpp)
+// up to its first legal move.  1, 0, or -1 on an exception.
+int av2fsf_has_legal_move(const char* fen) {
+    try {
+        StateInfo st;
+        Position pos;
+        set_position(pos, st, fen);
+        if (pos.is_immediate_game_end())
+            return 0;
+        ExtMove list[MAX_MOVES];
+        const ExtMove* end = pos.checkers() ? generate<EVASIONS>(pos, list) : generate<NON_EVASIONS>(pos, list);
+        for (const ExtMove* m = list; m != end; ++m)
+            if (pos.legal(*m) && !pos.virtual_drop(*m))
+                return 1;
+        return 0;
     } catch (...) {
         return -1;
     }

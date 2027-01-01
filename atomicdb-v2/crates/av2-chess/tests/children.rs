@@ -18,6 +18,7 @@ impl Rng {
 fn same(fen: &str) -> Vec<(String, String)> {
     let kids = pf::children(fen).unwrap();
     let moves = pf::legal_moves(fen).unwrap();
+    assert_eq!(pf::has_legal_move(fen).unwrap(), !moves.is_empty(), "{fen}");
     assert_eq!(kids.iter().map(|(m, _)| m).collect::<Vec<_>>(), moves.iter().collect::<Vec<_>>(), "{fen}");
     for (uci, after) in &kids {
         assert_eq!(*after, pf::get_fen(fen, &[uci]).unwrap(), "{fen} {uci}");
@@ -38,6 +39,10 @@ fn children_are_the_positions_after_each_move_alone() {
         "1n2k3/P1P5/8/8/8/8/p1p5/1N2K3 b - - 12 40",
         "r3k2r/1P4P1/8/8/8/8/1p4p1/R3K2R w KQkq - 0 1",
         "8/8/8/3k4/4K3/8/3Q4/8 w - - 99 120",
+        // No legal move: mate, stalemate, and a king that is gone.
+        "7k/6Q1/8/8/8/8/8/K7 b - - 0 1",
+        "7k/8/5RQ1/8/8/8/8/K7 b - - 0 1",
+        "8/8/8/8/8/8/3Q4/K7 b - - 0 1",
     ] {
         same(fen);
     }

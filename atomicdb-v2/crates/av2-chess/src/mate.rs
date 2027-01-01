@@ -171,7 +171,7 @@ struct Node {
 impl Node {
     fn compute(fen: &str) -> Result<Node> {
         // `moves = legal_moves(fen)`: only its emptiness is read.
-        let moves_empty = crate::pf::legal_move_count(fen)? == 0;
+        let moves_empty = !crate::pf::has_legal_move(fen)?;
         // `not moves or _immediate_end(fen)`: the flag is only asked when
         // there are moves.
         let terminal = moves_empty || immediate_end(fen)?;
@@ -264,10 +264,18 @@ impl Memo {
         let mut buf = std::mem::take(&mut self.buf);
         let r = crate::pf::children_with(&fen, |uci, after| {
             moves.push_str(uci);
-            let zeroing = after.split_whitespace().nth(4) == Some("0");
+            // The library writes six fields with one space between them.
+            let space = |from: usize| after[from..].find(' ').map_or(after.len(), |i| from + i);
+            let ep = space(space(space(0) + 1) + 1) + 1;
+            let ep_end = space(ep);
+            let zeroing = after.get(ep_end + 1..space(ep_end + 1)) == Some("0");
             // Interning asks nothing of the library.
-            let child = if after.split_whitespace().nth(3).is_none_or(|ep| ep == "-") {
-                crate::canonical_fen_to(after, &mut buf);
+            let child = if &after[ep..ep_end] == "-" {
+                // `canonical_fen`: the first four fields, counters `0 1`.
+                buf.clear();
+                buf.push_str(&after[..ep_end]);
+                buf.push_str(" 0 1");
+                debug_assert_eq!(buf, canonical_fen(after));
                 self.intern(&buf)
             } else {
                 later.push((kids.len(), after.to_string()));
