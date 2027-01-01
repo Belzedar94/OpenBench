@@ -13,11 +13,12 @@
 
 use crate::closing::{self, NODE_CLOSED};
 use crate::schema;
+use crate::uploads::Uploads;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 pub type Result<T> = std::result::Result<T, rusqlite::Error>;
 
@@ -907,18 +908,8 @@ pub struct MetaReader {
     /// The shared fleet snapshot (`contributors.fleet`: fresh for
     /// `FLEET_CACHE_SECONDS`).
     fleet_cache: Mutex<Option<Arc<Fleet>>>,
-    /// The proof uploads counted so far (`proof_upload_counts`).
+    /// The proof uploads read so far (`proof_uploads`, `proof_upload_counts`).
     uploads: Mutex<Uploads>,
-}
-
-/// The proof uploads of each account, up to an event.
-#[derive(Default)]
-struct Uploads {
-    /// The last event counted, and the latest time of one.
-    id: i64,
-    ts: i64,
-    /// Accepted ones and all.
-    by: HashMap<String, (u64, u64)>,
 }
 
 impl MetaReader {
@@ -1390,47 +1381,22 @@ impl MetaReader {
     /// upload, the newest first.  Those without the number come last: the refused ones, and for
     /// `mate` the proofs that end in the tablebases, which bound no mate.
     pub fn proof_uploads(&self, account: Option<&str>, sort: &str, skip: usize, limit: usize) -> Result<Vec<(Event, Vec<Event>)>> {
-        const SIZE: &str = "NULLIF(json_extract(payload, '$.positions'), 0)";
-        let number = match sort.trim_start_matches('-') {
-            "size" => "CASE WHEN kind = 'PROVARI_ACCEPTED' THEN NULLIF(json_extract(payload, '$.positions'), 0) END",
-            "mate" => {
-                "CASE WHEN kind = 'PROVARI_ACCEPTED' AND COALESCE(json_extract(payload, '$.tablebases'), 0) = 0
-                 THEN NULLIF(json_extract(payload, '$.moves'), 0) END"
-            }
-            _ => "NULL",
-        };
-        let way = if sort.starts_with('-') { "ASC" } else { "DESC" };
+        let rows = self.uploads_so_far()?.page(account, sort, skip, limit);
         self.with(|c| {
-            let rows: Vec<(Event, u64)> = c
-                .prepare_cached(&format!(
-                    "SELECT id, ts, kind, key, payload, proofs FROM (
-                       SELECT id, ts, kind, key, payload, {number} AS number, COUNT(*) OVER same AS proofs, MAX(ts) OVER same AS latest,
-                              ROW_NUMBER() OVER (PARTITION BY {one} ORDER BY {SIZE} IS NULL, {SIZE}, id DESC) AS place
-                       FROM db_event WHERE kind IN ('PROVARI_ACCEPTED', 'PROVARI_REJECTED')
-                       AND (?1 IS NOT NULL OR COALESCE(source, '') NOT IN ('operator', 'worker'))
-                       AND (?1 IS NULL OR json_extract(payload, '$.account') = ?1)
-                       WINDOW same AS (PARTITION BY {one}))
-                     WHERE place = 1 ORDER BY number IS NULL, number {way}, latest DESC, id DESC LIMIT ?2 OFFSET ?3",
-                    // A refused proof stands on its own.
-                    one = "CASE kind WHEN 'PROVARI_ACCEPTED' THEN key ELSE id END"
-                ))?
-                .query_map(params![account, limit as i64, skip as i64], |r| Ok((event_row(r)?, r.get::<_, i64>(5)? as u64)))?
-                .collect::<rusqlite::Result<_>>()?;
-            let mut others = c.prepare_cached(&format!(
-                "SELECT id, ts, kind, key, payload FROM db_event WHERE key = ?1 AND +kind = 'PROVARI_ACCEPTED' AND id <> ?2
-                 AND (?3 IS NOT NULL OR COALESCE(source, '') NOT IN ('operator', 'worker'))
-                 AND (?3 IS NULL OR json_extract(payload, '$.account') = ?3) ORDER BY {SIZE} IS NULL, {SIZE}, id DESC"
-            ))?;
-            rows.into_iter()
-                .map(|(e, proofs)| {
-                    let more = match proofs {
-                        0 | 1 => Vec::new(),
-                        _ => others.query_map(params![e.key, e.id as i64, account], event_row)?.collect::<rusqlite::Result<_>>()?,
-                    };
-                    Ok((e, more))
+            let mut event = c.prepare_cached("SELECT id, ts, kind, key, payload FROM db_event WHERE id = ?1")?;
+            rows.iter()
+                .map(|row| {
+                    let more = row[1..].iter().map(|id| event.query_row([id], event_row)).collect::<Result<_>>()?;
+                    Ok((event.query_row([row[0]], event_row)?, more))
                 })
                 .collect()
         })
+    }
+
+    fn uploads_so_far(&self) -> Result<MutexGuard<'_, Uploads>> {
+        let mut up = self.uploads.lock().unwrap();
+        self.with(|c| up.read(c))?;
+        Ok(up)
     }
 
     /// The accepted proof upload of a position: the last one that closed it
@@ -1467,27 +1433,8 @@ impl MetaReader {
     }
 
     /// How many proofs an account uploaded: `(accepted, all)`.
-    ///
-    /// The count is kept and each call reads only the events since the last
-    /// one: they come by the ten thousand, and every person's page waited one
-    /// to seven seconds for all of them (30-Dec-2026).
     pub fn proof_upload_counts(&self, account: &str) -> Result<(u64, u64)> {
-        let mut up = self.uploads.lock().unwrap();
-        // Numbers only go up; times may step back a little, never a day.
-        let new: Vec<(i64, i64, bool, Option<String>)> = self.with(|c| {
-            c.prepare_cached(
-                "SELECT id, ts, kind = 'PROVARI_ACCEPTED', json_extract(payload, '$.account') FROM db_event
-                 WHERE kind IN ('PROVARI_ACCEPTED', 'PROVARI_REJECTED') AND ts >= ?1 AND id > ?2",
-            )?
-            .query_map([up.ts - DAY_MS, up.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
-            .collect()
-        })?;
-        for (id, ts, accepted, who) in new {
-            (up.id, up.ts) = (up.id.max(id), up.ts.max(ts));
-            let n = up.by.entry(who.unwrap_or_default()).or_default();
-            (n.0, n.1) = (n.0 + u64::from(accepted), n.1 + 1);
-        }
-        Ok(up.by.get(account).copied().unwrap_or_default())
+        Ok(self.uploads_so_far()?.counts(account))
     }
 
     /// Who closed a position last.
