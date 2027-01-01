@@ -672,7 +672,10 @@ Answer: `{"key", "fen", "seeded", "moves"?|"moves_ignored"?, "status", "queued",
 `batch-cap`, `queue-full-account`, `already-queued`, `moved-to-front`, `already-requested`,
 `ladder-spent`, ... plus `completed_budget`, the task fields and `backed`
 where they apply. `counts`: `{"queued": n, "<reason>": n, ...}`. At most
-`UNEXPLORED_CLICK_CAP = 64` new requests per call.
+`UNEXPLORED_CLICK_CAP = 64` new requests per call. Without `select`, a move
+is `already-analyzed` only when an engine has searched its own position; a
+search somewhere below it, which v1 counted too, is not enough (math_god and
+jean_heibig, 1-Jan-2027).
 
 `search=0` (v2 only, added 22-Dec-2026; default `1`, any other value 400
 `search must be 1 (the default) or 0`) puts the moves in the tree and requests

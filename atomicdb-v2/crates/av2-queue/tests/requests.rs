@@ -1116,6 +1116,14 @@ fn the_receipt_tells_how_many_are_ahead() {
 /// test_queue_fairness.py::BulkRouteInheritanceTests::test_bulk_children_inherit_route_plus_their_move
 #[test]
 fn unexplored_children_button() {
+    // math_god, 1-Jan-2027: 4.Ng1 had no search of its own, only one below it.
+    let mut f = av2_rules::testkit::Fixture::new();
+    let p = f.pos("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+    let (below, own, _none) = (f.child(p, "g1f3"), f.child(p, "e2e4"), f.child(p, "d2d4"));
+    f.set_ext(below, |e| e.backed_nodes = 64_000_000);
+    f.set_ext(own, |e| e.nodes_invested = 64_000_000);
+    let left = av2_queue::request::unexplored_children(&av2_queue::env::GraphEnv::new(&f.g), p.0);
+    assert_eq!(left.iter().map(|m| m.0.as_str()).collect::<Vec<_>>(), ["g1f3", "d2d4"]);
     let mut h = H::new();
     let p = h.pos();
     h.env.edge(p, "e2e4", 50);
