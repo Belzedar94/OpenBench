@@ -125,6 +125,15 @@ pub fn legal_move_count(fen: &str) -> Result<usize> {
     Ok(n as usize)
 }
 
+/// `legal_move_count(fen)? != 0`, without looking past the first legal move.
+pub fn has_legal_move(fen: &str) -> Result<bool> {
+    init();
+    match with_cstr(fen, |c| unsafe { ffi::av2fsf_has_legal_move(c) })? {
+        n if n < 0 => Err(ChessError::Engine("legal_moves")),
+        n => Ok(n != 0),
+    }
+}
+
 /// `pyffish.get_fen('atomic', fen, moves)`.
 pub fn get_fen(fen: &str, moves: &[&str]) -> Result<String> {
     init();

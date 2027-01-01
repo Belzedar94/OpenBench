@@ -2593,13 +2593,17 @@ mod tests {
                 .await;
         assert_eq!(r.status(), StatusCode::BAD_REQUEST);
         // Subscribe without a size: the backlog's middle size.
-        let r = post_form(&app, "/atomicdb/queue/subscribe/", &format!("csrfmiddlewaretoken={tok}&backlog=deep-wins"), &ok).await;
-        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/queue/?sub=subscribed&backlog=deep-wins#backlog");
-        assert!(w.log.lock().unwrap().last().unwrap().contains("Subscribe { backlog: \"deep-wins\", size: 10 }"));
-        let r =
-            post_form(&app, "/atomicdb/queue/subscribe/", &format!("csrfmiddlewaretoken={tok}&backlog=deep-wins&action=unsubscribe"), &ok)
-                .await;
-        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/queue/?sub=unsubscribed&backlog=deep-wins#backlog");
+        let r = post_form(&app, "/atomicdb/queue/subscribe/", &format!("csrfmiddlewaretoken={tok}&backlog=held-replies"), &ok).await;
+        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/queue/?sub=subscribed&backlog=held-replies#backlog");
+        assert!(w.log.lock().unwrap().last().unwrap().contains("Subscribe { backlog: \"held-replies\", size: 50 }"));
+        let r = post_form(
+            &app,
+            "/atomicdb/queue/subscribe/",
+            &format!("csrfmiddlewaretoken={tok}&backlog=held-replies&action=unsubscribe"),
+            &ok,
+        )
+        .await;
+        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/queue/?sub=unsubscribed&backlog=held-replies#backlog");
         // Anonymous: the login, or 401 JSON.
         let anon = format!("csrftoken={tok}");
         let anon = [("cookie", anon.as_str()), ("origin", "https://example.org")];
@@ -3062,9 +3066,9 @@ mod tests {
         let anon = text(get(&app, "/atomicdb/", &[]).await).await;
         assert!(anon.contains("Sign in") && !anon.contains("bell-badge"), "the anonymous copy is untouched");
         let queue = text(get(&app, "/atomicdb/queue/", &cookie).await).await;
-        assert!(queue.contains(">Adopt 10<"), "adopt buttons for an account");
+        assert!(queue.contains(">Adopt 25<"), "adopt buttons for an account");
         let queue_anon = text(get(&app, "/atomicdb/queue/", &[]).await).await;
-        assert!(!queue_anon.contains(">Adopt 10<") && queue_anon.contains("to adopt a batch"));
+        assert!(!queue_anon.contains(">Adopt 25<") && queue_anon.contains("to adopt a batch"));
         let r = get(&app, "/atomicdb/notifications/", &cookie).await;
         assert_eq!(r.status(), StatusCode::OK);
         assert!(text(r).await.contains("notif-row unseen"));

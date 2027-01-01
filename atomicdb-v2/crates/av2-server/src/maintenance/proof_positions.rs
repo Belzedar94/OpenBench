@@ -3,6 +3,13 @@
 //! the mate unless the tree knows a shorter one; the rest would be branches
 //! below a solved position, and stays in the stored proof).
 //!
+//! What the page says of a position has to follow from its moves (cz_eclipsia,
+//! 1-Jan-2027: M11, and below it only the engine's old move with M15).  So a
+//! position that takes its length from the proof gets the proof's move too
+//! ([`bare`]), and the line that the page shows from the proof's own position
+//! goes on to the mate where it comes back to the proof by another way than
+//! its longest line ([`stops`]).
+//!
 //! An accepted upload closes its own position at once (`av2_closure::provari`)
 //! and is logged (`PROVARI_ACCEPTED`).  This job looks for accepted uploads
 //! without a [`EVENT`] receipt, in the order of [`turn`], walks the stored proof off the
@@ -35,7 +42,7 @@ use av2_closure::proof_rows::{ProofRow, RowsOut, settled};
 use av2_closure::provari::OPERATOR_SOURCE;
 use av2_expand::NewPosition;
 use av2_model::record::NO_MATE;
-use av2_model::{BlobRef, Key, Move, PosId, Status};
+use av2_model::{BlobRef, Closure, Core, GraphRead, Key, Move, PosId, Status};
 use av2_prepare::provari_walk::{How, Listing, NO_VERDICT, Seen, tablebases, uci, walk};
 use av2_prepare::tb::ProofTables;
 use av2_rules::conv::is_verified;
@@ -51,15 +58,18 @@ pub const EVENT: &str = "PROOF_POSITIONS";
 /// server must not start for ever.
 pub const STARTED: &str = "PROOF_POSITIONS_STARTED";
 pub const TRIES: i64 = 5;
-/// In every receipt.  One without it is from 27-Dec-2026, when a read that ran
-/// twice shifted the list of positions the tree has: those proofs are written
-/// again.
-const LIST: (&str, i64) = ("list", 2);
+/// In every receipt: how the proof was written.  Before 3 (1-Jan-2027) the
+/// line on the page could leave the proof.  The proofs of people that have an
+/// older receipt are written again, one at a time and after all others; the
+/// tens of thousands of the workers and the operator are not.
+const LIST: (&str, i64) = ("list", 3);
 /// The log is read again this often during a run, for a proof that came
 /// meanwhile.
 const AGAIN: Duration = Duration::from_secs(10);
 /// How the walk says that a proof is too large.
 const TOO_LARGE: &str = "more than ";
+/// Longest lines a proof gets at most, its own among them.
+const LINES: usize = 16;
 /// How long `provari line` may take: 200 s for 42 million positions.
 pub const LINE_WALL: Duration = Duration::from_secs(1_800);
 /// Keys looked up per read of the tree.
@@ -237,28 +247,90 @@ pub fn line_rows(said: &Value) -> Result<(Status, Vec<ProofRow>), String> {
     Ok((if white { Status::WhiteWin } else { Status::BlackWin }, out))
 }
 
-/// The rows to write: the ones the tree has (`here`), and with `line`, from
-/// the root, the last row, the winner's moves and the reply with the longest
-/// mate, one the tree has where two are as long.  A move to a row left out is
-/// dropped.
-pub fn keep(rows: Vec<ProofRow>, here: &[bool], line: bool) -> Vec<ProofRow> {
-    assert_eq!(rows.len(), here.len(), "one answer a row");
-    let mut kept = here.to_vec();
-    let mut next = rows.len().checked_sub(1).filter(|_| line);
+/// What the tree says of a row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Here {
+    No,
+    Yes,
+    /// It has the position, and no move that leads to the proof's length.
+    Bare,
+}
+
+/// Whether the tree has a position of the proof, with the winner to move, and
+/// no move there that is as good as the proof's, while the proof closes it or
+/// says its length.
+fn bare(g: &dyn GraphRead, id: PosId, win: Status, row: &ProofRow) -> bool {
+    let c = g.core(id);
+    if row.best.is_none() || row.next.is_empty() || matches!(c.closure(), Closure::Terminal | Closure::Tb) {
+        return false;
+    }
+    let shown = match (c.is_open(), row.mate, c.mate()) {
+        (true, ..) => true,
+        (false, Some(m), known) => c.status() == win && known.is_none_or(|k| m <= k),
+        (false, None, _) => false,
+    };
+    let mut edges = Vec::new();
+    g.children(id, &mut edges);
+    let as_good = |c: Core| c.status() == win && row.mate.is_none_or(|m| c.mate().is_some_and(|k| k < m));
+    shown && !edges.iter().any(|e| as_good(g.core(e.child)))
+}
+
+/// Down from `at` by the moves that the page shows first, the winner's with
+/// the shortest mate and the loser's with the longest: the position whose
+/// length none of its moves bears out (also where the moves end).  Among
+/// equals the page shows the position's own move, then the first by name.
+pub fn stops(g: &dyn GraphRead, mut at: PosId, win: Status) -> Option<PosId> {
+    let mut edges = Vec::new();
+    while let Some(mate) = g.core(at).mate().filter(|m| *m > 0) {
+        edges.clear();
+        g.children(at, &mut edges);
+        let own = g.core(at);
+        let losing = own.black_to_move() == (win == Status::WhiteWin);
+        let won = edges.iter().map(|e| (g.core(e.child), e)).filter(|(c, _)| c.status() == win);
+        let won = won.filter_map(|(c, e)| Some((c.mate()?, e)));
+        match won.min_by_key(|(m, e)| (if losing { u16::MAX - m } else { *m }, e.mv != own.best_move, e.mv.to_uci())) {
+            Some((m, e)) if m + 1 == mate => at = e.child,
+            _ => return Some(at),
+        }
+    }
+    None
+}
+
+/// Marks the longest line from row `i`: the winner's moves and the reply with
+/// the longest mate, one the tree has where two are as long.
+fn mark_line(rows: &[ProofRow], here: &[Here], i: usize, kept: &mut [bool]) {
+    let mut next = Some(i);
     while let Some(i) = next {
         kept[i] = true;
-        next = rows[i].next.iter().map(|(_, j)| *j as usize).max_by_key(|&j| (rows[j].mate, here[j]));
+        next = rows[i].next.iter().map(|(_, j)| *j as usize).max_by_key(|&j| (rows[j].mate, here[j] != Here::No));
     }
+}
+
+/// The marked rows.  A move to a row left out is dropped.
+fn pick(rows: &[ProofRow], kept: &[bool]) -> Vec<ProofRow> {
     let mut at = vec![None; rows.len()];
     let mut out: Vec<ProofRow> = Vec::new();
-    for (i, mut r) in rows.into_iter().enumerate().filter(|(i, _)| kept[*i]) {
-        let all = r.next.len();
-        r.next = r.next.iter().filter_map(|(m, j)| Some((*m, at[*j as usize]?))).collect();
-        r.whole &= r.next.len() == all;
+    for (i, r) in rows.iter().enumerate().filter(|(i, _)| kept[*i]) {
+        let next: Vec<(Move, u32)> = r.next.iter().filter_map(|(m, j)| Some((*m, at[*j as usize]?))).collect();
         at[i] = Some(out.len() as u32);
-        out.push(r);
+        out.push(ProofRow { whole: r.whole && next.len() == r.next.len(), next, ..r.clone() });
     }
     out
+}
+
+/// The rows to write: the ones the tree has, the proof's move where the tree
+/// has none as good, and with `line` the longest line from the root, the last
+/// row.
+pub fn keep(rows: &[ProofRow], here: &[Here], line: bool) -> Vec<ProofRow> {
+    assert_eq!(rows.len(), here.len(), "one answer a row");
+    let mut kept: Vec<bool> = here.iter().map(|h| *h != Here::No).collect();
+    for (r, _) in rows.iter().zip(here).filter(|(_, h)| **h == Here::Bare) {
+        r.next.iter().for_each(|(_, j)| kept[*j as usize] = true);
+    }
+    if let Some(root) = rows.len().checked_sub(1).filter(|_| line) {
+        mark_line(rows, here, root, &mut kept);
+    }
+    pick(rows, &kept)
 }
 
 /// The rows the tree says already first (`there`), without their moves, and
@@ -276,6 +348,14 @@ pub fn settled_first(rows: Vec<ProofRow>, there: &[Option<PosId>]) -> (Vec<Proof
     }
     first.append(&mut rest);
     (first, ids)
+}
+
+/// What was written of one proof.
+#[derive(Default)]
+struct Sum {
+    positions: usize,
+    settled: usize,
+    out: RowsOut,
 }
 
 /// Why a proof was not written.
@@ -322,6 +402,8 @@ struct Book {
     seen: HashMap<&'static str, i64>,
     /// Proofs with a receipt.
     done: HashSet<u64>,
+    /// Proofs with a receipt from before [`LIST`].
+    old: HashSet<u64>,
     /// Accepted proofs, each once.
     listed: HashSet<u64>,
     /// Those without a receipt yet, oldest first.
@@ -342,7 +424,9 @@ impl Book {
         let full = self.busy.values().any(|l| *l);
         let open = self.waiting.iter().filter(|(b, _)| !self.failed.contains(b) && !self.busy.contains_key(b));
         let open = open.filter(|(_, e)| !(full && large(&e.payload)));
-        open.min_by_key(|(_, e)| turn(&e.payload)).cloned()
+        let again = self.busy.keys().any(|b| self.old.contains(b));
+        let open = open.filter(|(b, _)| !(again && self.old.contains(b)));
+        open.min_by_key(|(b, e)| (self.old.contains(b), turn(&e.payload))).cloned()
     }
 
     fn new_events(&mut self, log: &dyn EventLog, kind: &'static str, now: i64) -> Result<Vec<LoggedEvent>, String> {
@@ -357,11 +441,16 @@ impl Book {
     fn update(&mut self, log: &dyn EventLog, now: i64, lines: bool) -> Result<(), String> {
         let receipts = self.new_events(log, EVENT, now)?;
         let left = |p: &Value| p.get("error").and_then(Value::as_str).is_some_and(|e| e.starts_with(TOO_LARGE));
-        let ours = receipts.iter().filter(|e| e.payload.get(LIST.0).and_then(Value::as_i64) == Some(LIST.1));
-        let ours = ours.filter(|e| !(lines && left(&e.payload)));
-        self.done.extend(ours.filter_map(|e| blob_of(&e.payload)));
+        for e in receipts.iter().filter(|e| !(lines && left(&e.payload))) {
+            let now = e.payload.get(LIST.0).and_then(Value::as_i64) == Some(LIST.1);
+            let book = if now { &mut self.done } else { &mut self.old };
+            book.extend(blob_of(&e.payload));
+        }
         for e in self.new_events(log, "PROVARI_ACCEPTED", now)? {
             if let Some(b) = blob_of(&e.payload).filter(|b| self.listed.insert(*b)) {
+                if self.old.contains(&b) && turn(&e.payload) > 0 {
+                    self.done.insert(b);
+                }
                 self.waiting.push((b, e));
             }
         }
@@ -531,7 +620,11 @@ impl ProofPositions {
                 let (mut found, mut bad) = (Vec::with_capacity(part.len()), Vec::new());
                 for r in part {
                     let id = g.lookup(&r.new.key.fingerprint());
-                    found.push(id.is_some());
+                    found.push(match id {
+                        None => Here::No,
+                        Some(p) if bare(g, p, win, r) => Here::Bare,
+                        Some(_) => Here::Yes,
+                    });
                     if let Some(p) = id {
                         let c = g.core(p);
                         if !c.is_open() && c.status() != win && is_verified(&c) {
@@ -548,14 +641,38 @@ impl ProofPositions {
             return Err(Stop::Never(json!({"error": "the tree has another proven result", "conflicts": against.len(),
                                           "conflict_keys": against[..against.len().min(20)]})));
         }
-        let listed = rows.len();
         // The line shown is the shortest mate's: a longer one of the proof can
         // run for hundreds of moves that nobody follows.
         let line = rows.last().is_some_and(|root| {
             let known = read(ctx.host, |g| g.lookup(&root.new.key.fingerprint()).and_then(|p| g.core(p).mate()));
             known.is_none_or(|k| root.mate.is_some_and(|m| m <= k))
         });
-        let rows = keep(rows, &here, line);
+        let mut sum = Sum::default();
+        self.put(ctx, blob, win, keep(&rows, &here, line), Some(root_margin), &mut sum)?;
+        // The rest of the line that the page shows, where that one comes back
+        // to the proof somewhere else.
+        let mut from = HashSet::new();
+        while let Some(root) = rows.last().filter(|_| from.len() + 1 < LINES) {
+            let end = read(ctx.host, |g| {
+                let end = stops(g, g.lookup(&root.new.key.fingerprint())?, win)?;
+                Some((super::hex_of(g, end), g.core(end).mate()))
+            });
+            let Some((key, mate)) = end.and_then(|(k, m)| Some((Key::from_hex(&k).ok()?, m))) else { break };
+            let row = rows.iter().position(|r| r.new.key == key).filter(|&i| rows[i].mate == mate && !rows[i].next.is_empty());
+            let Some(i) = row.filter(|&i| from.insert(i)) else { break };
+            let mut kept = vec![false; rows.len()];
+            mark_line(&rows, &here, i, &mut kept);
+            self.put(ctx, blob, win, pick(&rows, &kept), None, &mut sum)?;
+        }
+        let named: Vec<String> = sum.out.conflicts.iter().take(20).map(|&p| read(ctx.host, |g| super::hex_of(g, p))).collect();
+        Ok(json!({"positions": sum.positions, "settled": sum.settled, "listed": rows.len(), "winner_positions": winner_rows,
+                  "complete": complete, "created": sum.out.created, "closed": sum.out.closed, "improved": sum.out.improved,
+                  "lines": from.len(), "conflicts": sum.out.conflicts.len(), "conflict_keys": named}))
+    }
+
+    /// Writes rows of a proof, children before parents.  `root`: the last is
+    /// the proof's own position (its `root_margin`).
+    fn put(&self, ctx: &Ctx, blob: BlobRef, win: Status, rows: Vec<ProofRow>, root: Option<bool>, all: &mut Sum) -> Result<(), Stop> {
         // Most of them are solved, often all but a few: only the rest goes to
         // the writer, and the proof's own position always.
         let mut there: Vec<Option<PosId>> = Vec::with_capacity(rows.len());
@@ -568,13 +685,14 @@ impl ProofPositions {
                 part.iter().map(id).collect::<Vec<_>>()
             }));
         }
-        if let Some(root) = there.last_mut() {
-            *root = None;
+        if let Some(own) = there.last_mut().filter(|_| root.is_some()) {
+            *own = None;
         }
+        let root_margin = root.unwrap_or(false);
         let (rows, mut ids) = settled_first(rows, &there);
-        let settled = ids.len();
+        all.settled += ids.len();
         let rows = Arc::new(Rows(rows));
-        let mut sum = RowsOut::default();
+        let sum = &mut all.out;
         while ids.len() < rows.0.len() {
             let from = ids.len();
             let to = (from + self.cfg.part).min(rows.0.len());
@@ -604,12 +722,12 @@ impl ProofPositions {
                 break;
             }
         }
-        let named: Vec<String> = sum.conflicts.iter().take(20).map(|&p| read(ctx.host, |g| super::hex_of(g, p))).collect();
         if ids.len() < rows.0.len() {
+            let named: Vec<String> = sum.conflicts.iter().take(20).map(|&p| read(ctx.host, |g| super::hex_of(g, p))).collect();
             return Err(Stop::Never(json!({"error": "the tree got another proven result", "written": ids.len(),
                                           "conflicts": sum.conflicts.len(), "conflict_keys": named})));
         }
-        Ok(json!({"positions": rows.0.len(), "settled": settled, "listed": listed, "winner_positions": winner_rows, "complete": complete,
-                  "created": sum.created, "closed": sum.closed, "improved": sum.improved, "conflicts": sum.conflicts.len(), "conflict_keys": named}))
+        all.positions += rows.0.len();
+        Ok(())
     }
 }
