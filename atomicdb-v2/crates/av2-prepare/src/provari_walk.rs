@@ -16,6 +16,7 @@
 //! [`Walked::list`] then gives the positions from the root down, breadth
 //! first, up to a number of positions with the winner to move.
 
+use crate::atomic_moves::{Leaves, Look, legal_moves};
 use shakmaty::fen::Fen;
 use shakmaty::variant::Atomic;
 use shakmaty::{CastlingMode, Color, EnPassantMode, KnownOutcome, Move, MoveList, Outcome, Position, PositionError, Role, Setup, Square};
@@ -265,7 +266,7 @@ fn after(pos: &Atomic, m: Move) -> Atomic {
 }
 
 fn in_order(pos: &Atomic) -> MoveList {
-    let mut moves = pos.legal_moves();
+    let mut moves = legal_moves(pos);
     moves.sort_unstable_by_key(|&m| number(m));
     moves
 }
@@ -309,12 +310,6 @@ fn through(next: &Atomic, holds: u32) -> u32 {
 }
 
 impl Walker<'_> {
-    fn won_at_once(&self, next: &Atomic, check: bool) -> bool {
-        // Only a check mates: the replies of other positions are not listed.
-        let moves = if check { next.legal_moves().len() } else { 1 };
-        game(next, moves) == Game::Won(self.attacker)
-    }
-
     fn open(&self, pos: &Atomic, moves: usize) -> bool {
         game(pos, moves) == Game::Open && pos.halfmoves() <= LAST_COUNTER
     }
@@ -348,7 +343,7 @@ impl Walker<'_> {
         if let Some(found) = known {
             return Ok(found);
         }
-        let legal = pos.legal_moves();
+        let legal = legal_moves(pos);
         if game(pos, legal.len()) != Game::Open {
             return Err(format!("{}: the game ends before the win", show(pos)));
         }
@@ -374,14 +369,14 @@ impl Walker<'_> {
         if budget == 0 {
             return Err(format!("{}: its line has no move left", show(pos)));
         }
+        let look = Look::new(pos).ok_or_else(|| format!("{}: a king is missing", show(pos)))?;
         let mut moves = Vec::with_capacity(legal.len());
         for m in legal {
-            let next = after(pos, m);
-            let check = next.is_check();
-            if self.won_at_once(&next, check) {
+            let leaves = look.leaves(m);
+            if look.wins(m, leaves) {
                 return Ok(Step { length: 1, holds: LAST_COUNTER, how: How::AtOnce, mv: Some(m) });
             }
-            moves.push((!check, number(m), m));
+            moves.push((leaves != Leaves::Check, number(m), m));
         }
         // The checks first, each group by square number.
         moves.sort_unstable_by_key(|(quiet, number, _)| (*quiet, *number));
@@ -411,7 +406,7 @@ impl Walker<'_> {
 
     /// The check reaching `pos` leaves the defender lost whatever it plays.
     fn wins_in_two(&self, pos: &Atomic) -> Result<Option<Found>, String> {
-        let replies = pos.legal_moves();
+        let replies = legal_moves(pos);
         if !self.open(pos, replies.len()) {
             return Ok(None);
         }
@@ -421,18 +416,14 @@ impl Walker<'_> {
         let (mut longest, mut holds) = (0, LAST_COUNTER);
         for reply in replies {
             let next = after(pos, reply);
-            let answers = next.legal_moves();
+            let answers = legal_moves(&next);
             if !self.open(&next, answers.len()) {
                 return Ok(None);
             }
             if self.verdict(&next)? == Some(2) {
                 continue;
             }
-            let wins = answers.iter().any(|&m| {
-                let last = after(&next, m);
-                self.won_at_once(&last, last.is_check())
-            });
-            if !wins {
+            if !Look::new(&next).is_some_and(|look| answers.iter().any(|&m| look.wins(m, look.leaves(m)))) {
                 return Ok(None);
             }
             longest = 1;
@@ -548,7 +539,7 @@ impl Walked {
                 Some(&j) => j,
                 None => {
                     let new: HashSet<Setup> =
-                        next.legal_moves().into_iter().map(|r| place(&after(&next, r))).filter(|p| !l.at.contains_key(p)).collect();
+                        legal_moves(&next).into_iter().map(|r| place(&after(&next, r))).filter(|p| !l.at.contains_key(p)).collect();
                     if l.out.winner_rows + new.len() > most {
                         l.out.complete = false;
                         continue;

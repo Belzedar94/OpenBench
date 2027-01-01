@@ -21,6 +21,7 @@
 //! Events v1 writes as `DBEvent` rows (`TB_REJECTED`, `TB_LINE_REJECTED`) are
 //! returned as [`Event`] values for the writer to log.
 
+mod atomic_moves;
 pub mod container;
 pub mod line;
 pub mod mate;
