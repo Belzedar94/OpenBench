@@ -284,20 +284,20 @@ window.atomicdbMultiSelect = function () {
     refresh();
     send(key, new URLSearchParams(body).toString(), 0, button, finish);
   });
-  // The big button under the board (vote of 30-Dec-2026): the open moves
-  // from the top of the table, all of Black's or White's best three, each at
-  // its own next depth.  It leaves the ticks alone.
+  // The big button under the board (vote of 30-Dec-2026): the page says which
+  // moves and how deep (`main_pick`).  It leaves the ticks alone.
   const main = document.getElementById('msmain');
   if (main) {
     const label = main.textContent;
     const beside = document.getElementById('msmainnote');
     main.addEventListener('click', function () {
-      const top = boxes().slice(0, Math.min(CAP, Number(main.dataset.pick)));
-      if (!top.length || sending || main.disabled) { return; }
-      const uci = list => list.map(box => box.dataset.ms).join(',');
-      const body = {moves: uci(top),
-                    new: uci(top.filter(box => box.hasAttribute('data-unanalysed'))),
+      const moves = main.dataset.moves;
+      if (!moves || sending || main.disabled) { return; }
+      const body = {moves: moves,
                     route: new URLSearchParams(location.search).get('play') || ''};
+      // A first search or nothing; or up to this size, and nothing for a move
+      // that reached it since the page was loaded.
+      if (main.dataset.nodes === '0') { body.new = moves; } else { body.budget = main.dataset.nodes; }
       if (thenVerify()) { body.then_verify = '1'; }
       const tell = function (text, went) {
         beside.textContent = text;

@@ -64,6 +64,12 @@ pub fn depth_props(v: &ViewerExplorer, open: bool, subtree_cap: u32) -> Option<D
     Some(DepthProps { rungs, start, default_label: human(v.due), spent_label: v.completed_max.map(human).unwrap_or_default() })
 }
 
+/// The size of the first search of a move from a position with `men` pieces:
+/// a move never adds one.
+pub fn first_size(v: &ViewerExplorer, men: u32) -> u64 {
+    if v.small_men.is_some_and(|(_, most)| men <= most) { SMALL } else { LADDER[0] }
+}
+
 fn hidden_back(back: &str) -> impl IntoView + use<> {
     view! { <input type="hidden" name="back" value=back.to_string()/> }
 }

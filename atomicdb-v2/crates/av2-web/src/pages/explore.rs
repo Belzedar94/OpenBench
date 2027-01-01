@@ -14,7 +14,7 @@
 use super::{Page, json_script};
 use crate::format::*;
 use crate::islands::board::{Board, BoardData};
-use crate::islands::request::{RequestProps, RequestRow};
+use crate::islands::request::{BigButton, RequestProps, RequestRow};
 use crate::pages::shell::{Meta, play_param};
 use crate::read::*;
 use leptos::prelude::*;
@@ -1126,20 +1126,64 @@ pub fn request_offer(p: &PositionView, unexplored: u32, signed_in: bool) -> Requ
 /// every open reply, since a win has to answer them all, and with White to
 /// move the three best moves (vote of 30-Dec-2026).  None with White to move
 /// while no move has a value: "Search" comes first there.
-fn main_pick(white: bool, rows: &[ChildRow], offtree: usize) -> Option<(String, u32)> {
-    let open: Vec<_> = rows.iter().filter(|r| r.status == Status::Unknown && !r.blocked).collect();
+///
+/// It says how many moves and how deep (Max, cz_eclipsia; yes of
+/// jean_heibig, 1-Jan-2027): the new ones first, at `first` nodes, then those
+/// with less than 64M, then those with less than 128M.  Deeper searches are
+/// picked on purpose, in the table: until then a click on three moves with
+/// 128M was three searches of 512M.
+fn main_pick(white: bool, rows: &[ChildRow], offtree: &[LegalMove], first: u64) -> Option<BigButton> {
+    use super::viewer::{LADDER, MULTI_REQUEST_CAP, short_nodes};
+    const TOP: usize = 3;
+    let open: Vec<_> = rows.iter().filter(|r| r.status == Status::Unknown && !r.blocked && !r.outside).collect();
     if white && !open.iter().any(|r| r.score.is_some()) {
         return None;
     }
-    let n = open.len() + offtree;
-    let cap = super::viewer::MULTI_REQUEST_CAP as usize;
-    match (white, n) {
-        (_, 0) => None,
-        (_, 1) => Some((if white { "Analyze the open move" } else { "Analyze the open reply" }.into(), 1)),
-        (true, n) => Some((format!("Analyze top {} moves", n.min(3)), n.min(3) as u32)),
-        (false, n) if n > cap => Some((format!("Analyze {cap} of {n} open replies"), cap as u32)),
-        (false, n) => Some((format!("Analyze all {n} open replies"), n as u32)),
+    // Each move with its deepest search (none: new) and whether one waits.
+    let searched = |r: &ChildRow| (!r.unexplored).then(|| r.searched_nodes.unwrap_or(0));
+    let mut moves: Vec<(&str, Option<u64>, bool)> = open.iter().map(|r| (r.uci.as_str(), searched(r), r.pending.is_some())).collect();
+    moves.extend(offtree.iter().map(|m| (m.uci.as_str(), None, false)));
+    let n = moves.len();
+    if n == 0 {
+        return None;
     }
+    if white {
+        moves.truncate(TOP);
+    }
+    let free = |want: &dyn Fn(Option<u64>) -> bool| -> Vec<String> {
+        moves.iter().filter(|(_, s, waits)| !waits && want(*s)).map(|(m, ..)| m.to_string()).collect()
+    };
+    // A search of 64M can end a little short of it.
+    let below = |rung: u64| move |s: Option<u64>| s.is_some_and(|s| s < rung / 100 * 98);
+    let (new, small, half) = (free(&|s| s.is_none()), free(&below(LADDER[0])), free(&below(LADDER[1])));
+    let (picked, nodes, is_new) = match (new.is_empty(), small.is_empty()) {
+        (false, _) => (new, first, true),
+        (true, false) => (small, LADDER[0], false),
+        (true, true) => (half, LADDER[1], false),
+    };
+    let cap = MULTI_REQUEST_CAP as usize;
+    let (kind, what) = if is_new {
+        (" new", "Queues the first engine search of each of these moves, from the top of the table".to_string())
+    } else {
+        ("", format!("Each of these moves has a smaller search. Queues one of {} nodes for each", short_nodes(nodes)))
+    };
+    let words = match picked.len() {
+        0 if moves.iter().any(|m| m.2) => "In the queue".to_string(),
+        0 if n > moves.len() => format!("Top {} searched", moves.len()),
+        0 => "All searched".into(),
+        1 => format!("Search 1{kind} move \u{b7} {}", short_nodes(nodes)),
+        k if k > cap => format!("Search {cap} of {k}{kind} moves \u{b7} {}", short_nodes(nodes)),
+        k => format!("Search {k}{kind} moves \u{b7} {}", short_nodes(nodes)),
+    };
+    let title = if picked.is_empty() { "For a deeper search, tick moves in the table and pick the size".into() } else { what };
+    let nodes = if is_new || picked.is_empty() { 0 } else { nodes };
+    let moves = picked.into_iter().take(cap).collect();
+    Some(BigButton { words, title, moves, nodes })
+}
+
+/// The pieces on the board of a FEN.
+fn men(fen: &str) -> u32 {
+    fen.split(' ').next().unwrap_or_default().chars().filter(char::is_ascii_alphabetic).count() as u32
 }
 
 fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answers: Answers<'_>) -> Page {
@@ -1223,7 +1267,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
             add_missing: if white || !open || viewer.is_none() { 0 } else { offtree.len() },
             proof: proof_row,
             sweep: open && viewer.is_some() && line_sweeps(),
-            all: if open && viewer.is_some() { main_pick(white, &e.rows, offtree.len()) } else { None },
+            all: viewer.filter(|_| open).and_then(|v| main_pick(white, &e.rows, &offtree, super::viewer::first_size(&v.v, men(&p.fen)))),
         };
         view! { <RequestRow props=props/> }
     });
@@ -1842,9 +1886,15 @@ mod lost_to_move_tests {
         };
         let row = |m: &str| ChildRow { uci: m.into(), key: m.into(), ..Default::default() };
         let html = render_for(view("b", vec![row("e8d8")]), &[], Some(&signed_in())).body;
-        // The big button first (vote of 30-Dec-2026): every open reply.
+        // The big button first (vote of 30-Dec-2026): every open reply, the
+        // new ones before the one with a search.
         let at = |w: &str| html.find(w).unwrap_or_else(|| panic!("{w} in {html}"));
-        assert!(at("data-pick=\"3\"") < at(">Analyze all 3 open replies<") && at(">Analyze all 3 open replies<") < at(">Search 128M<"));
+        let big = ">Search 2 new moves \u{b7} 64M<";
+        assert!(at("data-moves=\"e8f8,e8d7\"") < at(big) && at(big) < at(">Search 128M<"));
+        assert!(
+            at(">Search 128M<") < at("id=\"msmainnote\"") && at("id=\"msmainnote\"") < at("class=\"act-more\""),
+            "the answer under it: {html}"
+        );
         assert!(at(">Search 128M<") < at(">Add all replies (2 missing)<") && at(">Add all replies") < at("id=\"proofup\""));
         assert_eq!(html.matches("reqbtn main").count(), 1, "one big button: {html}");
         assert_eq!(html.matches("id=\"proofup\"").count(), 1);
@@ -1855,24 +1905,59 @@ mod lost_to_move_tests {
         let html = render(view("b", vec![]), &[]).body;
         assert!(!html.contains("id=\"msadd\"") && !html.contains("msmain\"") && html.contains("Search 128M"), "signed out: {html}");
         let html = render_for(view("w", vec![]), &[], Some(&signed_in())).body;
-        assert!(!html.contains("id=\"msadd\"") && !html.contains("Analyze") && html.contains("Search 128M"), "no value yet: {html}");
+        assert!(!html.contains("id=\"msadd\"") && !html.contains("id=\"msmain\"") && html.contains("Search 128M"), "no value yet: {html}");
         let html = render_for(view("w", vec![ChildRow { score: Some(210), ..row("e8d8") }]), &[], Some(&signed_in())).body;
-        assert!(!html.contains("id=\"msadd\"") && html.contains("Analyze top 3 moves"), "White to move: {html}");
+        assert!(!html.contains("id=\"msadd\"") && html.contains(">Search 2 new moves \u{b7} 64M<"), "White to move: {html}");
     }
 
     #[test]
-    fn the_big_button_counts_what_it_searches() {
-        let row = |status, blocked| ChildRow { status, blocked, score: Some(300), ..Default::default() };
-        let open = |n| vec![row(Status::Unknown, false); n];
-        assert_eq!(main_pick(false, &open(5), 2), Some(("Analyze all 7 open replies".into(), 7)));
-        assert_eq!(main_pick(false, &open(60), 9), Some(("Analyze 64 of 69 open replies".into(), 64)));
-        assert_eq!(main_pick(true, &open(5), 30), Some(("Analyze top 3 moves".into(), 3)));
-        assert_eq!(main_pick(true, &open(2), 0), Some(("Analyze top 2 moves".into(), 2)));
-        assert_eq!(main_pick(true, &[], 20), None, "no move has a value yet: the position itself comes first");
+    fn the_big_button_says_what_it_searches() {
+        const M: u64 = 1_000_000;
+        // `m3:64` has a search of 64M, `m3` none, `m3+` waits for one.
+        let rows = |list: &str| -> Vec<ChildRow> {
+            let row = |w: &str| {
+                let (uci, nodes) = w.split_once(':').map_or((w, None), |(u, n)| (u, n.trim_end_matches('+').parse::<u64>().ok()));
+                let pending = w.ends_with('+').then(|| Pending { label: "queued".into(), tip: String::new() });
+                let (unexplored, searched_nodes) = (nodes.is_none(), nodes.map(|n| n * M + 17));
+                ChildRow {
+                    uci: uci.trim_end_matches('+').into(),
+                    score: Some(300),
+                    unexplored,
+                    searched_nodes,
+                    pending,
+                    ..Default::default()
+                }
+            };
+            list.split_whitespace().map(row).collect()
+        };
+        let off = |n: usize| -> Vec<LegalMove> { (0..n).map(|i| LegalMove { uci: format!("x{i}"), san: format!("x{i}") }).collect() };
+        let pick = |white: bool, list: &str, outside: usize| {
+            main_pick(white, &rows(list), &off(outside), 64 * M).map(|b| (b.words, b.moves.join(" "), b.nodes / M)).unwrap_or_default()
+        };
+        let is = |words: &str, moves: &str, nodes: u64| (words.replace('|', "\u{b7}"), moves.to_string(), nodes);
+        // Black to move: every reply, new ones first, and never above 128M.
+        assert_eq!(pick(false, "a b:64 c:128", 1), is("Search 2 new moves | 64M", "a x0", 0));
+        assert_eq!(pick(false, "a:8 b:64 c:128 d:8", 0), is("Search 2 moves | 64M", "a d", 64));
+        assert_eq!(pick(false, "b:64 c:128", 0), is("Search 1 move | 128M", "b", 128));
+        assert_eq!(pick(false, "b:128 c:512", 0), is("All searched", "", 0));
+        // What waits already is not asked for again.
+        assert_eq!(pick(false, "a+ b c:64", 0), is("Search 1 new move | 64M", "b", 0));
+        assert_eq!(pick(false, "a+ c:128", 0), is("In the queue", "", 0));
+        // White to move: the best three.
+        assert_eq!(pick(true, "a:128 b c d e", 9), is("Search 2 new moves | 64M", "b c", 0));
+        assert_eq!(pick(true, "a:64 b:128 c:64 d", 9), is("Search 2 moves | 128M", "a c", 128));
+        assert_eq!(pick(true, "a:128 b:128 c:512 d", 9), is("Top 3 searched", "", 0));
+        assert_eq!(pick(true, "a:128 b:128", 0), is("All searched", "", 0));
+        assert_eq!(pick(true, "", 20), Default::default(), "no move has a value yet: the position itself comes first");
+        // At most 64 in one click.
+        let many = pick(false, "a b", 67);
+        assert_eq!((many.0.as_str(), many.1.split(' ').count()), ("Search 64 of 69 new moves \u{b7} 64M", 64));
         // Solved moves and a move back onto the line are not asked for.
-        let mixed = [row(Status::WhiteWin, false), row(Status::Unknown, true), row(Status::Unknown, false)];
-        assert_eq!(main_pick(false, &mixed, 0), Some(("Analyze the open reply".into(), 1)));
-        assert_eq!(main_pick(false, &mixed[..2], 0), None);
+        let mut mixed = rows("a b c");
+        (mixed[0].status, mixed[1].blocked) = (Status::WhiteWin, true);
+        assert_eq!(main_pick(false, &mixed, &[], 8 * M).unwrap().words, "Search 1 new move \u{b7} 8M");
+        assert_eq!(main_pick(false, &mixed[..2], &[], 64 * M), None);
+        assert_eq!((men("4k3/8/8/8/8/8/8/R3K3 w - - 0 1"), men("")), (3, 0));
     }
 
     /// A draw is good for Black, so it stays among the open moves.
@@ -2183,7 +2268,8 @@ mod lost_to_move_tests {
     fn a_position_inside_a_proof_links_to_it() {
         let mut e = won("SOLVE", Some(51));
         let key = "ab".repeat(32);
-        e.proof_above = Some(ProofAbove { key: key.clone(), plies: 3, file: ProofFile { bytes: 2_367_000, positions: 2_365_055, opens: false } });
+        e.proof_above =
+            Some(ProofAbove { key: key.clone(), plies: 3, file: ProofFile { bytes: 2_367_000, positions: 2_365_055, opens: false } });
         let html = render(e.clone(), &[]).body;
         assert!(html.contains(&format!("href=\"/atomicdb/api/proof?key={key}\"")), "{html}");
         assert!(html.contains(&format!("href=\"/atomicdb/explore/{key}/\"")) && html.contains("3 plies up"), "{html}");

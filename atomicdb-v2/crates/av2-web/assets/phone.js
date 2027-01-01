@@ -387,7 +387,13 @@
             /^M[01]$/.test(won[1] || '') ? 'There is no shorter mate' : 'Sign in to search for a shorter mate'));
     } else {
       playing = false;
-      face('main', 'search', 'Search', () => press('#reqbtn, #msmain', 'Sign in to ask for a search'));
+      face('main', 'search', 'Search', function () {
+        // The big button's moves; when they have enough, the next size is a
+        // choice and not one tap away.
+        const big = $('#msmain');
+        if (big && !big.dataset.moves) { sheet(false); say(words(big) + '. For a deeper search, open More', 4000); return; }
+        press('#reqbtn, #msmain', 'Sign in to ask for a search');
+      });
       face('second', 'prove', 'Prove', () => press('#provehere button', 'provari does not run in this browser'));
     }
     face('more', 'more', 'More', () => sheet(!root.classList.contains('ph-open')));
