@@ -1417,7 +1417,8 @@ impl StoreSite {
     fn label_ahead(&self, lines: &[(&str, &str)]) {
         let Ok(kept) = self.labels.lock() else { return };
         let fresh = |key: &str, route: &str| {
-            kept.get(&(key.to_string(), route.to_string(), "the start position".to_string())).is_some_and(|(at, _)| at.elapsed() < LABEL_TTL)
+            let k = (key.to_string(), route.to_string(), "the start position".to_string());
+            kept.get(&k).is_some_and(|(at, _)| at.elapsed() < LABEL_TTL)
         };
         let lines: Vec<(&str, &str)> = lines.iter().copied().filter(|(key, route)| !fresh(key, route)).collect();
         drop(kept);
