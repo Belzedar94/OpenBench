@@ -182,8 +182,10 @@ pub fn parse_moves(v: &str) -> u32 {
 
 pub fn render(s: AccountSettings, saved: bool) -> Page {
     let mut names = s.names.clone();
-    if !names.iter().any(|n| n == "anonymous") {
-        names.push("anonymous".into());
+    for word in ["anonymous", "house"] {
+        if !names.iter().any(|n| n == word) {
+            names.push(word.into());
+        }
     }
     let names_json = super::json_script(&serde_json::to_string(&names).unwrap_or_else(|_| "[]".into()));
     let body = html(move || {
@@ -288,7 +290,7 @@ pub fn render(s: AccountSettings, saved: bool) -> Page {
                         <div class="with-help"><label for="serve-for">"Share my workers with"</label>{super::help("About sharing", view! {
                             <p><strong>"Mine first"</strong>": their requests count like yours."</p>
                             <p><strong>"Mine, then shared"</strong>": they get a machine only when none of yours waits."</p>
-                            <p>"Write "<code>"anonymous"</code>" for requests made without an account."</p>
+                            <p>"Write "<code>"anonymous"</code>" for requests made without an account, and "<code>"house"</code>" for the server's own lists, like the main lines."</p>
                         })}</div>
                         <input id="serve-for" name="serve_for" value=s.serve_for.clone() maxlength="500" placeholder="Account names, comma separated"
                             autocomplete="off" spellcheck="false" list="acct-names" data-names=""/>
@@ -423,7 +425,10 @@ mod tests {
         assert!(html.contains("<details class=\"acct-group worker-serving\"") && html.contains("Per machine (1)"), "{html}");
         assert!(!html.contains("acct-defs"), "{html}");
         assert!(html.contains(DOCS), "{html}");
-        assert!(html.contains(r#"id="acct-names-data""#) && html.contains("seaside_cliff") && html.contains("anonymous"), "{html}");
+        assert!(
+            html.contains(r#"id="acct-names-data""#) && html.contains("seaside_cliff") && html.contains(r#""anonymous","house"]"#),
+            "{html}"
+        );
         assert_eq!(html.matches(r#"list="acct-names""#).count(), 2, "account and machine share fields: {html}");
     }
 
