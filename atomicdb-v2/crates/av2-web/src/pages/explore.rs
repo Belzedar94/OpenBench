@@ -422,7 +422,7 @@ fn tree_row(
     child_route.push(r.uci.clone());
     let child_play = play_param(&child_route);
     let url = if r.outside {
-        crate::islands::board::goto_url(here, &r.uci, &play_param(route))
+        crate::islands::board::goto_url(here, &r.uci, &route.join(","))
     } else {
         format!("/atomicdb/explore/{}/?play={}", r.key, child_play)
     };
@@ -2286,6 +2286,8 @@ mod lost_to_move_tests {
         let html = render(e.clone(), &[]).body;
         assert!(html.contains(&format!("/atomicdb/goto/{}/a1a7/", e.pos.key)) && html.contains("Ra7") && html.contains("M8"), "{html}");
         assert!(!html.contains("/atomicdb/explore//"), "a row without a key has no page yet: {html}");
+        let html = render(e.clone(), &["g1f3".into(), "f7f6".into()]).body;
+        assert!(html.contains(&format!("/atomicdb/goto/{}/a1a7/?play=g1f3%2Cf7f6\"", e.pos.key)), "the way here, encoded once: {html}");
     }
 
     /// math_god, 29-Dec-2026: a position inside a proof says where it is.
