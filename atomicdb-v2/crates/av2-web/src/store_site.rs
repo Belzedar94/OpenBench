@@ -28,6 +28,7 @@ use crate::read::*;
 use av2_model::{GraphRead, Key, PosId};
 use av2_prepare::provari_walk::Seen;
 use av2_prepare::provari_walk::pack::{Opened, Pack, Packs};
+use av2_prepare::tb::ProofTables;
 pub use av2_projection::MetaReader;
 use av2_queue::{QueueState, TState};
 use std::sync::Arc;
@@ -171,7 +172,7 @@ pub struct StoreSite {
     proved: std::sync::RwLock<(i64, std::collections::HashSet<PosId>)>,
     /// The proof cache, and the tables a proof may end in: `None` opens no
     /// proof.
-    packs: Option<(Arc<Packs>, Option<Arc<av2_tb::Tablebases>>)>,
+    packs: Option<(Arc<Packs>, Option<Arc<ProofTables>>)>,
 }
 
 /// (key, route, fallback) -> (when computed, label).
@@ -562,9 +563,9 @@ impl StoreSite {
         Some(if white_moves { v } else { -v })
     }
 
-    /// The proof cache (math_god, 31-Dec-2026), and the Syzygy tables that a
-    /// proof may end in.
-    pub fn with_proof_cache(mut self, packs: Arc<Packs>, tables: Option<Arc<av2_tb::Tablebases>>) -> StoreSite {
+    /// The proof cache (math_god, 31-Dec-2026), and the tables that a proof
+    /// may end in.
+    pub fn with_proof_cache(mut self, packs: Arc<Packs>, tables: Option<Arc<ProofTables>>) -> StoreSite {
         self.packs = Some((packs, tables));
         self
     }
@@ -1242,8 +1243,16 @@ fn notice_text(n: &av2_projection::query::Notice) -> String {
             let head = if state == "cap" { "Sweep used all its requests" } else { "Sweep done" };
             format!("{head}: {many} search{}, {solved} solved", if n.count == 1 { "" } else { "es" })
         }
-        ("workers", name) if !name.is_empty() => format!("Your workers on {name} stopped"),
-        ("workers", _) => format!("Your workers on {many} computers stopped"),
+        ("workers", name) => {
+            let on = if name.is_empty() { format!("{many} computers") } else { name.into() };
+            // Every one with an old net: it gets no search until it is updated.
+            let why = match n.after {
+                Some(1) => ": please update them",
+                Some(2) => ". On a Mac, use the browser for now",
+                _ => "",
+            };
+            format!("Your workers on {on} stopped{why}")
+        }
         _ => "Ready".into(),
     }
 }
@@ -2252,14 +2261,16 @@ impl SiteRead for StoreSite {
                         None => (r.key.as_str(), r.route.as_str()),
                     };
                     if at.is_empty() {
-                        return Notice { what, ago, seen: r.seen, workers: r.kind == "workers", ..Default::default() };
+                        let workers = r.kind == "workers";
+                        return Notice { what, ago, seen: r.seen, workers, update: workers && r.after.is_some_and(|a| a > 0), ..Default::default() };
                     }
                     let l = self.label_cached(v, at, route, "the start position");
                     let what = if r.key.is_empty() && shared.is_none() { format!("{what} (this is the first)") } else { what };
                     // A batch leads to the account's queue, solved positions to
                     // the line they share.
                     let key = if r.kind == "batch" { String::new() } else { at.to_string() };
-                    Notice { what, key, play: l.play, san: l.san, full: l.full, opening: l.opening, ago, seen: r.seen, workers: false }
+                    let (play, san, full, opening) = (l.play, l.san, l.full, l.opening);
+                    Notice { what, key, play, san, full, opening, ago, seen: r.seen, workers: false, update: false }
                 })
                 .collect()
         });
@@ -3099,7 +3110,7 @@ pub(crate) mod tests {
         );
         assert!(q.backlog.iter().all(|b| b.open == 0 && !b.fully_adopted));
         let page = crate::pages::queue::render(q, None, BacklogViewer::default(), Default::default());
-        assert!(page.body.contains("Community backlog") && page.body.contains("Deep wins"));
+        assert!(page.body.contains("Community backlog") && page.body.contains("Lost lines") && !page.body.contains("Deep wins"));
         assert_eq!(site.backlog_viewer("eve"), BacklogViewer { places: 500.0, ..Default::default() });
         assert!(crate::pages::milestones::render(site.roots(), site.milestones(), "").body.contains("Nothing solved yet."));
         done(site, s, dir);
@@ -4112,8 +4123,20 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// A name decision moves the version of the pages that show names (v1
-    /// `invalidate_names`): explorer, home, roots; not the workers page.
+    #[test]
+    fn a_notice_says_that_a_worker_is_too_old() {
+        let of = |name: &str, count, after| {
+            let (kind, status) = ("workers".into(), name.into());
+            notice_text(&av2_projection::query::Notice { kind, status, count, after, ..Default::default() })
+        };
+        assert_eq!(of("box", 1, None), "Your workers on box stopped");
+        assert_eq!(of("", 3, Some(0)), "Your workers on 3 computers stopped");
+        assert_eq!(of("box", 1, Some(1)), "Your workers on box stopped: please update them");
+        assert_eq!(of("box", 1, Some(2)), "Your workers on box stopped. On a Mac, use the browser for now");
+        let n = Notice { workers: true, update: true, ..Default::default() };
+        assert_eq!(n.href(), "/atomicdb/docs/contributing/");
+    }
+
     #[test]
     fn a_sweep_notice_says_how_it_ended() {
         let of = |state: &str, count, solved| {
@@ -4125,6 +4148,8 @@ pub(crate) mod tests {
         assert_eq!(of("solved", 12, 3), "Sweep done, the position is solved");
     }
 
+    /// A name decision moves the version of the pages that show names (v1
+    /// `invalidate_names`): explorer, home, roots; not the workers page.
     #[test]
     fn the_names_epoch_moves_the_name_pages() {
         use std::sync::atomic::{AtomicU64, Ordering};

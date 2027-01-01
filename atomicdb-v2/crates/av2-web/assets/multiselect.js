@@ -74,20 +74,11 @@ window.atomicdbMultiSelect = function () {
             label: pick.options[pick.selectedIndex].textContent};
   }
   if (pick) {
-    // The choice is remembered in this browser: most people want the same
-    // depth page after page (cz_eclipsia, 3-Nov).  A remembered rung the
-    // page does not offer is ignored.
-    const PICK_KEY = 'atomicdb-msdepth';
-    try {
-      const kept = localStorage.getItem(PICK_KEY);
-      if (kept && Array.from(pick.options).some(o => o.value === kept)) {
-        pick.value = kept;
-      }
-    } catch (e) {}
-    pick.addEventListener('change', function () {
-      try { localStorage.setItem(PICK_KEY, pick.value); } catch (e) {}
-      refresh();
-    });
+    // Every position starts at the default (jean_heibig, 31-Dec-2026): while
+    // the choice was remembered, one 2B picked long ago went out with every
+    // later click, for up to 64 moves.
+    pick.value = '';
+    pick.addEventListener('change', refresh);
   }
   function shown(box) {
     const row = box.closest('tr');

@@ -171,6 +171,13 @@ fn next_tasks(st: &ApiState, f: &Form, user: &Account) -> Result<Vec<Json>, Resp
         // D8: nothing leased, no WorkerPing written (contract section 10).
         return Err(Resp::error(400, "upgrade-required"));
     }
+    let engine = sha_field(f.str("engine_sha"));
+    let old_net = av2_model::nets::worker_is_old(&engine, build);
+    if st.new_net_only && old_net {
+        // Nothing leased and no WorkerPing either: half an hour later the
+        // bell tells its account, and why (`Projector::stopped_workers`).
+        return Err(Resp::error(400, "upgrade-required"));
+    }
     if told_to_stop(st, f, user) {
         return Ok(Vec::new());
     }
@@ -193,6 +200,7 @@ fn next_tasks(st: &ApiState, f: &Form, user: &Account) -> Result<Vec<Json>, Resp
         tb: f.get("tb") == Some("1"),
         batch: f.str("batch").parse::<usize>().unwrap_or(1).min(st.lease_batch),
         only,
+        old_net,
     });
     match queue_input(st, input)?.0 {
         Output::Lease(LeaseOut::Task { grant }) => Ok(vec![task_of(st, f, grant, looks_for(f), user)]),

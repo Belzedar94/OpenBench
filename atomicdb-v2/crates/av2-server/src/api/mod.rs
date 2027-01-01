@@ -292,6 +292,9 @@ pub struct ApiState {
     /// The most small searches a worker that can hold them gets at once
     /// (`AV2_LEASE_BATCH`; Max, 29-Dec-2026).  1 gives one, as before.
     pub lease_batch: usize,
+    /// A worker whose engine has an old net gets no search until it is
+    /// updated (`AV2_NEW_NET_ONLY`; math_god, 31-Dec-2026).
+    pub new_net_only: bool,
     /// Seconds of provari that a worker gives a search that ends with a win
     /// the site cannot check by itself (`AV2_WORKER_PROVARI`; Max,
     /// 30-Dec-2026).  0 asks for none.
@@ -339,6 +342,7 @@ impl ApiState {
             look_nodes: 0,
             look_blocks: None,
             lease_batch: 1,
+            new_net_only: false,
             prove_seconds: 0,
             wins: None,
             packs: None,

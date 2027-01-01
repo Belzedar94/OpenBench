@@ -7,9 +7,10 @@
 //!   move of the position's own search), searched or not.  A position without
 //!   one is the end of a line: the sweep asks for the position itself.
 //! - Black to move: it asks for every open reply nobody has searched, and
-//!   goes down the replies that are.  The best of them is always followed on
-//!   the main line; any other only when its eval is below the limit the
-//!   person set.  Without a limit the sweep is the main line alone.
+//!   goes down the replies with a search of their own or below them.  The
+//!   best of them is always followed on the main line; any other only when its
+//!   eval is below the limit the person set.  Without a limit the sweep is
+//!   the main line alone.
 //! - Solved positions are left alone.
 //!
 //! A person may also want the leaves below an eval checked, with the replies
@@ -110,13 +111,13 @@ pub struct Step {
     from: Vec<(u64, u64, Move)>,
 }
 
-/// Has anybody searched it, or anything below it?  (`request::is_unexplored`,
-/// what the site's "all replies" button asks for.)
+/// Has anybody searched it, or anything below it?  Its eval leads on.
 fn explored(g: &dyn GraphRead, id: PosId) -> bool {
     g.ext(id).is_some_and(|x| x.nodes_invested != 0 || x.backed_nodes != 0)
 }
 
-/// Has it a search of its own, whose lines may be verified?
+/// Has it a search of its own, whose lines may be verified?  Without one a
+/// reply is asked for, as `request::is_unexplored` does.
 fn own_search(g: &dyn GraphRead, id: PosId) -> bool {
     g.ext(id).is_some_and(|x| x.nodes_invested != 0)
 }
@@ -172,6 +173,9 @@ pub fn step(g: &dyn GraphRead, batch: &[Node], goal: Goal) -> Step {
             let eval = av2_rules::conv::best_known_eval(&g.edge_core(id, e));
             if let Some(v) = eval.filter(|_| explored(g, e.child)) {
                 known.push((e.child, v));
+                if replies && !own_search(g, e.child) {
+                    out.asks.push((below(at.far, at.side, at.lost, e.child, at.need), Ask::Position(e.child.0)));
+                }
                 continue;
             }
             if own && weak(eval) {

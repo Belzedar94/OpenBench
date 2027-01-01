@@ -83,9 +83,11 @@ pub fn effective_account(author: &str, backers: &[String], loads: &BTreeMap<Stri
     if best == author { String::new() } else { best.to_string() }
 }
 
-/// `is_unexplored(child)` (Q-8.16).
+/// Open, and no engine has searched the position itself.  v1 (Q-8.16) also
+/// left out a position with a search somewhere below it; math_god and
+/// jean_heibig, 1-Jan-2027: an eval from below is not a search.
 pub fn is_unexplored(p: &PosInfo) -> bool {
-    p.status == Status::Unknown && p.nodes_invested == 0 && p.backed_nodes == 0
+    p.status == Status::Unknown && p.nodes_invested == 0
 }
 
 /// `is_unjudged(child)` (Q-8.17).

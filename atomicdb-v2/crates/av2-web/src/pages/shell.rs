@@ -170,6 +170,8 @@ const PREPAINT: &str = r##"<script>
          window.localStorage.getItem("atomicdb-app") === "1") &&
         window.matchMedia("(max-width: 820px)").matches) {
       root.classList.add("phone-app");
+      // No zoom with two taps or two fingers.
+      document.querySelector("meta[name=viewport]").content += ", maximum-scale=1, user-scalable=no";
     }
   } catch (_error) {}
   try {

@@ -62,6 +62,7 @@
 //!   AV2_LOOK_BLOCKS=256                    (a worker that can gets this many replies nobody searched with a big search and gives each AV2_LOOK_NODES nodes, 10000 without it; what it saw is kept in looks/, next to the store; off by default)
 //!   AV2_LOOK_MATES=100                     (the mates that those looks saw close their positions once proven, at most this many a second; off by default)
 //!   AV2_LEASE_BATCH=4                      (a worker that says it can hold them gets up to 4 searches of 8M nodes or less at once; off by default)
+//!   AV2_NEW_NET_ONLY=1                     (a worker whose engine has a net from before 27-Dec-2026 gets no search; off by default)
 //!   AV2_WORKER_PROVARI=10                  (after a search that ends with a win the site cannot check by itself, a worker that can gives provari this many seconds and sends the proof; off by default)
 //!   AV2_PROOF_CACHE_GB=10                  ("Open the proof": how large proof-cache/, next to the store, may get; off by default)
 //!   AV2_PROVE_WINS="60 20"                 (one lease in 20 brings a worker that can a shown win from prove-wins/list.txt, next to the store, and provari 60 seconds for it; off by default)
@@ -672,14 +673,33 @@ fn own_tables() -> Option<(Arc<av2_tb::sure::SureSet>, std::path::PathBuf)> {
         .clone()
 }
 
+/// The tables that a provari proof may end in, opened once, as the door of the
+/// proofs reads them (`api::proof`): Syzygy's and our own pawn tables.
+fn proof_tables() -> Option<Arc<av2_prepare::tb::ProofTables>> {
+    static TABLES: std::sync::OnceLock<Option<Arc<av2_prepare::tb::ProofTables>>> = std::sync::OnceLock::new();
+    TABLES
+        .get_or_init(|| {
+            let syzygy = av2_tb::Tablebases::open_list_with(&arg("--tb-paths")?, av2_tb::Access::Mmap);
+            let mut own = Vec::new();
+            for dir in std::env::var("AV2_PROVARI_OWN_TABLES").unwrap_or_default().split(';').map(str::trim).filter(|d| !d.is_empty()) {
+                match av2_tb::sure::SureSet::open(std::path::Path::new(dir)) {
+                    Ok(t) => own.push(t),
+                    Err(e) => eprintln!("error: the positions of proofs that end in our own tables wait: {dir}: {e}"),
+                }
+            }
+            Some(Arc::new(av2_prepare::tb::ProofTables { syzygy, own }))
+        })
+        .clone()
+}
+
 /// The proof cache (`av2_prepare::provari_walk::pack`; math_god,
 /// 31-Dec-2026), and the tables a proof may end in: `proof-cache/`, next to
 /// the store; off until AV2_PROOF_CACHE_GB says how large it may get.
 #[cfg(feature = "web")]
 #[allow(clippy::type_complexity)]
-fn proof_cache() -> Option<(Arc<av2_prepare::provari_walk::pack::Packs>, Option<Arc<av2_tb::Tablebases>>)> {
+fn proof_cache() -> Option<(Arc<av2_prepare::provari_walk::pack::Packs>, Option<Arc<av2_prepare::tb::ProofTables>>)> {
     use av2_prepare::provari_walk::pack::Packs;
-    static CACHE: std::sync::OnceLock<Option<(Arc<Packs>, Option<Arc<av2_tb::Tablebases>>)>> = std::sync::OnceLock::new();
+    static CACHE: std::sync::OnceLock<Option<(Arc<Packs>, Option<Arc<av2_prepare::tb::ProofTables>>)>> = std::sync::OnceLock::new();
     CACHE
         .get_or_init(|| {
             let gb: f64 = std::env::var("AV2_PROOF_CACHE_GB").ok()?.trim().parse().ok().filter(|g| *g > 0.0)?;
@@ -689,8 +709,7 @@ fn proof_cache() -> Option<(Arc<av2_prepare::provari_walk::pack::Packs>, Option<
             match Packs::new(&dir, (gb * 1e9) as u64, most) {
                 Ok(p) => {
                     println!("av2-server: proof cache: up to {gb} GB in {}", dir.display());
-                    let tables = arg("--tb-paths").map(|t| Arc::new(av2_tb::Tablebases::open_list_with(&t, av2_tb::Access::Mmap)));
-                    Some((Arc::new(p), tables))
+                    Some((Arc::new(p), proof_tables()))
                 }
                 Err(e) => {
                     eprintln!("av2-server: no proof cache: {}: {e}", dir.display());
@@ -835,8 +854,7 @@ fn start_maintenance(
     let cfg = m::proof_positions::Config { most: most.unwrap_or(cfg.most), at_once: 4, ..cfg };
     eprintln!("av2-server: a provari proof writes the positions the tree has and its longest line, out of up to {}", cfg.most);
     if cfg.most > 0 {
-        let tables = arg("--tb-paths").map(|p| av2_tb::Tablebases::open_list_with(&p, av2_tb::Access::Mmap));
-        let mut job = m::proof_positions::ProofPositions::new(cfg, tables);
+        let mut job = m::proof_positions::ProofPositions::new(cfg, proof_tables());
         let men = arg("--tb-server-max-men").and_then(|v| v.parse().ok()).unwrap_or(6);
         match av2_server::api::proof::released_checker(&|k| std::env::var(k).ok(), arg("--tb-paths").as_deref(), men) {
             Ok(c) => job.line = Some(Box::new(move |blob: &[u8]| c.line(blob, m::proof_positions::LINE_WALL))),
@@ -1779,6 +1797,8 @@ mod api_main {
         st.lease_batch = std::env::var("AV2_LEASE_BATCH").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(1).max(1);
         st.prove_seconds = std::env::var("AV2_WORKER_PROVARI").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
         eprintln!("av2-server: small searches in one lease: up to {}", st.lease_batch);
+        st.new_net_only = std::env::var("AV2_NEW_NET_ONLY").is_ok_and(|v| v.trim() == "1");
+        eprintln!("av2-server: searches only for the new net: {}", st.new_net_only);
         st.people = Some(people.clone());
         // The display-only proof entropy of `api/query` (est_proof_mn, entropy_bits).
         st.proofs = Some(proofs);

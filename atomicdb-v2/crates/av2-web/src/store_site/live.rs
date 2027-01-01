@@ -76,8 +76,8 @@ const NEW_NET_AT: i64 = 1_798_404_720;
 /// When the old evals began to count divided by 1.2, and the record from the
 /// new net until then with them divided: from the hourly main lines, by the
 /// net that gave the eval at the end of each.  `None`: no second line.
-const DIVIDED_SINCE: Option<i64> = None;
-const DIVIDED_BEFORE: [(i64, i32); 0] = [];
+const DIVIDED_SINCE: Option<i64> = Some(1_798_711_200);
+const DIVIDED_BEFORE: [(i64, i32); 2] = [(1_798_401_600, 961), (1_798_408_800, 1141)];
 const PLAY_LINK_MAX_PLIES: usize = av2_view::lineage::PLAY_ROUTE_MAX_PLIES;
 const _: () = assert!(PLAY_LINK_MAX_PLIES == crate::pages::roots::PLAY_LINK_MAX_PLIES);
 const HISTORY_DAYS: u32 = 30;

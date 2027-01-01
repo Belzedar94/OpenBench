@@ -57,7 +57,7 @@ pub struct MoveRow {
     /// `not _walked_value(child)`: an own search, or search weight in its
     /// backing (what the header's summary counts as searched).
     pub searched: bool,
-    /// `ingest.is_unexplored(child)`: open, no own search, no backing weight.
+    /// Open, and no engine has searched it (`av2_queue::request::is_unexplored`).
     pub unexplored: bool,
 }
 
@@ -322,7 +322,7 @@ pub fn child_moves(src: &dyn ViewSource, p: &Pos, budget: &mut LineBudget) -> Ve
             returning,
             nodes_invested: c.ext.nodes_invested,
             searched: !walked_value(&c),
-            unexplored: status == Status::Unknown && walked_value(&c),
+            unexplored: status == Status::Unknown && c.ext.nodes_invested == 0,
         });
     }
     let first = first_among_equals(&rows, p);

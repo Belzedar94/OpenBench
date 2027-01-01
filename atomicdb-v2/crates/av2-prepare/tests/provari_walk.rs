@@ -3,6 +3,7 @@
 //! provari 0.10.0's own `tests/data/atomic-v3.pvr`), whose lines come back to
 //! positions turned and mirrored.
 
+use av2_prepare::provari_walk::pack::{Opened, Packs};
 use av2_prepare::provari_walk::{How, LAST_COUNTER as LAST, walk};
 use std::collections::HashSet;
 
@@ -149,4 +150,54 @@ fn a_damaged_file_is_refused() {
     let mut other = text.into_bytes();
     other.extend_from_slice(&good[good.iter().position(|b| *b == b'\n').unwrap()..]);
     assert!(walk(&other, None, MOST).is_err());
+}
+
+/// Proofs that end in our own pawn tables, with the real ones: the fixture, and
+/// every `.pvr` of `AV2_OWN_PROOFS` (the variables of `provari_check.rs`).  One
+/// other answer of a table and the moves would not fit.
+#[test]
+fn proofs_that_end_in_our_own_tables() {
+    let own = |name: &str| std::env::var_os(name).filter(|s| !s.is_empty());
+    let (Some(tables), Some(syzygy)) = (own("AV2_PROVARI_OWN_TABLES"), own("AV2_PROVARI_SYZYGY")) else {
+        eprintln!("skipped: AV2_PROVARI_OWN_TABLES or AV2_PROVARI_SYZYGY is not set");
+        return;
+    };
+    let own_sets: Vec<_> = std::env::split_paths(&tables).map(|d| av2_tb::sure::SureSet::open(&d).unwrap()).collect();
+    let paths: Vec<String> = std::env::split_paths(&syzygy).map(|d| d.display().to_string()).collect();
+    let syzygy = av2_tb::Tablebases::open_list_with(&paths.join(";"), av2_tb::Access::Mmap);
+    let all = std::sync::Arc::new(av2_prepare::tb::ProofTables { syzygy, own: own_sets });
+    let probe = |fen: &str, men: usize| all.verdict(fen, men);
+    let w = walk(&fixture("own-tables.pvr"), Some(&probe), MOST).unwrap();
+    assert_eq!((w.attacker_white, w.moves, w.tablebases), (true, 10, 8));
+    let l = w.list(MOST);
+    assert!(l.complete && l.rows.iter().any(|r| r.step.is_some_and(|s| s.how == How::Table)));
+    // The cache of unpacked proofs opens it with the same tables.
+    let cache = std::env::temp_dir().join(format!("av2-own-pack-{}", std::process::id()));
+    let packs = std::sync::Arc::new(Packs::new(&cache, 1 << 30, MOST).unwrap());
+    let pack = (0..1_000)
+        .find_map(|_| match packs.open(1, Some(all.clone()), || Some(fixture("own-tables.pvr"))) {
+            Opened::Here(p) => Some(p),
+            Opened::Never(why) => panic!("{why}"),
+            Opened::Soon => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                None
+            }
+        })
+        .unwrap();
+    assert_eq!((pack.root_fen(), pack.moves), (w.root_fen(), w.moves));
+    for r in &l.rows {
+        let a = w.see(&r.fen).unwrap();
+        if a.winner_to_move || !a.table {
+            assert_eq!(pack.see(&r.fen).map(|b| (b.winner_to_move, b.table)), Some((a.winner_to_move, a.table)), "{}", r.fen);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&cache);
+    let Some(dir) = own("AV2_OWN_PROOFS") else { return };
+    let (mut read, mut ours) = (0, 0);
+    for f in std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().path()).filter(|f| f.extension().is_some_and(|e| e == "pvr")) {
+        let w = walk(&std::fs::read(&f).unwrap(), Some(&probe), MOST).unwrap_or_else(|e| panic!("{}: {e}", f.display()));
+        (read, ours) = (read + 1, ours + usize::from(w.tablebases > 6));
+    }
+    eprintln!("{read} proofs walked, {ours} with our own tables");
+    assert!(ours > 0);
 }

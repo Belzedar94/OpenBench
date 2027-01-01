@@ -285,7 +285,7 @@ impl Packs {
     pub fn open(
         self: &Arc<Self>,
         proof: u64,
-        tables: Option<Arc<av2_tb::Tablebases>>,
+        tables: Option<Arc<crate::tb::ProofTables>>,
         read: impl FnOnce() -> Option<Vec<u8>> + Send + 'static,
     ) -> Opened {
         if let Some(p) = self.get(proof) {
@@ -316,8 +316,8 @@ impl Packs {
         Opened::Soon
     }
 
-    fn unpack(&self, proof: u64, tables: Option<&av2_tb::Tablebases>, bytes: &[u8]) -> Result<(Pack, u64), String> {
-        let probe = |fen: &str, men: usize| tables.and_then(|t| t.probe_wdl_en_passant(fen, men));
+    fn unpack(&self, proof: u64, tables: Option<&crate::tb::ProofTables>, bytes: &[u8]) -> Result<(Pack, u64), String> {
+        let probe = |fen: &str, men: usize| tables.and_then(|t| t.verdict(fen, men));
         let walked = walk(bytes, tables.is_some().then_some(&probe), self.most)?;
         let path = self.path(proof);
         let new = path.with_extension("new");
