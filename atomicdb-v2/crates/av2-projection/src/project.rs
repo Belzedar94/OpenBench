@@ -772,6 +772,9 @@ impl Projector {
     /// jobs are `name#0`, `name#1`...: while one of them runs, the others
     /// were taken away and not lost (celierra, 29-Dec-2026).  A page of the
     /// site that searched here (`browser-…`) is closed and not lost either.
+    /// `count` is the computers that stopped since `before` (in minutes) and
+    /// are still silent: one that stops three times is one (rhaxier,
+    /// 1-Jan-2027).
     /// `after` = 1: all of them ran a worker with an old net, which gets no
     /// search (`AV2_NEW_NET_ONLY`; math_god, 31-Dec-2026); 2: and on a Mac,
     /// for which there is no newer engine (Max, 31-Dec-2026).
@@ -814,15 +817,31 @@ impl Projector {
             if !crate::query::notice_prefs_of(c, &account)?.workers {
                 continue;
             }
-            let more = c
+            let unread: Option<(i64, Option<i64>)> = c
                 .prepare_cached(
-                    "UPDATE news SET count = count + ?2, status = '', created = ?3, after = MIN(COALESCE(after, 0), ?4)
-                     WHERE username = ?1 AND kind = 'workers' AND seen = 0",
+                    "SELECT id, before FROM news WHERE username = ?1 AND kind = 'workers' AND seen = 0 ORDER BY id DESC LIMIT 1",
                 )?
-                .execute(params![account, count, self.clock, old])?;
-            if more == 0 {
-                c.prepare_cached("INSERT INTO news(username, kind, status, count, created, after) VALUES (?1, 'workers', ?2, ?3, ?4, ?5)")?
-                    .execute(params![account, if count == 1 { name.as_str() } else { "" }, count, self.clock, old])?;
+                .query_row([&account], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?;
+            let status = |count: i64, name: String| if count == 1 { name } else { String::new() };
+            if let Some((id, since)) = unread {
+                let (count, name): (i64, String) = c
+                    .prepare_cached(
+                        "SELECT COUNT(*), COALESCE(MIN(computer), '') FROM
+                             (SELECT substr(machine, 1, instr(machine || '#', '#') - 1) AS computer FROM worker_ping
+                              WHERE user = ?1 AND machine NOT LIKE 'browser-%'
+                              GROUP BY computer HAVING MAX(last_seen) > ?2 AND MAX(last_seen) <= ?3)",
+                    )?
+                    .query_row(params![account, since.map_or(told, |m| m * 60_000), upto], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                c.prepare_cached(
+                    "UPDATE news SET count = ?2, status = ?3, created = ?4, after = MIN(COALESCE(after, 0), ?5) WHERE id = ?1",
+                )?
+                .execute(params![id, count, status(count, name), self.clock, old])?;
+            } else {
+                c.prepare_cached(
+                    "INSERT INTO news(username, kind, status, count, created, after, before) VALUES (?1, 'workers', ?2, ?3, ?4, ?5, ?6)",
+                )?
+                .execute(params![account, status(count, name), count, self.clock, old, told.div_euclid(60_000)])?;
             }
             self.stats.notifications += 1;
         }
