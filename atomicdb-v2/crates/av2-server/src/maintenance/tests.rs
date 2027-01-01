@@ -1482,8 +1482,9 @@ fn the_writer_gets_only_the_rows_that_change_something() {
     assert_eq!(host.g().core(reply).status(), Status::WhiteWin);
 }
 
-/// Small proofs are written several at a time, large ones one by one; each of
-/// them once, also when one cannot be written.
+/// Small proofs are written several at a time, large ones too while their
+/// positions fit and two threads are left for the small ones; each of them
+/// once, also when one cannot be written.
 #[test]
 fn several_proofs_are_written_at_a_time() {
     let most_at_once = |positions: u64| {
@@ -1496,7 +1497,7 @@ fn several_proofs_are_written_at_a_time() {
             host.log().push(T0, "PROVARI_ACCEPTED", event);
         }
         // Every proof is too large to walk, and its line takes a while.
-        let cfg = proof_positions::Config { walk: 10, at_once: 3, ..Default::default() };
+        let cfg = proof_positions::Config { walk: 10, at_once: 5, ..Default::default() };
         let mut job = proof_positions::ProofPositions::new(cfg, None);
         let (now, most) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
         let (n, m) = (now.clone(), most.clone());
@@ -1514,7 +1515,7 @@ fn several_proofs_are_written_at_a_time() {
         assert_eq!(host.log().of_kind(proof_positions::STARTED).len(), if positions > 100_000 { 12 } else { 0 });
         most.load(Ordering::SeqCst)
     };
-    assert_eq!((most_at_once(2_000), most_at_once(200_000)), (3, 1));
+    assert_eq!([2_000, 200_000, 2_000_000, 3_000_000].map(most_at_once), [5, 3, 2, 1]);
 }
 
 #[test]
