@@ -1709,6 +1709,36 @@ fn above(v: &View<'_>, id: PosId) -> serde_json::Value {
         "fen": v.fen(id)})
 }
 
+/// `--unanalysed`: for the positions one move above the keys, the open moves
+/// with no search at all, and the ones with a search only somewhere below.
+fn unanalysed(v: &View<'_>) {
+    let (mut up, mut seen) = (Vec::new(), HashSet::new());
+    for key in std::io::stdin().lines().map_while(Result::ok) {
+        let Some(id) = Fingerprint::from_hex(key.trim()).ok().and_then(|f| v.lookup(&f)) else { continue };
+        up.clear();
+        v.parents(id, &mut up);
+        for p in up.iter().filter(|p| p.0 < v.len()).copied().collect::<Vec<_>>() {
+            if !v.core(p).is_open() || !seen.insert(p) {
+                continue;
+            }
+            let (mut open, mut none, mut below, mut met) = (0, 0, 0, HashSet::new());
+            for e in replies(v, p).iter().filter(|e| met.insert(e.child) && v.core(e.child).is_open()) {
+                open += 1;
+                match v.ext(e.child).map_or((0, 0), |x| (x.nodes_invested, x.backed_nodes)) {
+                    (0, 0) => none += 1,
+                    (0, _) => below += 1,
+                    _ => {}
+                }
+            }
+            let c = v.core(p);
+            println!(
+                "{}",
+                json!({"black": c.black_to_move(), "expanded": c.expanded(), "searched": v.ext(p).is_some_and(|x| x.nodes_invested != 0), "open": open, "none": none, "below": below})
+            );
+        }
+    }
+}
+
 /// `--known`.
 fn known(v: &View<'_>, dir: &std::path::Path, cap: usize) {
     use std::io::Write;
@@ -1760,6 +1790,9 @@ fn main() {
             }
         }
         return;
+    }
+    if a.flag("unanalysed") {
+        return unanalysed(&v);
     }
     if a.flag("above") {
         for key in std::io::stdin().lines().map_while(Result::ok) {
