@@ -26,6 +26,9 @@ use crate::fixture::FixtureSite;
 use crate::format::budget_label;
 use crate::read::*;
 use av2_model::{GraphRead, Key, PosId};
+use av2_prepare::provari_walk::Seen;
+use av2_prepare::provari_walk::pack::{Opened, Pack, Packs};
+use av2_prepare::tb::ProofTables;
 pub use av2_projection::MetaReader;
 use av2_queue::{QueueState, TState};
 use std::sync::Arc;
@@ -167,6 +170,9 @@ pub struct StoreSite {
     /// The positions with an accepted proof, and the last event read: tens of
     /// thousands, and a page asks for them at every position inside one.
     proved: std::sync::RwLock<(i64, std::collections::HashSet<PosId>)>,
+    /// The proof cache, and the tables a proof may end in: `None` opens no
+    /// proof.
+    packs: Option<(Arc<Packs>, Option<Arc<ProofTables>>)>,
 }
 
 /// (key, route, fallback) -> (when computed, label).
@@ -403,6 +409,36 @@ fn next_steps(steps: &[(String, String, String)], base: Option<&[String]>) -> Ve
         .collect()
 }
 
+/// The moves an open proof has here and the tree does not, with their mates:
+/// the winner's among the wins as short, the loser's before the shorter ones.
+fn add_proof_moves(rows: &mut Vec<ChildRow>, pack: &Pack, seen: &Seen) {
+    let win = if pack.white_wins() { Status::WhiteWin } else { Status::BlackWin };
+    for m in &seen.moves {
+        if rows.iter().any(|r| r.uci == m.uci) {
+            continue;
+        }
+        let n = m.length + u32::from(seen.winner_to_move);
+        let row = ChildRow {
+            uci: m.uci.clone(),
+            san: m.san.clone(),
+            status: win,
+            closure: Some("SOLVE".into()),
+            // As the rows of the tree: 2n - 1 for a mate in n.
+            mate_plies: (pack.tablebases == 0).then_some((2 * n).saturating_sub(1)),
+            outside: true,
+            ..Default::default()
+        };
+        let before = |r: &ChildRow| match (seen.winner_to_move, r.status == win) {
+            (true, true) => r.mate_plies.is_some_and(|p| row.mate_plies.is_none_or(|q| p <= q)),
+            (true, false) => false,
+            (false, true) => r.mate_plies >= row.mate_plies,
+            (false, false) => true,
+        };
+        let at = rows.iter().position(|r| !before(r)).unwrap_or(rows.len());
+        rows.insert(at, row);
+    }
+}
+
 /// Closed by a provari proof, its own or one above it.
 fn in_provari(c: &av2_model::Core) -> bool {
     c.closure() == av2_model::Closure::Solve && c.proof() == av2_model::record::Proof::Provari
@@ -483,6 +519,7 @@ impl StoreSite {
             endings: None,
             notes: None,
             proved: Default::default(),
+            packs: None,
         }
     }
 
@@ -524,6 +561,13 @@ impl StoreSite {
             }
         };
         Some(if white_moves { v } else { -v })
+    }
+
+    /// The proof cache (math_god, 31-Dec-2026), and the tables that a proof
+    /// may end in.
+    pub fn with_proof_cache(mut self, packs: Arc<Packs>, tables: Option<Arc<ProofTables>>) -> StoreSite {
+        self.packs = Some((packs, tables));
+        self
     }
 
     /// The finished tables of endings, for `endgames/`.
@@ -886,7 +930,21 @@ impl StoreSite {
     fn proof_of(&self, key: &str) -> Option<ProofFile> {
         let e = self.meta.as_ref()?.accepted_proof(key).ok().flatten()?;
         let number = |k: &str| e.payload.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
-        Some(ProofFile { bytes: number("bytes"), positions: number("positions") })
+        let opens = self.packs.as_ref().is_some_and(|(p, _)| Self::proof_blob(&e).is_ok_and(|b| p.get(b).is_none()));
+        Some(ProofFile { bytes: number("bytes"), positions: number("positions"), opens })
+    }
+
+    /// The stored proof of an upload, or why the site cannot open it.
+    fn proof_blob(e: &av2_projection::query::Event) -> Result<u64, &'static str> {
+        let number = |k: &str| e.payload.get(k).and_then(|v| v.as_u64());
+        if number("won_positions").max(number("positions")).unwrap_or(0) > PROOF_OPENS_MOST {
+            return Err("This proof is too large to open here.");
+        }
+        if number("tablebases").unwrap_or(0) > 6 {
+            // The walk reads Syzygy tables, and there are none with more pieces.
+            return Err("This proof ends in our own tables of pawn endings, and the site cannot open those yet.");
+        }
+        number("proof_blob").ok_or("There is no proof of this position.")
     }
 
     /// The nearest uploaded proof above `id` that goes through it: a proof has
@@ -1628,6 +1686,8 @@ impl SiteRead for StoreSite {
             (PageKind::Explorer, Some(k)) => {
                 let v = self.reader.read(|v| {
                     let id = Self::lookup(v, k)?;
+                    // A proof that opens or leaves changes the solved pages.
+                    let packs = self.packs.as_ref().filter(|_| !v.core(id).is_open()).map_or(0, |(p, _)| p.stamp());
                     let mut edges = Vec::new();
                     v.children(id, &mut edges);
                     let newest = edges.iter().map(|e| v.core(e.child).version).fold(v.core(id).version, u64::max);
@@ -1647,7 +1707,7 @@ impl SiteRead for StoreSite {
                                 .wrapping_mul(0x9e37_79b9_7f4a_7c15);
                         }
                     }
-                    Some(newest ^ shown >> 24)
+                    Some(newest ^ shown >> 24 ^ packs.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 24)
                 });
                 // Shift the record versions up so the queue generation still counts.
                 v.unwrap_or(0).wrapping_mul(1 << 20) ^ qgen ^ names ^ self.notes_version(k)
@@ -1659,6 +1719,21 @@ impl SiteRead for StoreSite {
 
     fn endings(&self) -> Option<&av2_tb::endings::Endings> {
         self.endings.as_ref()
+    }
+    fn open_proof(&self, key: &str) -> ProofOpen {
+        let Some((packs, tables)) = &self.packs else { return ProofOpen::No("This site opens no proofs.") };
+        let event = self.meta.as_ref().and_then(|m| m.accepted_proof(key).ok().flatten());
+        let blob = match event.as_ref().map(Self::proof_blob) {
+            Some(Ok(b)) => b,
+            Some(Err(why)) => return ProofOpen::No(why),
+            None => return ProofOpen::No("There is no proof of this position."),
+        };
+        let reader = self.reader.clone();
+        match packs.open(blob, tables.clone(), move || reader.read(|v| v.blob(av2_model::BlobRef(blob)))) {
+            Opened::Here(_) => ProofOpen::Open,
+            Opened::Soon => ProofOpen::Soon,
+            Opened::Never(_) => ProofOpen::No("This proof cannot be opened here. You can still download it."),
+        }
     }
     fn mate_line(&self, key: &str, play: &str) -> Vec<LineStep> {
         let steps = self.reader.read(|v| Self::lookup(v, key).map(|id| mate_line(v, id))).unwrap_or_default();
@@ -1742,6 +1817,7 @@ impl SiteRead for StoreSite {
                     }),
                     claim_mark: r.claim_mark.map(|(l, t)| (l.to_string(), t.to_string())),
                     arrow: t.arrow.as_deref() == Some(m.uci.as_str()),
+                    outside: false,
                 }
             })
             .collect();
@@ -1754,6 +1830,9 @@ impl SiteRead for StoreSite {
             for (i, r) in at.into_iter().zip(part) {
                 rows[i] = r;
             }
+        }
+        if closed && let Some((pack, seen)) = self.packs.as_ref().and_then(|(p, _)| p.see(&raw.fen)) {
+            add_proof_moves(&mut rows, &pack, &seen);
         }
         let legal: Vec<LegalMove> = t.playable.iter().map(|(u, s)| LegalMove { uci: u.clone(), san: s.clone() }).collect();
         let searched_here =
@@ -3264,7 +3343,7 @@ pub(crate) mod tests {
         drop(c);
         let site = StoreSite::new(s.reader(), None, None).with_meta(Arc::new(MetaReader::open(&db).unwrap()));
         let file = |key: &str| site.explorer(key, &[]).unwrap().proof_file;
-        assert_eq!(file(&shut), Some(ProofFile { bytes: 2_367_000, positions: 2_365_055 }));
+        assert_eq!(file(&shut), Some(ProofFile { bytes: 2_367_000, positions: 2_365_055, opens: false }));
         assert_eq!(file(&open), None);
         assert_eq!(file(&site.root_key()), None);
         let page = crate::pages::feeds::proofs(site.proofs(None, "", 0), None, "", 1).body;
@@ -3336,7 +3415,7 @@ pub(crate) mod tests {
         // A proof that comes after the first look at the list is found too.
         c.execute(add, (&start, payload.to_string())).unwrap();
         drop(c);
-        assert_eq!(above(nf3), Some(ProofAbove { key: start, plies: 1, file: ProofFile { bytes: 1_240, positions: 9 } }));
+        assert_eq!(above(nf3), Some(ProofAbove { key: start, plies: 1, file: ProofFile { bytes: 1_240, positions: 9, opens: false } }));
         assert_eq!(above(e3), None, "White's proof goes through 1. Nf3");
         assert_eq!(above(root), None, "it has its own");
         done((site, reader), s, dir);
@@ -3377,6 +3456,90 @@ pub(crate) mod tests {
         drop(av2_projection::Projector::open(&db, Box::new(av2_projection::NoResolver)).unwrap());
         let c = rusqlite::Connection::open(&db).unwrap();
         (db, c)
+    }
+
+    /// math_god and jean_heibig, 31-Dec-2026: an uploaded proof opens in the
+    /// proof cache, and the page then has every move of it, the longest first,
+    /// also the ones the tree does not have.
+    #[test]
+    fn an_open_proof_shows_all_its_moves() {
+        let (mut s, dir) = store();
+        let file = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../av2-prepare/tests/fixtures/provari/turned-v3.pvr")).unwrap();
+        let head: serde_json::Value = serde_json::from_slice(file.split(|b| *b == b'\n').next().unwrap()).unwrap();
+        let fen = av2_chess::canonical_fen(head["root"].as_str().unwrap());
+        let won = |black: bool, mate: u16| {
+            let mut c = av2_model::Core { mate_in: mate, ..Default::default() };
+            c.set_flag(av2_model::record::F_BLACK_TO_MOVE, black);
+            c.set_status(av2_model::Status::WhiteWin, av2_model::Closure::Solve, av2_model::record::Proof::Provari);
+            c
+        };
+        // The proof's move, and one reply to it that the tree has.
+        let w = av2_prepare::provari_walk::walk(&file, None, 1_000).unwrap();
+        let first = w.see(&fen).unwrap().moves.remove(0);
+        let replies = w.see(&first.fen).unwrap().moves;
+        assert!(replies.len() > 2, "{replies:?}");
+        let mut b = s.batch();
+        let mut add = |fen: &str, core| {
+            let fen = av2_chess::canonical_fen(fen);
+            (b.create(av2_chess::key_of(&fen).fingerprint(), Some(&fen), core).unwrap(), fen)
+        };
+        let (root, fen) = add(&fen, won(false, 15));
+        let (after, after_fen) = add(&first.fen, won(true, 14));
+        let (known, _) = add(&replies[1].fen, won(false, (2 * replies[1].length - 1) as u16));
+        let edge = |uci: &str, child| av2_model::Edge { child, mv: av2_model::Move::parse(uci).unwrap() };
+        b.set_children(root, &[edge(&first.uci, after)]).unwrap();
+        b.set_children(after, &[edge(&replies[1].uci, known)]).unwrap();
+        let blob = b.put_blob(&file).unwrap();
+        s.commit(b, &[]).unwrap();
+
+        let key = |fen: &str| Key::of_canonical_fen(fen).to_hex();
+        let (db, c) = meta_db(&dir);
+        let mut payload = serde_json::json!({"account": "amy", "outcome": "closed", "attacker": "WHITE", "moves": 8, "tablebases": 0,
+                                             "positions": 249, "proof_blob": blob.0});
+        let add = "INSERT INTO db_event(ts, kind, key, payload) VALUES (1, 'PROVARI_ACCEPTED', ?1, ?2)";
+        c.execute(add, (&key(&fen), payload.to_string())).unwrap();
+        let site = |on: bool| {
+            let site = StoreSite::new(s.reader(), None, None).with_meta(Arc::new(MetaReader::open(&db).unwrap()));
+            if on { site.with_proof_cache(Arc::new(Packs::new(&dir.join("cache"), 1 << 20, 1_000).unwrap()), None) } else { site }
+        };
+        let off = site(false);
+        assert!(matches!(off.open_proof(&key(&fen)), ProofOpen::No(_)));
+        assert!(!off.explorer(&key(&fen), &[]).unwrap().proof_file.unwrap().opens);
+
+        let site = site(true);
+        let page = |fen: &str| site.explorer(&key(fen), &[]).unwrap();
+        let version = |fen: &str| site.page_version(PageKind::Explorer, Some(&key(fen)));
+        assert!(page(&fen).proof_file.unwrap().opens);
+        assert_eq!(page(&after_fen).rows.len(), 1);
+        let before = version(&after_fen);
+        assert!(matches!(site.open_proof(&key(&after_fen)), ProofOpen::No(_)), "it has no proof of its own");
+        while site.open_proof(&key(&fen)) == ProofOpen::Soon {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(site.open_proof(&key(&fen)), ProofOpen::Open);
+        assert_ne!(version(&after_fen), before);
+        let e = page(&after_fen);
+        assert_eq!(e.rows.len(), replies.len());
+        assert_eq!(e.rows.iter().filter(|r| r.outside).count(), replies.len() - 1);
+        let mates: Vec<u32> = e.rows.iter().map(|r| r.mate_plies.unwrap()).collect();
+        assert!(mates.is_sorted_by(|a, b| a >= b), "{mates:?}");
+        for r in &e.rows {
+            let m = replies.iter().find(|m| m.uci == r.uci).unwrap();
+            assert_eq!((r.status, r.mate_plies, r.key.is_empty()), (Status::WhiteWin, Some(2 * m.length - 1), r.outside), "{}", r.uci);
+        }
+        assert!(!page(&fen).proof_file.unwrap().opens, "it is open");
+        assert_eq!(page(&fen).rows.len(), 1, "the tree has the winner's move");
+
+        // One that is too large, or ends in tables Syzygy does not have.
+        for (k, v, why) in [("won_positions", 1_000_001, "too large"), ("tablebases", 9, "our own tables")] {
+            payload[k] = v.into();
+            c.execute(add, (&key(&fen), payload.to_string())).unwrap();
+            assert!(matches!(site.open_proof(&key(&fen)), ProofOpen::No(w) if w.contains(why)), "{why}");
+            payload[k] = 9.min(v).into();
+            payload["tablebases"] = 0.into();
+        }
+        drop(c);
+        done((site, off), s, dir);
     }
 
     /// The workers page and the home's feeds from the queue copy: v1's

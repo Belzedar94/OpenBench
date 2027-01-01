@@ -45,8 +45,8 @@ use av2_closure::provari::OPERATOR_SOURCE;
 use av2_expand::NewPosition;
 use av2_model::record::NO_MATE;
 use av2_model::{BlobRef, Closure, Core, GraphRead, Key, Move, PosId, Status};
-use av2_prepare::provari_walk::{How, Listing, NO_VERDICT, tablebases, uci, walk};
-use av2_prepare::tb::proof_verdict;
+use av2_prepare::provari_walk::{How, Listing, NO_VERDICT, Seen, tablebases, uci, walk};
+use av2_prepare::tb::ProofTables;
 use av2_rules::conv::is_verified;
 use av2_rules::exact::{Board, edge_slack};
 use serde_json::{Value, json};
@@ -185,6 +185,19 @@ fn row(fen: String, plies: usize, best: Move) -> ProofRow {
     // A mate in N plies holds while N more do not pass the 100 of the rule.
     let slack = 100usize.saturating_sub(plies) as u8;
     ProofRow { new, mate: Some(plies.min(usize::from(NO_MATE) - 1) as u16), slack, best, next: Vec::new(), whole: false }
+}
+
+/// The row of one position from what an open proof says of it (the proof
+/// cache), for the writer; `tables`: the proof ends in them, so its length is
+/// no mate.  `None` where the game is over.
+pub fn seen_row(fen: &str, seen: &Seen, tables: bool) -> Option<ProofRow> {
+    let first = seen.moves.first()?;
+    let best = if seen.winner_to_move { Move::parse(&first.uci).ok()? } else { Move::NONE };
+    let plies = 2 * seen.length as usize - usize::from(seen.winner_to_move);
+    let mut r = row(fen.to_string(), plies, best);
+    r.mate = r.mate.filter(|_| !tables);
+    r.slack = seen.holds.min(100) as u8;
+    Some(r)
 }
 
 /// Who wins and the rows of a proof from what `provari line` says of it: the
@@ -477,16 +490,13 @@ pub struct ProofPositions {
     pub cfg: Config,
     /// For a proof too large to walk; without it such a proof writes nothing.
     pub line: Option<LineOf>,
-    /// Our own pawn tables (`AV2_PROVARI_OWN_TABLES`), for the proofs that end
-    /// in them (1-Jan-2027).
-    pub own: Vec<av2_tb::sure::SureSet>,
     book: std::sync::Mutex<Book>,
-    tables: Option<av2_tb::Tablebases>,
+    tables: Option<Arc<ProofTables>>,
 }
 
 impl ProofPositions {
-    pub fn new(cfg: Config, tables: Option<av2_tb::Tablebases>) -> ProofPositions {
-        ProofPositions { cfg, line: None, own: Vec::new(), book: Default::default(), tables: tables.filter(|t| t.is_open()) }
+    pub fn new(cfg: Config, tables: Option<Arc<ProofTables>>) -> ProofPositions {
+        ProofPositions { cfg, line: None, book: Default::default(), tables: tables.filter(|t| t.syzygy.is_open()) }
     }
 
     /// Write every accepted proof that has no receipt.
@@ -576,7 +586,7 @@ impl ProofPositions {
         if tablebases(&bytes) > 0 && self.tables.is_none() {
             return Err(Stop::Now("the proof needs tablebases and none are open".into()));
         }
-        let probe = |fen: &str, men: usize| self.tables.as_ref().and_then(|t| proof_verdict(t, &self.own, fen, men));
+        let probe = |fen: &str, men: usize| self.tables.as_ref().and_then(|t| t.verdict(fen, men));
         let log = |payload: Value| {
             if !large {
                 return Ok(());

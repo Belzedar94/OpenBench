@@ -57,6 +57,20 @@ pub fn proof_verdict(syzygy: &Tablebases, own: &[av2_tb::sure::SureSet], fen: &s
     Some(if white { 2 } else { -2 })
 }
 
+/// The tables that a provari proof may end in: Syzygy's, and our own pawn
+/// tables (`AV2_PROVARI_OWN_TABLES`), as the door of the proofs reads them.
+pub struct ProofTables {
+    pub syzygy: Tablebases,
+    pub own: Vec<av2_tb::sure::SureSet>,
+}
+
+impl ProofTables {
+    /// [`proof_verdict`] of these tables.
+    pub fn verdict(&self, fen: &str, men: usize) -> Option<i32> {
+        proof_verdict(&self.syzygy, &self.own, fen, men)
+    }
+}
+
 /// How far the server's DTZ tables reach on production
 /// (`atomic-syzygy-345`: WDL and DTZ up to five men; the six-man set is WDL
 /// only).

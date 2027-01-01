@@ -413,13 +413,18 @@ fn tree_row(
     ticks: Ticks,
     limit: Option<&crate::read::Limit>,
     best: Option<i32>,
+    here: &str,
 ) -> impl IntoView + use<> {
     let css = move_css(r.status, r.score, win);
     let chip = chip_cell(css, ticks, (!r.blocked && r.status == Status::Unknown).then_some((r.uci.as_str(), r.san.as_str(), r.unexplored)));
     let mut child_route = route.to_vec();
     child_route.push(r.uci.clone());
     let child_play = play_param(&child_route);
-    let url = format!("/atomicdb/explore/{}/?play={}", r.key, child_play);
+    let url = if r.outside {
+        crate::islands::board::goto_url(here, &r.uci, &play_param(route))
+    } else {
+        format!("/atomicdb/explore/{}/?play={}", r.key, child_play)
+    };
     let pending = r.pending.clone().map(|p| {
         let style = (p.label == "queued").then_some("border-style:dashed");
         view! { " "<span class="backed-mark pending-mark" data-pending=p.label.clone() title=p.tip style=style>{p.label.clone()}</span> }
@@ -972,6 +977,12 @@ fn proof_link(e: &ExplorerView) -> Option<impl IntoView + use<>> {
         let url = e.line.iter().find(|s| s.key == a.key).map_or_else(|| format!("/atomicdb/explore/{}/", a.key), |s| s.url.clone());
         view! { "of the position "<a href=url>{format!("{} {} up", a.plies, plies_word(a.plies))}</a>", " }
     });
+    let open = f.opens.then(|| {
+        view! {
+            <button type="button" class="reqbtn" id="proofopen" data-key=key.clone()
+                title="Shows the mate of every move the proof has, also of those that are not in the tree">"Open the proof"</button>" "
+        }
+    });
     let size = match f.bytes {
         0 => String::new(),
         b if b < 100_000 => format!("{:.1} kB", b as f64 / 1e3),
@@ -984,6 +995,7 @@ fn proof_link(e: &ExplorerView) -> Option<impl IntoView + use<>> {
         <p class="reqrow" id="proofget">
             <a class="reqbtn" href=format!("/atomicdb/api/proof?key={key}") download=""
                 title="The provari proof, as it was uploaded (.pvr). You can check it on your own computer with provari">"Download the proof"</a>" "
+            {open}
             <span class="dim" style="font-size:.8rem">{from}{about}</span>
         </p>
     })
@@ -1170,7 +1182,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
         rows: e
             .rows
             .iter()
-            .filter(|r| !r.blocked)
+            .filter(|r| !r.blocked && !r.outside)
             .map(|r| {
                 let mut rr = route.to_vec();
                 rr.push(r.uci.clone());
@@ -1268,7 +1280,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
             .iter()
             .cloned()
             .map(|r| mark_shallow(r, &p.analysis))
-            .map(|r| tree_row(r, win, stm, route, ticks, p.limit.as_ref(), best))
+            .map(|r| tree_row(r, win, stm, route, ticks, p.limit.as_ref(), best, &p.key))
             .collect_view();
         let off = offtree.into_iter().map(|m| offtree_row(m, &p.key, &route_str, ticks, stm, p.limit.as_ref())).collect_view();
         view! { {tree}{off} }.into_any()
@@ -1405,6 +1417,8 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
             } else {
                 vec!["explore.js", "explore-nav.js", "conquest.js"]
             };
+            // For everybody, on every page: the next one may have a proof.
+            s.push("proof-open.js");
             if search_on_page().is_some() && viewer.is_some() {
                 s.push("search-here.js");
             }
@@ -1531,7 +1545,7 @@ mod row_chip_tests {
             divided: None,
         };
         let row = ChildRow { uci: "d6c6".into(), score: Some(872), claim: Some("from engine line 2".into()), ..Default::default() };
-        let html = |r: ChildRow| tree_row(r, Status::BlackWin, "b", &[], Ticks::None, None, None).to_html().replace("<!>", "");
+        let html = |r: ChildRow| tree_row(r, Status::BlackWin, "b", &[], Ticks::None, None, None, "k").to_html().replace("<!>", "");
         let short = html(mark_shallow(row.clone(), &[raw(1853)]));
         assert!(short.contains(">~<span data-cp=\"872\"") && short.contains("only 1853 nodes, at depth 4. from engine line 2"), "{short}");
         assert!(!html(mark_shallow(row.clone(), &[raw(128_000_000)])).contains('~'));
@@ -1547,7 +1561,7 @@ mod row_chip_tests {
     fn a_quick_look_says_how_short_it_was_and_its_mate_wears_a_question_mark() {
         let html = |look: i32, stm: &'static str| {
             let r = ChildRow { uci: "d6c6".into(), look: Some(look), est_bits: Some(20.0), est_estimate: true, ..Default::default() };
-            tree_row(r, Status::WhiteWin, stm, &[], Ticks::None, None, None).to_html().replace("<!>", "")
+            tree_row(r, Status::WhiteWin, stm, &[], Ticks::None, None, None, "k").to_html().replace("<!>", "")
         };
         let h = html(-544, "b");
         assert!(h.contains("><span data-cp=\"-544\" data-stm=\"b\"") && !h.contains("data-fold"), "{h}");
@@ -1604,7 +1618,7 @@ mod row_chip_tests {
             claim_mark: Some(("unconfirmed mate".into(), "a worker reported a forced mate".into())),
             ..Default::default()
         };
-        let html = tree_row(r.clone(), Status::WhiteWin, "w", &[], Ticks::None, None, None).to_html();
+        let html = tree_row(r.clone(), Status::WhiteWin, "w", &[], Ticks::None, None, None, "k").to_html();
         assert!(html.contains("class=\"backed-mark line-returns\""), "{html}");
         assert!(html.contains("best way to avoid going back is O-O (+0.29 for White), so here the move is worth 29"), "{html}");
         assert!(html.contains("data-uci=\"e7f8 g5h6 f8e7\""), "{html}");
@@ -1613,7 +1627,7 @@ mod row_chip_tests {
         assert!(html.contains("href=\"/atomicdb/explore/k/"), "{html}");
         // A move back onto the visitor's line: its stored value, a mark, no link.
         let blocked = ChildRow { returns: false, blocked: true, score: Some(1023), ..r };
-        let html = tree_row(blocked, Status::WhiteWin, "w", &[], Ticks::None, None, None).to_html();
+        let html = tree_row(blocked, Status::WhiteWin, "w", &[], Ticks::None, None, None, "k").to_html();
         assert!(html.contains("on your line") && html.contains("data-cp=\"1023\""), "{html}");
         assert!(!html.contains("href=\"/atomicdb/explore/k/"), "{html}");
     }
@@ -1634,12 +1648,12 @@ mod row_chip_tests {
         };
         // The same words with either side to move.
         for (win, stm) in [(Status::BlackWin, "b"), (Status::WhiteWin, "w")] {
-            let html = tree_row(r.clone(), win, stm, &[], Ticks::None, None, None).to_html();
+            let html = tree_row(r.clone(), win, stm, &[], Ticks::None, None, None, "k").to_html();
             assert!(html.contains("class=\"ev-proven\">\u{2212}M3</strong>"), "{html}");
         }
         // A tablebase win for White without a distance.
         let tb = ChildRow { status: Status::WhiteWin, mate_plies: None, closure: Some("TB".into()), ..r };
-        let html = tree_row(tb, Status::BlackWin, "b", &[], Ticks::None, None, None).to_html();
+        let html = tree_row(tb, Status::BlackWin, "b", &[], Ticks::None, None, None, "k").to_html();
         assert!(html.contains("class=\"ev-proven\">White wins</strong>"), "{html}");
     }
 }
@@ -1661,28 +1675,28 @@ mod est_proof_tests {
             est_bits: Some(40.0),
             ..Default::default()
         };
-        let html = tree_row(r.clone(), Status::WhiteWin, "w", &[], Ticks::None, None, None).to_html();
+        let html = tree_row(r.clone(), Status::WhiteWin, "w", &[], Ticks::None, None, None, "k").to_html();
         assert!(html.contains("class=\"dim estproof estcol\""), "{html}");
         assert!(html.contains(">12.04</td>"), "{html}");
         assert!(html.contains("entropy 40.000 bits"), "{html}");
         let inf = ChildRow { est_bits: Some(f64::INFINITY), ..r.clone() };
-        let html = tree_row(inf, Status::WhiteWin, "w", &[], Ticks::None, None, None).to_html();
+        let html = tree_row(inf, Status::WhiteWin, "w", &[], Ticks::None, None, None, "k").to_html();
         assert!(html.contains(">\u{221e}</td>") && html.contains("no proof expected"), "{html}");
         let none = ChildRow { est_bits: None, ..r.clone() };
-        let html = tree_row(none, Status::WhiteWin, "w", &[], Ticks::None, None, None).to_html();
+        let html = tree_row(none, Status::WhiteWin, "w", &[], Ticks::None, None, None, "k").to_html();
         assert!(html.contains("class=\"dim estproof estcol\">-</td>"), "{html}");
         // jean / bmanbj, 3-Dec: a value from an eval shows apart (~, muted
         // italic, its own tooltip) and sorts with the finite values by its
         // number.
         let guess = ChildRow { est_bits: Some(40.0), est_estimate: true, unexplored: true, ..r.clone() };
-        let html = tree_row(guess, Status::WhiteWin, "w", &[], Ticks::None, None, None).to_html();
+        let html = tree_row(guess, Status::WhiteWin, "w", &[], Ticks::None, None, None, "k").to_html();
         assert!(html.contains("est-guess") && html.contains("font-style:italic"), "{html}");
         assert!(html.contains(">~12.04</td>"), "{html}");
         assert!(html.contains("Estimate from this move's eval") && html.contains("counts toward the parent like any other"), "{html}");
         assert!(html.contains("data-est=\"40\"") && html.contains("data-est-guess=\"1\""), "{html}");
         // An infinite value is never shown as an estimate.
         let inf_guess = ChildRow { est_bits: Some(f64::INFINITY), est_estimate: true, ..r };
-        let html = tree_row(inf_guess, Status::WhiteWin, "w", &[], Ticks::None, None, None).to_html();
+        let html = tree_row(inf_guess, Status::WhiteWin, "w", &[], Ticks::None, None, None, "k").to_html();
         assert!(!html.contains("est-guess") && !html.contains("data-est-guess") && html.contains("data-est=\"inf\""), "{html}");
 
         let pos2 = || PositionView { key: "a".repeat(64), fen: "4k3/8/8/8/8/8/8/R3K3 w - - 0 1".into(), ..Default::default() };
@@ -2132,12 +2146,36 @@ mod lost_to_move_tests {
     fn a_position_with_an_uploaded_proof_has_the_download() {
         let mut e = won("SOLVE", Some(87));
         assert!(!render(e.clone(), &[]).body.contains("proofget"));
-        e.proof_file = Some(ProofFile { bytes: 2_367_000, positions: 2_365_055 });
+        e.proof_file = Some(ProofFile { bytes: 2_367_000, positions: 2_365_055, opens: false });
         let html = render(e.clone(), &[]).body;
         assert!(html.contains(&format!("href=\"/atomicdb/api/proof?key={}\"", e.pos.key)), "{html}");
         assert!(html.contains("Download the proof") && html.contains("2,365,055 positions, 2.4 MB"), "{html}");
-        e.proof_file = Some(ProofFile { bytes: 1_240, positions: 0 });
+        e.proof_file = Some(ProofFile { bytes: 1_240, positions: 0, opens: false });
         assert!(render(e, &[]).body.contains(">1.2 kB<"));
+    }
+
+    /// math_god, 31-Dec-2026: "Open the proof" only where the site can open it
+    /// and has not; a move only the proof has is a link that makes it.
+    #[test]
+    fn an_open_proof_on_the_page() {
+        let mut e = won("SOLVE", Some(15));
+        e.proof_file = Some(ProofFile { bytes: 1_240, positions: 155, opens: false });
+        assert!(!render(e.clone(), &[]).body.contains("id=\"proofopen\""));
+        e.proof_file = Some(ProofFile { bytes: 1_240, positions: 155, opens: true });
+        let html = render(e.clone(), &[]).body;
+        assert!(html.contains("id=\"proofopen\"") && html.contains(">Open the proof<"), "{html}");
+        e.rows = vec![ChildRow {
+            uci: "a1a7".into(),
+            san: "Ra7".into(),
+            status: Status::WhiteWin,
+            closure: Some("SOLVE".into()),
+            mate_plies: Some(15),
+            outside: true,
+            ..Default::default()
+        }];
+        let html = render(e.clone(), &[]).body;
+        assert!(html.contains(&format!("/atomicdb/goto/{}/a1a7/", e.pos.key)) && html.contains("Ra7") && html.contains("M8"), "{html}");
+        assert!(!html.contains("/atomicdb/explore//"), "a row without a key has no page yet: {html}");
     }
 
     /// math_god, 29-Dec-2026: a position inside a proof says where it is.
@@ -2145,12 +2183,12 @@ mod lost_to_move_tests {
     fn a_position_inside_a_proof_links_to_it() {
         let mut e = won("SOLVE", Some(51));
         let key = "ab".repeat(32);
-        e.proof_above = Some(ProofAbove { key: key.clone(), plies: 3, file: ProofFile { bytes: 2_367_000, positions: 2_365_055 } });
+        e.proof_above = Some(ProofAbove { key: key.clone(), plies: 3, file: ProofFile { bytes: 2_367_000, positions: 2_365_055, opens: false } });
         let html = render(e.clone(), &[]).body;
         assert!(html.contains(&format!("href=\"/atomicdb/api/proof?key={key}\"")), "{html}");
         assert!(html.contains(&format!("href=\"/atomicdb/explore/{key}/\"")) && html.contains("3 plies up"), "{html}");
         // Its own proof comes first.
-        e.proof_file = Some(ProofFile { bytes: 1_240, positions: 0 });
+        e.proof_file = Some(ProofFile { bytes: 1_240, positions: 0, opens: false });
         assert!(!render(e, &[]).body.contains(&key));
     }
 

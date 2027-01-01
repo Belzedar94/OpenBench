@@ -34,7 +34,7 @@ use crate::pages::{
     self, Page,
     shell::{Assets, Identity, Rendered, User},
 };
-use crate::read::{PageKind, SiteRead};
+use crate::read::{PageKind, ProofOpen, SiteRead};
 use crate::write::{MetaWrite, QueueAnswer, QueueWrite, SiteWrite, WriteError};
 use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, State};
@@ -1232,6 +1232,19 @@ async fn endgames_look(State(s): State<Shared>, Query(q): Query<HashMap<String, 
     }
 }
 
+/// `POST proof/<key>/open/`: takes an uploaded proof into the proof cache.
+/// 202 while it is being unpacked: most are ready within the wait here.
+async fn open_proof(State(s): State<Shared>, Path(key): Path<String>) -> Response<Body> {
+    for _ in 0..30 {
+        match s.site.open_proof(&key) {
+            ProofOpen::Open => return json_response(StatusCode::OK, serde_json::json!({"open": true})),
+            ProofOpen::No(why) => return json_response(StatusCode::NOT_FOUND, serde_json::json!({"error": why})),
+            ProofOpen::Soon => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
+        }
+    }
+    json_response(StatusCode::ACCEPTED, serde_json::json!({"wait": true}))
+}
+
 /// v1 `api/live-request/<key>/`: `{"live": false}` when nothing is in
 /// flight, else the sentence and chip.
 async fn live_request(State(s): State<Shared>, Path(key): Path<String>) -> impl IntoResponse {
@@ -1850,6 +1863,7 @@ pub fn router(state: Shared) -> Router {
         .route("/atomicdb/lite/", get(lite))
         .route("/atomicdb/milestones/", get(milestones))
         .route("/atomicdb/proofs/", get(proofs))
+        .route("/atomicdb/proof/{key}/open/", post(open_proof))
         .route("/atomicdb/proofs/{user}/", get(proofs))
         .route("/atomicdb/campaigns/", get(campaigns))
         .route("/atomicdb/notifications/", get(notifications))
@@ -2447,6 +2461,7 @@ mod tests {
             ("explore.js", include_str!("../assets/explore.js")),
             ("multiselect.js", include_str!("../assets/multiselect.js")),
             ("proof-upload.js", include_str!("../assets/proof-upload.js")),
+            ("proof-open.js", include_str!("../assets/proof-open.js")),
             ("line-sweep.js", include_str!("../assets/line-sweep.js")),
             ("conquest.js", include_str!("../assets/conquest.js")),
             ("prove-here.js", include_str!("../assets/prove-here.js")),

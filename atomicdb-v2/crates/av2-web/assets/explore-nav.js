@@ -115,6 +115,7 @@
     // it, or it never shows and "Request N selected" stays at 0.
     if (window.atomicdbMultiSelect) { window.atomicdbMultiSelect(); }
     if (window.atomicdbProofUpload) { window.atomicdbProofUpload(); }
+    if (window.atomicdbProofOpen) { window.atomicdbProofOpen(); }
     if (window.atomicdbLineSweep) { window.atomicdbLineSweep(); }
     if (window.atomicdbConquest) { window.atomicdbConquest(); }
     if (window.atomicdbProveHere) { window.atomicdbProveHere(); }

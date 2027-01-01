@@ -17,17 +17,20 @@ use super::http::{Req, Resp, obj};
 use super::public::{by_key, may_choose};
 use super::pyfmt::human;
 use crate::door::{DoorInput, DoorOutput, PreparedMove};
+use crate::maintenance::MaintInput;
+use crate::maintenance::proof_positions::{Part, Rows, seen_row};
 use crate::pipeline::{PipelineInput, PipelineOutput};
 use crate::site_door::{JUMP_INCOMPLETE, JUMP_REPETITION, JumpOut, ReadOnly, SiteMoves, SiteProvenLine, SiteRequest, SiteSeed};
 use crate::site_door::{SiteUnexplored, SiteVerify, walk_proven_line};
 use av2_model::key::Key;
-use av2_model::{GraphRead, PosId, Status};
+use av2_model::{BlobRef, GraphRead, PosId, Status};
 use av2_queue::consts::{QUEUE_FULL_RETRY_AFTER_SECONDS, SUBTREE_REQUEST_NODES, SUBTREE_SEARCH_NODES};
 use av2_queue::line_sweep::Goal;
 use av2_queue::{QueueState, RequestReq};
 use av2_view::json::Json;
 use av2_view::lineage::{PLAY_ROUTE_MAX_CHARS, PLAY_ROUTE_MAX_PLIES};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// `views.MULTI_REQUEST_CAP`.
 pub const MULTI_REQUEST_CAP: usize = 64;
@@ -1422,6 +1425,21 @@ fn child_navigation_state(
 
 // ------------------------------------------------------------ goto/<key>/<uci>/
 
+/// What an open proof says of a position that the tree does not have, or has
+/// open: the row that closes it (math_god, 31-Dec-2026).
+fn proof_row(st: &ApiState, fen: &str) -> Option<Part> {
+    let packs = st.packs.as_ref()?;
+    let key = Key::of_canonical_fen(fen).fingerprint();
+    if st.reader.read(|g| g.lookup(&key).is_some_and(|p| !g.core(p).is_open())) {
+        return None;
+    }
+    let (pack, seen) = packs.see(fen)?;
+    let row = seen_row(fen, &seen, pack.tablebases > 0)?;
+    let win = if pack.white_wins() { Status::WhiteWin } else { Status::BlackWin };
+    let rows = Arc::new(Rows(vec![row]));
+    Some(Part { win, rows, from: 0, to: 1, known: Vec::new(), proof: BlobRef(pack.proof), climbs: 1, root_margin: false })
+}
+
 /// `GET /atomicdb/goto/<key>/<uci>/` (`views.goto`): follow a move, making
 /// its node and edge when missing, and land on it with the route.
 fn goto(st: &ApiState, req: &Req, key: &str, uci: &str) -> Resp {
@@ -1471,9 +1489,14 @@ fn goto(st: &ApiState, req: &Req, key: &str, uci: &str) -> Resp {
         return Resp::error(500, "movegen");
     };
     let child_moves = av2_landing::link::prepare_moves(&child.fen).unwrap_or_default();
+    let solved = proof_row(st, &child.fen);
     let click = crate::landing::Door::Click { now: st.now(), parent: pos, mv, child, child_moves, parent_moves: Some(parent_moves) };
     if st.write(PipelineInput::Door(Box::new(click))).is_err() {
         return busy();
+    }
+    if let Some(part) = solved {
+        // A refusal leaves the position open: the next visit asks again.
+        let _ = st.write(PipelineInput::Maint(Box::new(MaintInput::ProofRows { now: st.now(), part })));
     }
     let (child_route, child_anchor) = child_navigation_state(st, active.as_deref(), current.as_ref(), route_ply, &child_key, uci);
     redirect(&explore_url(&child_key, child_route.as_deref(), child_anchor.as_deref()))

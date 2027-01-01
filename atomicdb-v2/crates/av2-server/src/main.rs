@@ -64,6 +64,7 @@
 //!   AV2_LEASE_BATCH=4                      (a worker that says it can hold them gets up to 4 searches of 8M nodes or less at once; off by default)
 //!   AV2_NEW_NET_ONLY=1                     (a worker whose engine has a net from before 27-Dec-2026 gets no search; off by default)
 //!   AV2_WORKER_PROVARI=10                  (after a search that ends with a win the site cannot check by itself, a worker that can gives provari this many seconds and sends the proof; off by default)
+//!   AV2_PROOF_CACHE_GB=10                  ("Open the proof": how large proof-cache/, next to the store, may get; off by default)
 //!   AV2_PROVE_WINS="60 20"                 (one lease in 20 brings a worker that can a shown win from prove-wins/list.txt, next to the store, and provari 60 seconds for it; off by default)
 //!   AV2_WALKED_ONE_PLY=0                   (a walked value climbs any number of plies, as v1; on by default)
 //!   AV2_REPLIES_SEARCHED=0                 (a Black position nobody searched is a floor even with every reply searched, as v1; on by default)
@@ -672,6 +673,53 @@ fn own_tables() -> Option<(Arc<av2_tb::sure::SureSet>, std::path::PathBuf)> {
         .clone()
 }
 
+/// The tables that a provari proof may end in, opened once, as the door of the
+/// proofs reads them (`api::proof`): Syzygy's and our own pawn tables.
+fn proof_tables() -> Option<Arc<av2_prepare::tb::ProofTables>> {
+    static TABLES: std::sync::OnceLock<Option<Arc<av2_prepare::tb::ProofTables>>> = std::sync::OnceLock::new();
+    TABLES
+        .get_or_init(|| {
+            let syzygy = av2_tb::Tablebases::open_list_with(&arg("--tb-paths")?, av2_tb::Access::Mmap);
+            let mut own = Vec::new();
+            for dir in std::env::var("AV2_PROVARI_OWN_TABLES").unwrap_or_default().split(';').map(str::trim).filter(|d| !d.is_empty()) {
+                match av2_tb::sure::SureSet::open(std::path::Path::new(dir)) {
+                    Ok(t) => own.push(t),
+                    Err(e) => eprintln!("error: the positions of proofs that end in our own tables wait: {dir}: {e}"),
+                }
+            }
+            Some(Arc::new(av2_prepare::tb::ProofTables { syzygy, own }))
+        })
+        .clone()
+}
+
+/// The proof cache (`av2_prepare::provari_walk::pack`; math_god,
+/// 31-Dec-2026), and the tables a proof may end in: `proof-cache/`, next to
+/// the store; off until AV2_PROOF_CACHE_GB says how large it may get.
+#[cfg(feature = "web")]
+#[allow(clippy::type_complexity)]
+fn proof_cache() -> Option<(Arc<av2_prepare::provari_walk::pack::Packs>, Option<Arc<av2_prepare::tb::ProofTables>>)> {
+    use av2_prepare::provari_walk::pack::Packs;
+    static CACHE: std::sync::OnceLock<Option<(Arc<Packs>, Option<Arc<av2_prepare::tb::ProofTables>>)>> = std::sync::OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            let gb: f64 = std::env::var("AV2_PROOF_CACHE_GB").ok()?.trim().parse().ok().filter(|g| *g > 0.0)?;
+            let dir = std::path::PathBuf::from(arg("--db")?).with_file_name("proof-cache");
+            // A walk counts a position met with two counters twice.
+            let most = 2 * av2_web::read::PROOF_OPENS_MOST as usize;
+            match Packs::new(&dir, (gb * 1e9) as u64, most) {
+                Ok(p) => {
+                    println!("av2-server: proof cache: up to {gb} GB in {}", dir.display());
+                    Some((Arc::new(p), proof_tables()))
+                }
+                Err(e) => {
+                    eprintln!("av2-server: no proof cache: {}: {e}", dir.display());
+                    None
+                }
+            }
+        })
+        .clone()
+}
+
 /// The server's own tables (TB-2.2, TB-2.3), memory-mapped and opened once:
 /// v1's ATOMICDB_TB_PATHS (`;`-separated) and ATOMICDB_TB_SERVER_MAX_MEN.
 /// The landings' preparers probe them, and the writer at the end of a line
@@ -806,19 +854,11 @@ fn start_maintenance(
     let cfg = m::proof_positions::Config { most: most.unwrap_or(cfg.most), at_once: 6, ..cfg };
     eprintln!("av2-server: a provari proof writes the positions the tree has and its longest line, out of up to {}", cfg.most);
     if cfg.most > 0 {
-        let tables = arg("--tb-paths").map(|p| av2_tb::Tablebases::open_list_with(&p, av2_tb::Access::Mmap));
-        let mut job = m::proof_positions::ProofPositions::new(cfg, tables);
+        let mut job = m::proof_positions::ProofPositions::new(cfg, proof_tables());
         let men = arg("--tb-server-max-men").and_then(|v| v.parse().ok()).unwrap_or(6);
         match av2_server::api::proof::released_checker(&|k| std::env::var(k).ok(), arg("--tb-paths").as_deref(), men) {
             Ok(c) => job.line = Some(Box::new(move |blob: &[u8]| c.line(blob, m::proof_positions::LINE_WALL))),
             Err(why) => eprintln!("av2-server: a proof too large to read writes nothing: {why}"),
-        }
-        // As the door of the proofs reads it (`api::proof`).
-        for dir in std::env::var("AV2_PROVARI_OWN_TABLES").unwrap_or_default().split(';').map(str::trim).filter(|d| !d.is_empty()) {
-            match av2_tb::sure::SureSet::open(std::path::Path::new(dir)) {
-                Ok(t) => job.own.push(t),
-                Err(e) => eprintln!("error: the positions of proofs that end in our own tables wait: {dir}: {e}"),
-            }
         }
         let every = Duration::from_secs(60);
         jobs.push(Job::new("proof_positions", Cadence::Every { first: every, every }, move |ctx| job.run(ctx)));
@@ -1539,6 +1579,9 @@ mod web {
             println!("av2-server: {} tables of endings on the site", endings.list.len());
             site = site.with_endings(endings);
         }
+        if let Some((packs, tables)) = super::proof_cache() {
+            site = site.with_proof_cache(packs, tables);
+        }
         // Notes on endgames (jean_heibig, 29-Dec-2026): `AV2_NOTES` names the
         // accounts whose notes come before all others; the file next to the
         // store, the positions "Next one" goes through.
@@ -1867,6 +1910,10 @@ mod api_main {
             }
         }
         // Shown wins that the workers' provari tries to prove (`api/wins.rs`):
+        #[cfg(feature = "web")]
+        {
+            st.packs = super::proof_cache().map(|(p, _)| p);
+        }
         // `prove-wins/`, next to the store; off until AV2_PROVE_WINS says for
         // how long and how often.
         if let Some(said) = std::env::var("AV2_PROVE_WINS").ok().and_then(|v| api::wins::parse(&v))

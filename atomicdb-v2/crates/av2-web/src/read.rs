@@ -296,6 +296,10 @@ pub struct ChildRow {
     /// The row's move is the board's arrow (v1 `m.uci == best_move`).
     #[serde(default)]
     pub arrow: bool,
+    /// An open proof says it, and the tree does not have the position after
+    /// it: no `key` ([`SiteRead::open_proof`]).
+    #[serde(default)]
+    pub outside: bool,
 }
 
 /// The words of a returning row's chip (v1 `views._returning_lines`).
@@ -432,6 +436,24 @@ pub struct ProofFile {
     pub bytes: u64,
     /// The positions it covers.
     pub positions: u64,
+    /// The site can open it, and it is not open now.
+    pub opens: bool,
+}
+
+/// The most positions with the winner to move that a proof reaches, for the
+/// site to open it (jean_heibig: "at least for small proof sizes under 1M"):
+/// all but one in 1,000.  Each costs about 25 microseconds, once.
+pub const PROOF_OPENS_MOST: u64 = 1_000_000;
+
+/// What became of opening a proof.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum ProofOpen {
+    /// Pages show the mates of all its positions.
+    Open,
+    /// It is being unpacked.
+    Soon,
+    /// It cannot be opened, and why.
+    No(&'static str),
 }
 
 /// The nearest position above with an uploaded proof that goes through this
@@ -1722,6 +1744,9 @@ pub trait SiteRead: Send + Sync {
     fn explorer(&self, key: &str, route: &[String]) -> Option<ExplorerView>;
     /// The moves from a solved position to mate; empty when it has no mate
     /// length.  `play` is the `?play=` that leads to it.
+    fn open_proof(&self, _key: &str) -> ProofOpen {
+        ProofOpen::No("There is no proof of this position.")
+    }
     fn mate_line(&self, _key: &str, _play: &str) -> Vec<LineStep> {
         vec![]
     }
