@@ -13,8 +13,9 @@
 //! Who may upload: any signed-in account (credentials in the form, as the
 //! other API doors, or the site's session with Django's CSRF token).
 //! Untrusted accounts run one check at a time and 10 minutes of checks an
-//! hour; trusted and staff accounts two and 40 minutes ([`Limits`]).  A
-//! rejected proof costs its time like an accepted one.  The server also runs at most
+//! hour; trusted and staff accounts two and 40 minutes ([`Limits`]).  The
+//! proofs of an account's workers have places of their own.  A rejected proof
+//! costs its time like an accepted one.  The server also runs at most
 //! [`ProvariDoor::max_running`] checks at once (each may take 120 s and
 //! 10 GB).
 //!
@@ -46,9 +47,12 @@ pub struct Limits {
 }
 pub const UNTRUSTED_LIMITS: Limits = Limits { at_once: 1, hour_ms: 10 * 60_000 };
 pub const TRUSTED_LIMITS: Limits = Limits { at_once: 2, hour_ms: 40 * 60_000 };
-/// The proofs of a machine that works through the list of shown wins
-/// (`--provari-only`): as many as it finds, with a place left for the others.
-const LIST_LIMITS: Limits = Limits { at_once: 2, hour_ms: u64::MAX };
+/// The proofs that the machines of a trusted account find, after a search or
+/// from the list of shown wins (`--provari-only`): as many as they find, with a
+/// place left for the others.  Until 1-Jan-2027 those after a search had the
+/// 40 minutes of the account's uploads: with provari 0.12 one account used them
+/// up in half an hour, and every proof after that was refused.
+const WORKER_LIMITS: Limits = Limits { at_once: 2, hour_ms: u64::MAX };
 /// The operator's files ([`admin_files`]) come one after the other, at the
 /// pace of whoever sends them.
 const OPERATOR_LIMITS: Limits = Limits { at_once: 1, hour_ms: u64::MAX };
@@ -62,6 +66,14 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(270);
 /// The most men of a proof's tables when they are ours: the header counts the
 /// men of the biggest table that a line ends in.
 const OWN_TABLES_MEN: u32 = 16;
+/// The limits of a proof: those of who sends it.
+fn limits_of(trusted: bool, worker: bool) -> Limits {
+    match (trusted, worker) {
+        (true, true) => WORKER_LIMITS,
+        (true, false) => TRUSTED_LIMITS,
+        (false, _) => UNTRUSTED_LIMITS,
+    }
+}
 /// What a check costs at least: the upload has a price beyond its check (the
 /// writer's part, the stored file), and this caps the number of uploads.
 const MIN_COST_MS: u64 = 1_000;
@@ -326,11 +338,7 @@ pub fn upload(st: &ApiState, req: &Req) -> Resp {
     let trusted = st.trusts(&user);
     let worker = f.get("worker") == Some("1");
     let list = trusted && worker && f.get("list") == Some("1");
-    let limits = match (list, trusted) {
-        (true, _) => LIST_LIMITS,
-        (_, true) => TRUSTED_LIMITS,
-        _ => UNTRUSTED_LIMITS,
-    };
+    let limits = limits_of(trusted, worker);
     let from = |account| Sender { account, worker, list, limits, ip: req.client_ip(), now: st.now(), wall: door.checker.limits.wall };
     if !trusted || worker {
         return check_and_apply(&door, &|i| st.write(i).map(|a| a.output), from(&user.username), &fen, blob);
@@ -384,6 +392,18 @@ struct Sender<'a> {
     wall: Duration,
 }
 
+impl Sender<'_> {
+    /// Whose places and hour the check takes: what an account's machines send
+    /// leaves those of its own uploads alone.
+    fn book(&self) -> String {
+        match (self.worker, self.list) {
+            (_, true) => format!("{} (list)", self.account),
+            (true, _) => format!("{} (workers)", self.account),
+            _ => self.account.to_string(),
+        }
+    }
+}
+
 /// Checks a proof of `fen` and hands the verdict to the writer: the same for
 /// an upload and for the operator's files ([`admin_files`]).
 fn check_and_apply(
@@ -402,7 +422,7 @@ fn check_and_apply(
     // turn between them.  So does a machine that only makes proofs, whose
     // places are its own: its other searches keep theirs.
     let mut waits = if from.worker && !from.list || from.account == OPERATOR { 0 } else { 50 };
-    let book = if from.list { format!("{} (list)", from.account) } else { from.account.to_string() };
+    let book = from.book();
     let slot = loop {
         match door.admit(&book, from.limits, now) {
             Ok(s) => break s,
@@ -516,7 +536,25 @@ mod tests {
         assert_eq!(room(UNTRUSTED_LIMITS, Duration::from_secs(120)), 5);
         assert_eq!(room(TRUSTED_LIMITS, Duration::from_secs(120)), 20);
         assert_eq!(room(OPERATOR_LIMITS, Duration::from_secs(120)), 10_000, "its own pace");
-        assert_eq!(room(LIST_LIMITS, Duration::from_secs(1)), 10_000, "a machine that only makes proofs");
+    }
+
+    /// 1-Jan-2027: one account's workers found 40 minutes of proofs in half an
+    /// hour, and the door refused the rest, and its uploads with them.
+    #[test]
+    fn the_workers_of_a_trusted_account_send_as_many_as_they_find() {
+        let second = Duration::from_secs(1);
+        assert_eq!(room(limits_of(true, true), second), 10_000);
+        assert_eq!(room(limits_of(true, false), second), 2_400, "the files of a person");
+        assert_eq!(room(limits_of(false, true), second), 600, "anyone can say that they are a worker");
+        let from = |worker, list| Sender { account: "eve", worker, list, limits: WORKER_LIMITS, ip: String::new(), now: 0, wall: second };
+        let books = [from(false, false), from(true, false), from(true, true)].map(|s| s.book());
+        assert_eq!(books, ["eve", "eve (workers)", "eve (list)"]);
+        let mut b = Book::default();
+        for _ in 0..2 {
+            b.admit(&books[1], WORKER_LIMITS, 0, 3).unwrap();
+        }
+        assert_eq!(b.admit(&books[1], WORKER_LIMITS, 0, 3).unwrap_err().status, 429, "two at a time");
+        b.admit(&books[0], TRUSTED_LIMITS, 0, 3).unwrap();
     }
 
     /// MoKy1978, 31-Dec-2026: a check may take longer than nginx waits.

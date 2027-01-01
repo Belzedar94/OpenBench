@@ -171,8 +171,9 @@ the loser to move counts as expanded only with every reply in the tree.
 - Any signed-in account may upload (decided by jean, 15-Dec); the check is
   the trust. Untrusted accounts: one check at a time and 10 minutes of
   checks an hour. Trusted and staff accounts (`trust.rs`): two at a time and
-  40 minutes an hour. A check costs at least one second, and a rejected proof
-  costs its time like an accepted one. (Until 23-Dec: 20 and 100 uploads an
+  40 minutes an hour; the proofs that their workers send (`worker=1`) have two
+  places of their own and no limit an hour (1-Jan-2027). A check costs at least
+  one second, and a rejected proof costs its time like an accepted one. (Until 23-Dec: 20 and 100 uploads an
   hour, which small proofs used up in minutes.)
 - Workers (`AV2_WORKER_PROVARI=<seconds>`, off by default; Max, 30-Dec-2026):
   after a search that ends with a win which the site cannot check by itself,
