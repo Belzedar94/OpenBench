@@ -373,7 +373,8 @@ CREATE INDEX IF NOT EXISTS notification_user ON notification(username, created);
 -- row per analysis, kept as history): `mate` (the position was solved),
 -- `eval` (it moved), `batch` (`count` analyses are done, no key),
 -- `single` (one analysis, for the accounts that want them) and `workers`
--- (`count` of its workers stopped; `status` is the name of the only one).
+-- (`count` of its computers stopped since the minute `before` and are still
+-- silent; `status` is the name of the only one).
 CREATE TABLE IF NOT EXISTS news (
     id       INTEGER PRIMARY KEY,
     username TEXT NOT NULL,
