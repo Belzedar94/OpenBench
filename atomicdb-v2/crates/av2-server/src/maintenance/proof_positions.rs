@@ -29,7 +29,9 @@
 //!
 //! [`Config::at_once`] proofs are written at a time: most of the time of a
 //! small one is spent waiting for the writer, and a large one must not hold
-//! up the rest (31-Dec-2026).
+//! up the rest (31-Dec-2026).  The workers find 150 large ones in ten minutes
+//! since provari 0.12 (1-Jan-2027), so several of those are written at a time
+//! too ([`MOST_AT_ONCE`]).
 //!
 //! A run cut by a restart leaves no receipt: the next one starts the proof
 //! again and finds the rows already there.  A proof that cannot be walked gets
@@ -75,8 +77,12 @@ pub const LINE_WALL: Duration = Duration::from_secs(1_800);
 /// Keys looked up per read of the tree.
 const LOOK: usize = 2_000;
 /// A proof with more positions than this says in the log that its walk starts
-/// and ends, and is written alone among the large ones (its memory).
+/// and ends.  Several are written at a time only while their positions fit in
+/// [`MOST_AT_ONCE`] and two threads are left for the small ones.
 const LARGE: u64 = 100_000;
+/// Positions that the large proofs being written may have together: what one
+/// of them may have alone ([`Config::walk`]), for the memory.
+const MOST_AT_ONCE: u64 = 4_000_000;
 /// How long a thread without a proof waits for the others.
 const IDLE: Duration = Duration::from_millis(200);
 
@@ -374,11 +380,10 @@ fn turn(payload: &Value) -> u8 {
     }
 }
 
-/// Whether the proof has more than [`LARGE`] positions, as far as the event
-/// says.
-fn large(payload: &Value) -> bool {
+/// The positions of the proof, as far as the event says (none: the most).
+fn size(payload: &Value) -> u64 {
     let n = |k: &str| payload.get(k).and_then(Value::as_u64);
-    n("positions").max(n("won_positions")).is_none_or(|n| n > LARGE)
+    n("positions").max(n("won_positions")).unwrap_or(MOST_AT_ONCE)
 }
 
 /// What the log says so far: each run reads only the events after the last
@@ -399,18 +404,20 @@ struct Book {
     failed: HashSet<u64>,
     /// Walks that started and did not end.
     started: HashMap<u64, i64>,
-    /// Being written now, and whether it is large.
-    busy: HashMap<u64, bool>,
+    /// Being written now, with their sizes.
+    busy: HashMap<u64, u64>,
     /// When the log was read.
     looked: Option<Instant>,
 }
 
 impl Book {
-    /// The proof to write now.
-    fn next(&self) -> Option<(u64, LoggedEvent)> {
-        let full = self.busy.values().any(|l| *l);
+    /// The proof to write now, by one of `threads`.
+    fn next(&self, threads: usize) -> Option<(u64, LoggedEvent)> {
+        let large: Vec<u64> = self.busy.values().copied().filter(|n| *n > LARGE).collect();
+        let most = threads.saturating_sub(2).max(1);
+        let fits = |n: u64| n <= LARGE || large.is_empty() || (large.len() < most && large.iter().sum::<u64>() + n <= MOST_AT_ONCE);
         let open = self.waiting.iter().filter(|(b, _)| !self.failed.contains(b) && !self.busy.contains_key(b));
-        let open = open.filter(|(_, e)| !(full && large(&e.payload)));
+        let open = open.filter(|(_, e)| fits(size(&e.payload)));
         let again = self.busy.keys().any(|b| self.old.contains(b));
         let open = open.filter(|(b, _)| !(again && self.old.contains(b)));
         open.min_by_key(|(b, e)| (self.old.contains(b), turn(&e.payload))).cloned()
@@ -511,7 +518,7 @@ impl ProofPositions {
                 book.update(log, ctx.host.now_ms(), self.line.is_some())?;
                 book.looked = Some(Instant::now());
             }
-            let Some((blob, e)) = book.next() else {
+            let Some((blob, e)) = book.next(self.cfg.at_once) else {
                 if book.busy.is_empty() {
                     return Ok(());
                 }
@@ -519,8 +526,8 @@ impl ProofPositions {
                 std::thread::sleep(IDLE);
                 continue;
             };
-            let large = large(&e.payload);
-            book.busy.insert(blob, large);
+            let size = size(&e.payload);
+            book.busy.insert(blob, size);
             let tries = book.started.get(&blob).copied().unwrap_or(0);
             drop(book);
             let _taken = Taken(self, blob);
@@ -530,7 +537,7 @@ impl ProofPositions {
             } else {
                 let is = |k: &str, v: Value| e.payload.get(k) == Some(&v);
                 let root_margin = is("outcome", json!("improved")) && !is("margin_proved", json!(true));
-                self.write(ctx, BlobRef(blob), root_margin, large)
+                self.write(ctx, BlobRef(blob), root_margin, size > LARGE)
             };
             let mut receipt = match write {
                 Ok(v) | Err(Stop::Never(v)) => v,
