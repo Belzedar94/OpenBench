@@ -5228,6 +5228,7 @@ span.line-go { opacity: .35; }
 .pos-actions .fen-here { order: 25; flex: 0 0 100%; }
 :root:not([data-fenbox]) .fen-here { display: none; }
 .pos-page .fenbox-here { width: 100%; margin: 0; }
+.pos-actions .act-main > #msmainnote { order: 10; }
 .act-main > .reqbtn, #play-best, #fen-open { padding: 11px 14px; border-radius: 8px; font-size: 14px; font-weight: 500; line-height: 1; white-space: nowrap; }
 .act-main > .reqbtn.main { margin-right: auto; padding: 11px 18px; font-size: 15px; font-weight: 500; }
 .act-main > .reqbtn.main:not(:disabled) { background: var(--accent); color: var(--accent-contrast); }
@@ -5403,6 +5404,8 @@ span.line-go { opacity: .35; }
   /* What most people press stays at hand. */
   .pos-actions .act-main { position: fixed; z-index: 20; right: 0; bottom: 0; left: 0; display: flex; gap: 8px; padding: 10px 12px calc(12px + env(safe-area-inset-bottom)); border-top: 1px solid var(--border); background: var(--surface-1); }
   .act-main > .reqbtn { padding: 15px 12px; }
+.pos-actions .act-main:has(> #msmainnote:not([hidden])) { flex-wrap: wrap; }
+.pos-actions .act-main > #msmainnote { order: 1; }
   .act-main > .reqbtn.main { flex: 1 1 auto; margin: 0; padding: 15px 10px; }
   #msbar.live { bottom: 74px; }
 }
