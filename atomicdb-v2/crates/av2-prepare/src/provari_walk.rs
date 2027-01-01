@@ -20,8 +20,14 @@ use shakmaty::fen::Fen;
 use shakmaty::variant::Atomic;
 use shakmaty::{CastlingMode, Color, EnPassantMode, KnownOutcome, Move, MoveList, Outcome, Position, PositionError, Role, Setup, Square};
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::io::Read;
+
+/// The positions are the keys, a hundred bytes and more each, and a large
+/// proof looks up millions of them: the standard hash took a tenth of the
+/// time (1-Jan-2027).
+type HashMap<K, V> = std::collections::HashMap<K, V, foldhash::fast::RandomState>;
+type HashSet<K> = std::collections::HashSet<K, foldhash::fast::RandomState>;
 
 /// The format's last 50-move counter of an open position.
 pub const LAST_COUNTER: u32 = 99;
@@ -324,10 +330,6 @@ impl Walker<'_> {
     }
 
     fn attacks(&mut self, pos: &Atomic, budget: u32) -> Result<Found, String> {
-        let legal = pos.legal_moves();
-        if game(pos, legal.len()) != Game::Open {
-            return Err(format!("{}: the game ends before the win", show(pos)));
-        }
         let counter = pos.halfmoves();
         if counter > LAST_COUNTER {
             return Err(format!("{}: past the 50-move limit", show(pos)));
@@ -341,8 +343,14 @@ impl Walker<'_> {
             let best = fits.min_by_key(|(_, s)| (s.length, Reverse(if self.images { s.holds } else { 0 })));
             best.map(|(_, s)| (s.length, s.holds))
         });
+        // The lines meet again at most positions: a known one is open, its
+        // moves need no second look.
         if let Some(found) = known {
             return Ok(found);
+        }
+        let legal = pos.legal_moves();
+        if game(pos, legal.len()) != Game::Open {
+            return Err(format!("{}: the game ends before the win", show(pos)));
         }
         if self.won >= self.most {
             return Err(format!("more than {} positions", self.most));
@@ -373,15 +381,16 @@ impl Walker<'_> {
             if self.won_at_once(&next, check) {
                 return Ok(Step { length: 1, holds: LAST_COUNTER, how: How::AtOnce, mv: Some(m) });
             }
-            moves.push((!check, number(m), m, next));
+            moves.push((!check, number(m), m));
         }
         // The checks first, each group by square number.
-        moves.sort_unstable_by_key(|(quiet, number, ..)| (*quiet, *number));
-        for (_, _, m, next) in moves.iter().take_while(|(quiet, ..)| !quiet) {
-            if let Some((length, holds)) = self.wins_in_two(next)?
+        moves.sort_unstable_by_key(|(quiet, number, _)| (*quiet, *number));
+        for &(_, _, m) in moves.iter().take_while(|(quiet, ..)| !quiet) {
+            let next = after(pos, m);
+            if let Some((length, holds)) = self.wins_in_two(&next)?
                 && length <= budget
             {
-                return Ok(Step { length, holds: through(next, holds), how: How::InTwo, mv: Some(*m) });
+                return Ok(Step { length, holds: through(&next, holds), how: How::InTwo, mv: Some(m) });
             }
         }
         let index = if moves.len() == 1 {
@@ -393,8 +402,9 @@ impl Walker<'_> {
         if index >= moves.len() {
             return Err(format!("{}: move {index} of {}", show(pos), moves.len()));
         }
-        let (_, _, m, next) = moves.swap_remove(index);
+        let m = moves[index].2;
         drop(moves);
+        let next = after(pos, m);
         let (length, holds) = self.defends(&next, budget - 1)?;
         Ok(Step { length: 1 + length, holds: through(&next, holds), how: How::Move, mv: Some(m) })
     }
@@ -475,8 +485,8 @@ pub fn walk(bytes: &[u8], probe: Option<Probe>, most: usize) -> Result<Walked, S
         images: h.images,
         indices: &indices,
         read: 0,
-        proven: HashMap::new(),
-        line: HashSet::new(),
+        proven: HashMap::default(),
+        line: HashSet::default(),
         won: 0,
         most: most as u64,
     };
@@ -524,7 +534,7 @@ impl Walked {
     /// the loser to move always has all of its replies.
     pub fn list(&self, most: usize) -> Listing {
         let mut l =
-            Lister { walked: self, at: HashMap::new(), queue: VecDeque::new(), out: Listing { complete: true, ..Listing::default() } };
+            Lister { walked: self, at: HashMap::default(), queue: VecDeque::new(), out: Listing { complete: true, ..Listing::default() } };
         let attacker = if self.attacker_white { Color::White } else { Color::Black };
         if self.root.turn() == attacker {
             l.winner(self.root.clone());
