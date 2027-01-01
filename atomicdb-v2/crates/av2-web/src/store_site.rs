@@ -1411,8 +1411,20 @@ impl StoreSite {
 
     /// Look up the lines `(key, route)` of a long list, several at a time, so
     /// that [`label_cached`](Self::label_cached) has them: one after another,
-    /// the 150 lines of a busy account took 11 to 15 s (30-Dec-2026).
+    /// the 150 lines of a busy account took 11 to 15 s (30-Dec-2026).  Nothing
+    /// starts for those it has: every page of a signed-in person asks for the
+    /// lines of the last notices.
     fn label_ahead(&self, lines: &[(&str, &str)]) {
+        let Ok(kept) = self.labels.lock() else { return };
+        let fresh = |key: &str, route: &str| {
+            let k = (key.to_string(), route.to_string(), "the start position".to_string());
+            kept.get(&k).is_some_and(|(at, _)| at.elapsed() < LABEL_TTL)
+        };
+        let lines: Vec<(&str, &str)> = lines.iter().copied().filter(|(key, route)| !fresh(key, route)).collect();
+        drop(kept);
+        if lines.is_empty() {
+            return;
+        }
         let next = std::sync::atomic::AtomicUsize::new(0);
         let work = || {
             while let Some((key, route)) = lines.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
@@ -2120,6 +2132,7 @@ impl SiteRead for StoreSite {
         use crate::read::PROOFS_A_PAGE;
         let Some(m) = &self.meta else { return self.rest(|f| f.proofs(user, sort, page)) };
         let events = m.proof_uploads(user, sort, page * PROOFS_A_PAGE, PROOFS_A_PAGE).unwrap_or_default();
+        self.label_ahead(&events.iter().filter_map(|(e, _)| Some((e.key.as_deref()?, ""))).collect::<Vec<_>>());
         let discreet = self.discreet_set();
         self.reader.read(|v| {
             events
@@ -2168,22 +2181,26 @@ impl SiteRead for StoreSite {
         let Some(m) = &self.meta else { return self.rest(|f| f.notices(user_id, username, limit)) };
         let Ok(n) = m.notices(username, limit) else { return Notices::default() };
         let now = now_ms() / 1000;
+        // A batch: the line its requests share, else its first one.
+        let shared: Vec<Option<String>> = n.rows.iter().map(|r| r.key.is_empty().then(|| route_end(&r.route)).flatten()).collect();
+        let places = n.rows.iter().zip(&shared).map(|(r, shared)| match shared {
+            Some(end) => (end.as_str(), r.route.as_str()),
+            None if r.key.is_empty() => (r.first.as_str(), ""),
+            None => (r.key.as_str(), r.route.as_str()),
+        });
+        let places: Vec<(&str, &str)> = places.collect();
+        self.label_ahead(&places.iter().copied().filter(|(at, _)| !at.is_empty()).collect::<Vec<_>>());
         let rows = self.reader.read(|v| {
             n.rows
                 .iter()
-                .map(|r| {
+                .zip(places.iter().zip(&shared))
+                .map(|(r, (&(at, route), shared))| {
                     let ago = crate::time::ago(r.created / 1000, now);
                     let what = notice_text(r);
-                    // A batch: the line its requests share, else its first one.
-                    let shared = if r.key.is_empty() { route_end(&r.route) } else { None };
-                    let (at, route) = match &shared {
-                        Some(end) => (end.as_str(), r.route.as_str()),
-                        None if r.key.is_empty() => (r.first.as_str(), ""),
-                        None => (r.key.as_str(), r.route.as_str()),
-                    };
                     if at.is_empty() {
                         let workers = r.kind == "workers";
-                        return Notice { what, ago, seen: r.seen, workers, update: workers && r.after.is_some_and(|a| a > 0), ..Default::default() };
+                        let update = workers && r.after.is_some_and(|a| a > 0);
+                        return Notice { what, ago, seen: r.seen, workers, update, ..Default::default() };
                     }
                     let l = self.label_cached(v, at, route, "the start position");
                     let what = if r.key.is_empty() && shared.is_none() { format!("{what} (this is the first)") } else { what };
