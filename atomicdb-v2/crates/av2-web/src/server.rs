@@ -3047,9 +3047,9 @@ mod tests {
         let anon = text(get(&app, "/atomicdb/", &[]).await).await;
         assert!(anon.contains("Sign in") && !anon.contains("bell-badge"), "the anonymous copy is untouched");
         let queue = text(get(&app, "/atomicdb/queue/", &cookie).await).await;
-        assert!(queue.contains(">Adopt 10<"), "adopt buttons for an account");
+        assert!(queue.contains(">Adopt 25<"), "adopt buttons for an account");
         let queue_anon = text(get(&app, "/atomicdb/queue/", &[]).await).await;
-        assert!(!queue_anon.contains(">Adopt 10<") && queue_anon.contains("to adopt a batch"));
+        assert!(!queue_anon.contains(">Adopt 25<") && queue_anon.contains("to adopt a batch"));
         let r = get(&app, "/atomicdb/notifications/", &cookie).await;
         assert_eq!(r.status(), StatusCode::OK);
         assert!(text(r).await.contains("notif-row unseen"));

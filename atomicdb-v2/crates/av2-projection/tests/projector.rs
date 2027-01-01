@@ -295,6 +295,39 @@ fn the_bell_tells_that_workers_stopped() {
     assert_eq!(rows(&p)[1..], [("alice".into(), "b".into(), 1, 0)]);
 }
 
+/// rhaxier, 1-Jan-2027: one computer that stops three times is one, and one
+/// that is back is none.
+#[test]
+fn a_computer_that_stops_again_is_still_one() {
+    const MIN: i64 = 60_000;
+    let mut p = Projector::in_memory(resolver()).unwrap();
+    let run = |p: &mut Projector, from: i64, to: i64, who: &[(&str, &str)]| {
+        for at in from..to {
+            let ping = Ping { threads: 1, last_seen: T0 + at * MIN, ..Default::default() };
+            let one = |(m, u): &(&str, &str)| Delta::Ping { machine: m.to_string(), user: u.to_string(), ping: ping.clone() };
+            apply_all(p, &[vec![queue(T0 + at * MIN, "heartbeat", who.iter().map(one).collect())]]);
+        }
+    };
+    let told = |p: &Projector| -> Vec<(String, String, i64)> {
+        let mut st = p.conn().prepare("SELECT username, status, count FROM news WHERE kind = 'workers' ORDER BY id").unwrap();
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().collect::<Result<_, _>>().unwrap()
+    };
+    let (a, b, c, other) = (("a#0", "alice"), ("b", "alice"), ("c", "alice"), ("z", "zoe"));
+    run(&mut p, 0, 40, &[a, b, c, other]);
+    for round in 0..3 {
+        let t = 40 + round * 60;
+        run(&mut p, t, t + 40, &[b, c, other]);
+        assert_eq!(told(&p), [("alice".into(), "a".into(), 1)], "round {round}");
+        run(&mut p, t + 40, t + 60, &[a, b, c, other]);
+    }
+    // Two others stop while it runs: the notice is about them.
+    run(&mut p, 220, 260, &[a, other]);
+    assert_eq!(told(&p), [("alice".into(), "".into(), 2)]);
+    // And it once more.
+    run(&mut p, 260, 300, &[other]);
+    assert_eq!(told(&p), [("alice".into(), "".into(), 3)]);
+}
+
 /// math_god, 31-Dec-2026: a worker with an old net gets no search, and the
 /// notice says what to do; not when another of them only stopped.  A Mac
 /// has no newer engine (Max).

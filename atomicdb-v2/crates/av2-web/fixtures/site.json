@@ -95,17 +95,17 @@
   "fleet_nodes_last_hour": 1310000000000,
   "backlog": [
    {
-    "name": "deep-wins",
-    "title": "Deep wins",
-    "about": "Searched twice, one side ahead by 25 pawns or more. Again at 512M, which takes 4 places.",
+    "name": "held-replies",
+    "title": "Replies that hold evals back",
+    "about": "Black replies nobody searched, on White's best lines.",
     "open": 11198,
     "held": 0,
     "adopted": 32399,
     "adopters": 8,
     "sizes": [
-     5,
-     10,
-     20
+     25,
+     50,
+     100
     ],
     "fully_adopted": false
    },
