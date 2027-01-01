@@ -114,23 +114,23 @@ pub fn share_bar(parts: Vec<(String, String, u64, bool)>) -> AnyView {
 
 /// One account: what matters in the row, the rest when it is opened.
 fn account(r: &QueueRow, mine: bool) -> impl IntoView + use<> {
-    let more = format!(
-        "{} started in the last hour \u{b7} {} running \u{b7} {} nodes asked for \u{b7} {} nodes searched in the last hour",
-        thousands(r.started),
-        thousands(r.running),
-        human(r.nodes),
-        human(r.served)
-    );
+    let more = format!("{} nodes asked for \u{b7} {} nodes searched in the last hour", human(r.nodes), human(r.served));
+    let count = |n: u64| if n == 0 { "\u{2013}".to_string() } else { thousands(n) };
     let share = if r.served == 0 { "\u{2013}".to_string() } else { format!("{:.1}%", r.share) };
+    let oldest = r.oldest_seconds.map(ago_text).unwrap_or_default();
+    // The columns that a phone has no room for.
+    let narrow = (!oldest.is_empty()).then(|| view! { <span class="queue-narrow">{format!(" \u{b7} oldest wait {oldest}")}</span> });
     view! {
         <details class=if mine { "queue-account mine" } else { "queue-account" }>
             <summary class="queue-row">
                 <span><a class="qline" href=page_of(&r.user)>{name_of(&r.user).to_string()}</a></span>
                 <span>{thousands(r.waiting)}</span>
+                <span>{count(r.running)}</span>
+                <span>{count(r.started)}</span>
                 <span>{share}</span>
-                <span class="dim">{r.oldest_seconds.map(ago_text).unwrap_or_default()}</span>
+                <span class="dim">{oldest}</span>
             </summary>
-            <p class="dim">{more}</p>
+            <p class="dim">{more}{narrow}</p>
         </details>
     }
 }
@@ -155,7 +155,14 @@ pub fn render(q: QueueView, user: Option<&User>, viewer: BacklogViewer, query: s
             });
             view! {
                 <div class="queue-accounts">
-                    <div class="queue-row queue-head"><span>"Account"</span><span>"Waiting"</span><span>"Last hour"</span><span>"Oldest wait"</span></div>
+                    <div class="queue-row queue-head">
+                        <span>"Account"</span>
+                        <span>"Waiting"</span>
+                        <span title="Searches that workers are doing at this moment">"Running"</span>
+                        <span title="Requests that workers started in the last hour">"Started in 1 h"</span>
+                        <span title="Part of all the nodes searched for requests in the last hour">"Nodes in 1 h"</span>
+                        <span>"Oldest wait"</span>
+                    </div>
                     {own.map(|r| account(r, true))}
                     {busy.iter().map(|r| account(r, false)).collect_view()}
                     {folded}
@@ -248,6 +255,13 @@ mod tests {
         assert!(own.contains("title=\"ana: 920 nodes, 92.0%\"") && own.contains("class=\"own\""), "{own}");
         assert!(!other.contains("class=\"own\""), "{other}");
         assert!(other.contains("1 more with nothing waiting") && other.find("1 more") < other.find(">eve<"), "{other}");
+        // seaside_cliff, 1-Jan-2027: what runs now and what started.
+        let ana = &other[other.find(">ana</a>").unwrap()..];
+        assert!(
+            ana.find("<span>900</span>") < ana.find("<span>6</span>") && ana.find("<span>6</span>") < ana.find("<span>300</span>"),
+            "{ana}"
+        );
+        assert!(ana.find("<span>300</span>") < ana.find("<span>92.0%</span>"), "{ana}");
         assert_eq!(done_in(&row("x", 5, 0, 0)), None);
         assert_eq!(done_in(&row("x", 0, 900, 0)).as_deref(), Some("1\u{a0}minute"));
     }

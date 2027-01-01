@@ -234,6 +234,7 @@ const PREPAINT: &str = r##"<script>
     var hide = (window.localStorage.getItem("atomicdb-hidecols") || "")
       .split(" ").filter(function (c) { return /^(state|pn|depth|wdl)$/.test(c); });
     if (hide.length) root.dataset.hidecols = hide.join(" ");
+    if (window.localStorage.getItem("atomicdb-howcol") === "1") root.dataset.howcol = "1";
   } catch (_error) {}
   try {
     var gone = (window.localStorage.getItem("atomicdb-hidebtns") || "")
@@ -403,6 +404,7 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
             <label><input type="checkbox" class="settings-col" value="pn" checked><span>Entropy or pn / dn</span></label>
             <label><input type="checkbox" class="settings-col" value="depth" checked><span>Depth</span></label>
             <label title="The bar under each move's eval"><input type="checkbox" class="settings-col" value="wdl" checked><span>Bars under evals</span></label>
+            <label title="For solved moves: a proof, a mate an engine found, its own moves, or a tablebase"><input type="checkbox" id="settings-how"><span>How it was solved</span></label>
           </div>
         </fieldset>
         <fieldset class="settings-row" title="The bar under each move's eval. Against the best move: the best move has a full bar, and a move 3 pawns behind it has half a bar">
@@ -630,6 +632,16 @@ const COLUMNS_SCRIPT: &str = r##"<script>
     });
   }
   apply(hidden());
+  var how = document.getElementById("settings-how");
+  if (how) how.checked = "howcol" in root.dataset;
+  if (how) how.addEventListener("change", function () {
+    if (how.checked) root.dataset.howcol = "1";
+    else delete root.dataset.howcol;
+    try {
+      if (how.checked) window.localStorage.setItem("atomicdb-howcol", "1");
+      else window.localStorage.removeItem("atomicdb-howcol");
+    } catch (_error) {}
+  });
   // seaside_cliff, 28-Dec-2026: which buttons stand under the board.
   var btns = document.querySelectorAll(".settings-btn");
   Array.prototype.forEach.call(btns, function (box) {

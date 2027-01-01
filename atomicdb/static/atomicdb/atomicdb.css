@@ -965,7 +965,7 @@ html[data-theme="light"] .theme-toggle .theme-toggle-moon {
 
 .queue-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 7rem 7rem 8rem;
+  grid-template-columns: minmax(0, 1fr) 5.5rem 5.5rem 7rem 7rem 7rem;
   gap: .75rem;
   align-items: center;
   min-height: 2.6rem;
@@ -978,8 +978,8 @@ html[data-theme="light"] .theme-toggle .theme-toggle-moon {
 .queue-account,
 .queue-idle { margin: 0; }
 .queue-account > summary { margin: 0; cursor: pointer; list-style: none; }
-.queue-row > :nth-child(2),
-.queue-row > :nth-child(3) { color: var(--ink); }
+.queue-row > :nth-child(n+2):nth-child(-n+5) { color: var(--ink); }
+.queue-narrow { display: none; }
 .queue-head > :nth-child(n) { color: var(--ink-muted); }
 .queue-account > summary::-webkit-details-marker { display: none; }
 .queue-account > summary:hover { background: var(--surface-hover); }
@@ -989,7 +989,9 @@ html[data-theme="light"] .theme-toggle .theme-toggle-moon {
 .queue-idle > summary:hover { color: var(--ink); }
 
 @media (max-width: 600px) {
-  .queue-row { grid-template-columns: minmax(0, 1fr) 4rem 4.2rem 5.2rem; gap: .5rem; padding: 0 .4rem; }
+  .queue-row { grid-template-columns: minmax(0, 1fr) 3.9rem 3.9rem 4.2rem; gap: .5rem; padding: 0 .4rem; }
+  .queue-row > :nth-child(n+5) { display: none; }
+  .queue-narrow { display: inline; }
 }
 
 .bell-line b {
