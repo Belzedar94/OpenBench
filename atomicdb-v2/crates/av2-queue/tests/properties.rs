@@ -378,7 +378,11 @@ fn lazy_order_equals_full_order() {
             let pref = Pref {
                 serve_order: [ServeOrder::Own, ServeOrder::Queue, ServeOrder::Others][(seed as usize + i) % 3],
                 mine_before_shared: seed % 2 == 0,
-                serve_for: if i % 2 == 0 { vec!["CAROL".into(), "anonymous".into()] } else { vec![] },
+                serve_for: match (i % 2, seed % 3) {
+                    (0, 0) => vec!["CAROL".into(), "House".into()],
+                    (0, _) => vec!["CAROL".into(), "anonymous".into()],
+                    _ => vec![],
+                },
                 ..Default::default()
             };
             h.q.import_pref(worker, pref);
