@@ -66,10 +66,14 @@ fn tables_of_eight_and_nine_men_close_their_positions() {
 fn the_walk_of_a_proof_reads_our_tables_as_provari_does() {
     let dir = std::env::temp_dir().join(format!("av2-own-walk-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    for name in ["KPPPvKPP_abh-ab", "KNPPvKPP_ah-ab"] {
-        // White wins all of them.
-        std::fs::write(dir.join(format!("{name}.sure")), vec![0xff; 6usize.pow(name.matches('P').count() as u32) << 10]).unwrap();
-    }
+    // White wins all of the first; of the second, with its pawns at home: one
+    // man more, and 64 times as many bits for a place of the pawns.
+    std::fs::write(dir.join("KPPPvKPP_abh-ab.sure"), vec![0xff; 6usize.pow(5) << 10]).unwrap();
+    let mut f = std::fs::File::create(dir.join("KNPPvKPP_ah-ab.sure")).unwrap();
+    f.set_len(6u64.pow(4) << 16).unwrap();
+    f.seek(SeekFrom::Start((5 * (6u64.pow(2) + 6u64.pow(3))) << 16)).unwrap();
+    f.write_all(&[0xff; 1 << 16]).unwrap();
+    drop(f);
     let own = [SureSet::open(&dir).unwrap()];
     let none = Tablebases::open_list_with("", av2_tb::Access::Mmap);
     let say = |fen: &str| proof_verdict(&none, &own, fen, 16);
