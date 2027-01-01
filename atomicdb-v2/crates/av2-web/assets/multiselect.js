@@ -74,11 +74,28 @@ window.atomicdbMultiSelect = function () {
             label: pick.options[pick.selectedIndex].textContent};
   }
   if (pick) {
-    // Every position starts at the default (jean_heibig, 31-Dec-2026): while
-    // the choice was remembered, one 2B picked long ago went out with every
-    // later click, for up to 64 moves.
+    // The browser keeps a choice of up to 128M for the next positions: the
+    // default can be 512M for a move searched before, and a small choice
+    // guards against that (cz_eclipsia, 1-Jan-2027).  A deeper one counts for
+    // this position only: while it was kept too, one 2B picked long ago went
+    // out with every later click, for up to 64 moves (jean_heibig,
+    // 31-Dec-2026).
+    const PICK_KEY = 'atomicdb-msdepth';
+    const KEPT_MOST = 128000000;
     pick.value = '';
-    pick.addEventListener('change', refresh);
+    try {
+      const kept = localStorage.getItem(PICK_KEY) || '';
+      if (Number(kept) <= KEPT_MOST
+          && Array.from(pick.options).some(o => o.value === kept)) {
+        pick.value = kept;
+      }
+    } catch (_e) { /* not kept */ }
+    pick.addEventListener('change', function () {
+      if (Number(pick.value) <= KEPT_MOST) {
+        try { localStorage.setItem(PICK_KEY, pick.value); } catch (_e) { /* not kept */ }
+      }
+      refresh();
+    });
   }
   function shown(box) {
     const row = box.closest('tr');
