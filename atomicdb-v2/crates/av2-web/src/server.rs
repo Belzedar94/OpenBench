@@ -2578,13 +2578,17 @@ mod tests {
                 .await;
         assert_eq!(r.status(), StatusCode::BAD_REQUEST);
         // Subscribe without a size: the backlog's middle size.
-        let r = post_form(&app, "/atomicdb/queue/subscribe/", &format!("csrfmiddlewaretoken={tok}&backlog=deep-wins"), &ok).await;
-        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/queue/?sub=subscribed&backlog=deep-wins#backlog");
-        assert!(w.log.lock().unwrap().last().unwrap().contains("Subscribe { backlog: \"deep-wins\", size: 10 }"));
-        let r =
-            post_form(&app, "/atomicdb/queue/subscribe/", &format!("csrfmiddlewaretoken={tok}&backlog=deep-wins&action=unsubscribe"), &ok)
-                .await;
-        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/queue/?sub=unsubscribed&backlog=deep-wins#backlog");
+        let r = post_form(&app, "/atomicdb/queue/subscribe/", &format!("csrfmiddlewaretoken={tok}&backlog=held-replies"), &ok).await;
+        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/queue/?sub=subscribed&backlog=held-replies#backlog");
+        assert!(w.log.lock().unwrap().last().unwrap().contains("Subscribe { backlog: \"held-replies\", size: 50 }"));
+        let r = post_form(
+            &app,
+            "/atomicdb/queue/subscribe/",
+            &format!("csrfmiddlewaretoken={tok}&backlog=held-replies&action=unsubscribe"),
+            &ok,
+        )
+        .await;
+        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/queue/?sub=unsubscribed&backlog=held-replies#backlog");
         // Anonymous: the login, or 401 JSON.
         let anon = format!("csrftoken={tok}");
         let anon = [("cookie", anon.as_str()), ("origin", "https://example.org")];
