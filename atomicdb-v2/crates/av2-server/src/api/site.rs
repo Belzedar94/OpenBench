@@ -31,8 +31,6 @@ use std::collections::HashMap;
 
 /// `views.MULTI_REQUEST_CAP`.
 pub const MULTI_REQUEST_CAP: usize = 64;
-/// The deepest search for several moves at once (av2-web's constant of the same name).
-pub const MULTI_REQUEST_NODES: u64 = 512_000_000;
 /// `views.OPENING_QUERY_MAX_CHARS`, `OPENING_RESULTS_MAX`.
 pub const OPENING_QUERY_MAX_CHARS: usize = 80;
 pub const OPENING_RESULTS_MAX: usize = 40;
@@ -903,10 +901,6 @@ fn request_moves(st: &ApiState, req: &Req, key: &str) -> Resp {
     }
     if wanted.len() > MULTI_REQUEST_CAP && !every_move {
         return json(400, vec![("status", Json::str("too-many")), ("cap", Json::Int(MULTI_REQUEST_CAP as i64))]);
-    }
-    // A page from before the menu lost its 2B still sends it.
-    if wanted.len() > 1 && chosen.is_some_and(|n| n > MULTI_REQUEST_NODES) {
-        return status_only(400, "bad-budget");
     }
     let raw_route = f.str("route").trim().to_string();
     let explicit =

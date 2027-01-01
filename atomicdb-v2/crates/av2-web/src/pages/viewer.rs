@@ -23,10 +23,6 @@ pub const SMALL: u64 = 8_000_000;
 pub const SUBTREE_REQUEST_NODES: u64 = 10_000_000_000;
 /// v1 `views.MULTI_REQUEST_CAP`.
 pub const MULTI_REQUEST_CAP: u32 = 64;
-/// The deepest search several moves can be asked for at once (math_god,
-/// 31-Dec-2026): the menu remembers its choice, and 64 searches of 2B in one
-/// click were never meant.  2B is asked for on a position's own page.
-pub const MULTI_REQUEST_NODES: u64 = 512_000_000;
 
 /// v1 `depth.short_nodes`.
 pub fn short_nodes(n: u64) -> String {
@@ -133,7 +129,7 @@ pub fn receipt(text: &str, undo: Option<&str>, back: &str) -> AnyView {
 /// hidden until `multiselect.js` finds a box to tick.  `solved`: shown only in a browser with "Tick moves: Always".
 pub fn multi_bar(key: &str, fen: &str, viewer: Option<&ViewerExplorer>, solved: bool) -> AnyView {
     let rungs = viewer.filter(|v| v.may_choose).map(|v| {
-        let options = v.small.then_some(SMALL).into_iter().chain(LADDER).filter(|&n| n <= MULTI_REQUEST_NODES).map(|n| view! { <option value=n.to_string()>{short_nodes(n)}</option> }).collect_view();
+        let options = v.small.then_some(SMALL).into_iter().chain(LADDER).map(|n| view! { <option value=n.to_string()>{short_nodes(n)}</option> }).collect_view();
         view! {
             <span class="pvlinechoice"><label class="pvlinelab" for="msdepth">"depth"</label>
                 <select id="msdepth" class="pvline" autocomplete="off"
@@ -201,8 +197,7 @@ mod tests {
         let d8 = depth_props(&many, true, 78).unwrap();
         assert_eq!((d8.rungs.len(), d8.start, d8.rungs[0].nodes, d8.default_label.as_str()), (6, 1, 8_000_000, "64.0M"));
         assert_eq!((d8.title(0).as_str(), d8.title(1).as_str()), ("8.0M nodes", "64.0M nodes"));
-        let bar = multi_bar("k", "f", Some(&many), false).to_html();
-        assert!(bar.contains("<option value=\"8000000\">8M<") && bar.contains(">512M<") && !bar.contains("2B"));
+        assert!(multi_bar("k", "f", Some(&many), false).to_html().contains("<option value=\"8000000\">8M<"));
         many.completed_max = Some(8_000_000);
         let d8 = depth_props(&many, true, 78).unwrap();
         assert_eq!((d8.rungs.len(), d8.start, d8.rungs[0].nodes), (5, 0, 64_000_000), "searched at 8M");
