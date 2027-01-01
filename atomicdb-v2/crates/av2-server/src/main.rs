@@ -803,7 +803,7 @@ fn start_maintenance(
     // most looked up of a proof, counted with the winner to move; 0 is off.
     let most = std::env::var("AV2_PROOF_POSITIONS").ok().and_then(|v| v.trim().parse().ok());
     let cfg = m::proof_positions::Config::default();
-    let cfg = m::proof_positions::Config { most: most.unwrap_or(cfg.most), at_once: 4, ..cfg };
+    let cfg = m::proof_positions::Config { most: most.unwrap_or(cfg.most), at_once: 6, ..cfg };
     eprintln!("av2-server: a provari proof writes the positions the tree has and its longest line, out of up to {}", cfg.most);
     if cfg.most > 0 {
         let tables = arg("--tb-paths").map(|p| av2_tb::Tablebases::open_list_with(&p, av2_tb::Access::Mmap));
