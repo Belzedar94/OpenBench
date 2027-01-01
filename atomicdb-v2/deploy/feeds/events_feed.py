@@ -54,11 +54,15 @@ CLUB_FLOOR = 10 ** 12
 # record is the best eval for the side that stands better: the highest one
 # above 0, the lowest one below it (27-Dec-2026).  It counts from
 # the first run on.  1.Nf3, 1.Nh3 and 1.e3 are left out: the start position's
-# record (section 1b) and the replies followed here cover them.
-# The evals before the rules of 23-Dec-2026 do not compare.
+# record and the replies followed here cover them.
 API = os.environ.get('EVENTS_API', 'http://127.0.0.1:8090/atomicdb/api/query')
 OPENING_STEP = 25              # centipawns above the last announced record
+# All of them count again from this day: the evals of the net of 27-Dec-2026
+# are lower, so none of the old records could fall (seaside_cliff).
+RECORDS_FROM = '2027-01-01'
 OPENINGS = (
+    ('Start position',
+     'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'),
     ('Nf3 e4',
      'rnbqkbnr/ppppp1pp/5p2/8/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 0 1'),
     ('Nf3 e3',
@@ -278,6 +282,13 @@ def renamed(sealed):
     return {RENAMED.get(name, name): row for name, row in sealed.items()}
 
 
+def saved_records(state):
+    """The saved records, if they count from RECORDS_FROM; else none."""
+    if state.get('records_from') != RECORDS_FROM:
+        return {}
+    return renamed(state.get('openings', {}))
+
+
 def opening_records(values, sealed, today):
     """``(sealed, rose)``: ``sealed`` is ``{name: {'best', 'at', 'low',
     'low_at', 'last'}}``, the highest and the lowest value with their days;
@@ -403,43 +414,14 @@ def main():
                         budget -= 1
                     record_mate = max(record_mate, mate_in)
 
-    # ---------- 1b) the start position's record (Torom, 1-Nov-2026)
-    row = conn.execute("SELECT best_value, best_status, best_at "
-                       "FROM root_extreme WHERE key = ?",
-                       (m.START_KEY,)).fetchone()
-    if row is not None:
-        best_value, best_status, best_at = row
-        announced = state.get('start_best')
-        rose = announced is not None and best_value > announced
-        if rose and budget > 0:
-            send('record',
-                 'New record for the start position: %s'
-                 % m.value_text(best_value, best_status),
-                 'Up from %s, the record since %s UTC. The roots page has the '
-                 'history.' % (m.value_text(announced,
-                                            state.get('start_best_status',
-                                                      'UNKNOWN')),
-                               state.get('start_best_at', '?')),
-                 m.SITE + '/atomicdb/roots/')
-            budget -= 1
-            seal = True
-        elif rose:
-            seal = False      # no room left this run: the next one announces it
-        else:
-            seal = best_value != announced
-        if seal:
-            state['start_best'] = best_value
-            state['start_best_status'] = best_status
-            state['start_best_at'] = utc(best_at).strftime('%Y-%m-%d %H:%M')
-
-    # ---------- 1c) records of the followed openings (seaside_cliff,
-    # 24-Dec-2026), one message for all that rose.  Errors here never stop
-    # the rest of the feed.
+    # ---------- 1b) records of the start position (Torom, 1-Nov-2026) and of
+    # the followed openings (seaside_cliff, 24-Dec-2026), one message for all
+    # that rose.  Errors here never stop the rest of the feed.
     try:
         values, solved = opening_values()
         today = utc(now).strftime('%Y-%m-%d')
         sealed, rose = opening_records(
-            values, renamed(state.get('openings', {})), today)
+            values, saved_records(state), today)
         # A solved one leaves the list; section 1 announces it by its name
         # when the position has one.
         for name, (status, key) in solved.items():
@@ -466,7 +448,7 @@ def main():
                 field, day = (('best', 'at') if value > 0
                               else ('low', 'low_at'))
                 sealed[name].update({field: old, day: at})
-        state['openings'] = sealed
+        state['openings'], state['records_from'] = sealed, RECORDS_FROM
     except Exception as exc:
         print('aperturas: error %r' % (exc,))
 
