@@ -199,7 +199,14 @@ public:
   template<typename T, typename std::enable_if<std::is_integral<T>::value || std::is_enum<T>::value, int>::type = 0>
   FenOut& operator<<(T v) {
     // An unscoped enum is promoted as ostream would promote it.
-    s += std::to_string(+v);
+    const auto n = +v;
+    // The runs of empty squares and most counters have one digit: to_string
+    // goes through vsnprintf with the musl toolchain (1-Jan-2027: a fifth of
+    // the time of a mate proof).
+    if (n >= 0 && n <= 9)
+        s.push_back(char('0' + int(n)));
+    else
+        s += std::to_string(n);
     return *this;
   }
   // Position::fen calls it once, in its return statement: the text is moved
