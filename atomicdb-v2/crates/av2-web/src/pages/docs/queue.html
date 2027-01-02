@@ -144,6 +144,12 @@ the settings (the cog at the top of the page) and set <strong>Tick
 moves</strong> to <strong>Always</strong>. Then you can request every move that
 is not solved itself, for both sides. The setting is kept in your browser.</p>
 
+<p>If you may pick a depth, the settings also have <strong>When I play a
+move</strong>, off by default. With <strong>Search all new moves</strong>, each
+move you play in the explorer sends every move of the new position that no
+engine has searched to your queue, as first searches. The evals appear as they
+arrive.</p>
+
 <p>To tick every move that the table shows, press <kbd>Ctrl</kbd>+<kbd>A</kbd>
 (<kbd>Cmd</kbd>+<kbd>A</kbd> on a Mac).</p>
 
@@ -230,9 +236,9 @@ when replies are missing from the tree.</p>
 
 <h3 id="lists">Lists of useful searches</h3>
 <p>The <a href="/atomicdb/queue/#backlog">Community backlog</a> on the queue
-page is a set of lists of positions that need one more search: Clear wins, Deep
-wins and others. Each list says what is on it and how deep it searches. You
-need an account to take positions from a list.</p>
+page is a set of lists of positions that need a search. Each list says what is
+on it and how deep it searches. You need an account to take positions from a
+list.</p>
 <ul>
 <li><strong>Adopt</strong> puts a batch of the list in your own queue. From
   then on they are ordinary requests of yours: your workers take them first,
@@ -326,7 +332,9 @@ line per choice; here is what each does.</p>
 <li><strong>Share my workers with</strong>: account names, comma separated.
   Their requests count like yours with Mine first, come right after yours with
   Mine, then shared, and go before everyone with Others first. Write <code>anonymous</code> for requests made without an
-  account.</li>
+  account, and <code>house</code> for the server's own work, like the main
+  lines and the leftover replies: with Mine, then shared, your workers take
+  your requests, then that, then everyone else's.</li>
 <li><strong>With no request to take, explore</strong>: when none of the
   requests above is waiting, your workers take this campaign's positions
   before the server's other exploration work. With no campaign, or once it

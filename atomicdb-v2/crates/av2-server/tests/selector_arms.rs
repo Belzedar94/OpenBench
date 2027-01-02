@@ -107,6 +107,23 @@ fn writer(dir: &std::path::Path) -> (Arc<Service<PipelineInput, PipelineOutput>>
     (svc, Arms::new(ArmSources { reader: Some(reader), queue: Some(look), ..Default::default() }))
 }
 
+/// The queue's read copy, once it holds the debt tasks just made: the room and
+/// the positions taken.  The writer answers first and refreshes the copy after
+/// that, so on a busy machine an answer says nothing about the copy yet
+/// (30-Dec-2026).
+fn copied(arms: &Arms) -> (usize, BTreeSet<u64>) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let mut look = None;
+        (arms.sources.queue.as_ref().unwrap())(&mut |q| look = Some(q.debt_room()));
+        let (room, taken) = look.unwrap();
+        if !taken.is_empty() || std::time::Instant::now() > until {
+            return (room, taken);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 #[test]
 fn the_debt_step_mints_once_per_position_through_the_writer() {
     let d = tempfile::tempdir().unwrap();
@@ -121,9 +138,7 @@ fn the_debt_step_mints_once_per_position_through_the_writer() {
     // The queue now holds them: room 496, the four positions taken.
     std::thread::sleep(std::time::Duration::from_millis(1_200));
     svc.submit_wait(PipelineInput::Queue(Box::new(Input::Purchases { now: T0 + 1 }))).unwrap();
-    let mut look = None;
-    (arms.sources.queue.as_ref().unwrap())(&mut |q| look = Some(q.debt_room()));
-    let (room, taken) = look.unwrap();
+    let (room, taken) = copied(&arms);
     assert_eq!(room, av2_queue::consts::DEBT_QUEUE_CAP - 4);
     assert_eq!(taken, [2, 5, 7, 9].into());
     // The next pass finds nothing new: no input, nothing minted.
@@ -160,6 +175,7 @@ fn a_full_debt_arm_reads_nothing_and_says_so() {
     // The copy catches up (the API's flusher does this in production).
     std::thread::sleep(std::time::Duration::from_millis(1_200));
     svc.submit_wait(PipelineInput::Queue(Box::new(Input::Purchases { now: T0 + 1 }))).unwrap();
+    assert_eq!(copied(&arms).0, 0);
     let scanned = stats.debt_scanned.load(std::sync::atomic::Ordering::Relaxed);
     let (done, _) = pass_with(&svc, &cfg, &stats, &mut arms, T0 + 120_000);
     assert_eq!(done.iter().find(|s| s.0 == "debt"), Some(&("debt", 0)));

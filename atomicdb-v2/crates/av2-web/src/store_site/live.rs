@@ -76,8 +76,8 @@ const NEW_NET_AT: i64 = 1_798_404_720;
 /// When the old evals began to count divided by 1.2, and the record from the
 /// new net until then with them divided: from the hourly main lines, by the
 /// net that gave the eval at the end of each.  `None`: no second line.
-const DIVIDED_SINCE: Option<i64> = None;
-const DIVIDED_BEFORE: [(i64, i32); 0] = [];
+const DIVIDED_SINCE: Option<i64> = Some(1_798_711_200);
+const DIVIDED_BEFORE: [(i64, i32); 2] = [(1_798_401_600, 961), (1_798_408_800, 1141)];
 const PLAY_LINK_MAX_PLIES: usize = av2_view::lineage::PLAY_ROUTE_MAX_PLIES;
 const _: () = assert!(PLAY_LINK_MAX_PLIES == crate::pages::roots::PLAY_LINK_MAX_PLIES);
 const HISTORY_DAYS: u32 = 30;
@@ -108,13 +108,24 @@ impl<T: Send + Sync + 'static> Snap<T> {
     /// background thread rebuilds it; without one, `required` measures it
     /// inline and otherwise the caller gets `None` until the thread is done.
     /// `background = false` (tests) measures every miss inline.
-    fn get(&self, fresh: Duration, required: bool, background: bool, build: impl FnOnce() -> T + Send + 'static) -> Option<Arc<T>> {
+    pub(super) fn get(
+        &self,
+        fresh: Duration,
+        required: bool,
+        background: bool,
+        build: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<Arc<T>> {
         self.get_within(fresh, Duration::MAX, required, background, build)
+    }
+
+    /// The value as it is, whatever its age.
+    pub(super) fn peek(&self) -> Option<Arc<T>> {
+        self.slot.lock().ok().and_then(|s| s.as_ref().map(|(_, v)| v.clone()))
     }
 
     /// [`Snap::get`], but a value older than `oldest` is not served: it counts
     /// as missing.
-    fn get_within(
+    pub(super) fn get_within(
         &self,
         fresh: Duration,
         oldest: Duration,
@@ -299,6 +310,7 @@ pub(super) struct Live {
     attribution: Snap<Option<av2_projection::query::Attribution>>,
     reach: Snap<HashMap<u64, ReachRow>>,
     roots: Snap<RootsView>,
+    pub(super) notes: Snap<super::notes::Said>,
 }
 
 /// One catalogue entry in catalogue order (`roots._catalogue_rows`).

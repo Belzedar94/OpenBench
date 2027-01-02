@@ -6,7 +6,7 @@
 use av2_model::{GraphRead, PosId};
 use av2_proof::rebuild::{Scope, rebuild};
 use av2_server::pipeline::{PipelineInput, PipelineOutput, PipelineRules};
-use av2_server::proof_rebuild::{LiveGraph, SharedRebuild, save, spawn};
+use av2_server::proof_rebuild::{Built, LiveGraph, SharedRebuild, save, spawn};
 use av2_server::{Service, ServiceConfig};
 use av2_store::{Config, Store};
 use std::sync::Arc;
@@ -147,6 +147,52 @@ fn a_stop_in_order_keeps_the_tables_for_the_next_start() {
     land(&svc, 260, 262);
     let (live, fresh) = compare(&svc, &proofs);
     assert_eq!(live, fresh);
+}
+
+/// While the saved tables are read, a batch leaves the empty ones alone: the
+/// first batch after a start spent 50 s on them (30-Dec-2026).  It is replayed
+/// on the tables that were read.
+#[test]
+fn a_batch_waits_for_the_saved_tables() {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("proof-table.bin");
+    drop(Store::create(d.path(), cfg(1 << 16)).unwrap());
+    let (svc, proofs, slot) = start_on(d.path(), &file);
+    assert!(!slot.lock().unwrap().reading, "no file: calculated");
+    land(&svc, 1, 200);
+    assert!(svc.stop_writer(Duration::from_secs(20)));
+    save(&file, &svc.reader(), &proofs, &slot).unwrap();
+    drop(svc);
+
+    let slot: SharedRebuild = Default::default();
+    {
+        let mut s = slot.lock().unwrap();
+        (s.collecting, s.reading) = (Some(Vec::new()), true);
+    }
+    let mut rules = PipelineRules::with_defaults(PosId(0));
+    rules.rebuild = Some(slot.clone());
+    let proofs = rules.proofs.clone();
+    let svc: Svc = Service::start(Store::open(d.path(), cfg(1 << 16)).unwrap(), rules, ServiceConfig::default()).unwrap();
+    land(&svc, 200, 230);
+    let kept = |n: usize| slot.lock().unwrap().collecting.as_ref().is_some_and(|c| c.iter().map(|b| b.0.len()).sum::<usize>() >= n);
+    let t = Instant::now();
+    while !kept(30) && t.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(kept(30), "every landing is kept for later");
+    assert!(proofs.read().unwrap().table(1).unwrap().is_empty(), "and the empty table stays empty");
+
+    let (_, tables) = av2_proof::saved::read(std::fs::File::open(&file).unwrap()).unwrap();
+    let built = tables.into_iter().map(|(campaign, table)| Built { campaign, table, report: Default::default(), secs: 0.0 });
+    {
+        let mut s = slot.lock().unwrap();
+        (s.ready, s.reading) = (Some(built.collect()), false);
+    }
+    land(&svc, 230, 231);
+    let (live, fresh) = compare(&svc, &proofs);
+    assert!(live.1 > 0);
+    assert_eq!(live, fresh, "as if they had been there from the start");
+    drop(svc.shutdown());
 }
 
 /// Rates for the production estimate (`-- --ignored --nocapture`): a store of

@@ -173,7 +173,24 @@ jobs/s, every `PreparedLanding` identical to the uncached run); a second pass
 of the same landings answers all 180 proofs from the cache (8,157 jobs/s,
 proof jobs p99 2.3 ms, all 374 identical again).
 
-## 4. Not done / to decide
+## 4. Text again (1-Jan-2027)
+
+On the server the landing threads took 5 of its 12 processor threads, half of
+it in these proofs, and most of that in reading and writing FENs.  Now:
+
+- `av2fsf_children` makes and takes back every move on one position; it set up
+  the parent from its FEN once per child before;
+- `av2fsf_has_legal_move` stops at the first legal move, for the questions
+  that need no count (`terminal_status`, the proof's leaves);
+- `Node::compute` reads each child's text once, and `FenOut` writes one digit
+  without `vsnprintf` (musl's `std::to_string`).
+
+270 proofs under four budgets: the same verdicts, runs, positions and steps
+left, 29 s of processor time instead of 104 s (33 to 6 microseconds a step).
+396,788 real positions have the same 7,030,011 children, byte for byte
+(`examples/children_dump.rs`).
+
+## 5. Not done / to decide
 
 - The allocator of `av2-server`'s binaries (mimalloc or not) matters only
   past 8 preparer threads on the tower; on production's musl build it is

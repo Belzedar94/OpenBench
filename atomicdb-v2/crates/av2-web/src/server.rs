@@ -34,7 +34,7 @@ use crate::pages::{
     self, Page,
     shell::{Assets, Identity, Rendered, User},
 };
-use crate::read::{PageKind, SiteRead};
+use crate::read::{PageKind, ProofOpen, SiteRead};
 use crate::write::{MetaWrite, QueueAnswer, QueueWrite, SiteWrite, WriteError};
 use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, State};
@@ -496,6 +496,8 @@ fn render_explore_with(
             let viewer = pages::explore::Viewer {
                 v: s.site.viewer(k, &u.username, u.is_staff),
                 receipt: pages::contributor::queue_receipt(&r.query, true),
+                name: u.username.clone(),
+                staff: u.is_staff,
             };
             (pages::explore::render_full(e, route, Some(&viewer), answers), StatusCode::OK)
         }
@@ -1193,19 +1195,28 @@ async fn map_data(State(s): State<Shared>, Path(key): Path<String>, Query(q): Qu
     r
 }
 
+/// The moves to mate from a solved position as links, for the phone app;
+/// `?play=` names the line that leads to it.
+async fn mate_line(State(s): State<Shared>, Path(key): Path<String>, Query(q): Query<HashMap<String, String>>) -> Response<Body> {
+    let line = s.site.mate_line(&key, q.get("play").map_or("", String::as_str));
+    let mut r = json_response(StatusCode::OK, serde_json::json!({"line": line}));
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=60"));
+    r
+}
+
 /// `endgames/` and `endgames/<ending>/`: the finished tables of endings.
 async fn endgames(State(s): State<Shared>, ending: Option<Path<String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
     fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
         let all = s.site.endings();
         if r.param(0).is_empty() {
-            return (pages::endgames::list(all), StatusCode::OK);
+            return (pages::endgames::list(all, &s.site.note_flags()), StatusCode::OK);
         }
         match all.and_then(|a| Some((a, a.by_slug(r.param(0))?))) {
             Some((a, e)) => (pages::endgames::one(a, e, r.query.contains_key("mirror")), StatusCode::OK),
             None => (pages::missing(Some("There is no table of this ending yet.")), StatusCode::NOT_FOUND),
         }
     }
-    let route = Route { kind: PageKind::Static, render, output: Output::Html, policy: Policy::Fresh };
+    let route = Route { kind: PageKind::Endgames, render, output: Output::Html, policy: Policy::Fresh };
     serve(&s, &h, &uri, route, req(&uri, HashMap::new(), vec![ending.map(|Path(e)| e).unwrap_or_default()]))
 }
 
@@ -1219,6 +1230,19 @@ async fn endgames_look(State(s): State<Shared>, Query(q): Query<HashMap<String, 
         Some(v) => json_response(StatusCode::OK, v),
         None => json_response(StatusCode::NOT_FOUND, serde_json::json!({"error": "no table for this position"})),
     }
+}
+
+/// `POST proof/<key>/open/`: takes an uploaded proof into the proof cache.
+/// 202 while it is being unpacked: most are ready within the wait here.
+async fn open_proof(State(s): State<Shared>, Path(key): Path<String>) -> Response<Body> {
+    for _ in 0..30 {
+        match s.site.open_proof(&key) {
+            ProofOpen::Open => return json_response(StatusCode::OK, serde_json::json!({"open": true})),
+            ProofOpen::No(why) => return json_response(StatusCode::NOT_FOUND, serde_json::json!({"error": why})),
+            ProofOpen::Soon => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
+        }
+    }
+    json_response(StatusCode::ACCEPTED, serde_json::json!({"wait": true}))
 }
 
 /// v1 `api/live-request/<key>/`: `{"live": false}` when nothing is in
@@ -1370,6 +1394,94 @@ async fn follow_post(State(s): State<Shared>, Path(key): Path<String>, h: Header
     }
     let back = f.get("back").filter(|b| b.starts_with("/atomicdb/")).map_or("/atomicdb/following/", String::as_str);
     redirect(StatusCode::FOUND, back)
+}
+
+/// The most notes from one address without an account in an hour.
+const VISITOR_NOTES: usize = 60;
+
+/// Whether a visitor at `ip` may write one more note now.
+fn visitor_may(ip: String, now: Instant) -> bool {
+    static SEEN: std::sync::Mutex<Option<HashMap<String, Vec<Instant>>>> = std::sync::Mutex::new(None);
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let seen = seen.get_or_insert_default();
+    let fresh = |t: &Instant| now.saturating_duration_since(*t) < Duration::from_secs(3600);
+    if seen.len() > 10_000 {
+        seen.retain(|_, v| v.last().is_some_and(fresh));
+    }
+    let mine = seen.entry(ip).or_default();
+    mine.retain(fresh);
+    let ok = mine.len() < VISITOR_NOTES;
+    if ok {
+        mine.push(now);
+    }
+    ok
+}
+
+/// `note/<key>/`: what a player says of an endgame, with an account or
+/// without one (jean_heibig, 30-Dec-2026: "anyone can make the click");
+/// `gone=1` takes the note back, and `account` names somebody else's for a
+/// moderator.  `quick=1` (notes.js, the first click) answers without a page.
+async fn note_post(State(s): State<Shared>, Path(key): Path<String>, h: HeaderMap, body: Bytes) -> Response<Body> {
+    use pages::notes::{SURE, TAGS, VISITOR, WHY_MAX};
+    let f = match csrf_form(&s, &h, &body) {
+        Ok(f) => f,
+        Err(r) => return *r,
+    };
+    let user = account(&s, &h);
+    let (token, minted) = voter_token(&h);
+    let visitor = format!("{VISITOR}{token}");
+    if user.is_none() && !visitor_may(crate::people_doors::client_ip(&h), Instant::now()) {
+        return Response::builder()
+            .status(StatusCode::TOO_MANY_REQUESTS)
+            .body(Body::from("Too many notes, try later."))
+            .unwrap_or_default();
+    }
+    let (me, is_staff) = user.as_ref().map_or((visitor.clone(), false), |u| (u.username.clone(), u.is_staff));
+    let Some(w) = &s.writer else { return busy(WriteError::Unsupported) };
+    let field = |n: &str| f.get(n).map(String::as_str).unwrap_or_default();
+    let gone = field("gone") == "1";
+    let result = field("result");
+    // A note on a position solved since can still be taken back.
+    let known = if gone { s.site.shown_value(&key).is_some() } else { s.site.takes_note(&key) };
+    if !known || !(gone || ["WHITE_WIN", "DRAW", "BLACK_WIN"].contains(&result)) {
+        return redirect(StatusCode::FOUND, "/atomicdb/");
+    }
+    let op = if gone {
+        let account = Some(field("account")).filter(|a| is_staff && !a.is_empty()).map_or(me, str::to_string);
+        MetaWrite::NoteGone { account, key }
+    } else {
+        let sure = field("sure").parse().ok().filter(|v| SURE.iter().any(|s| s.0 == *v)).unwrap_or(1);
+        let tags = TAGS.iter().enumerate().filter(|(i, _)| field(&format!("tag{i}")) == "1").map(|(_, t)| t.to_string()).collect();
+        // A reason needs an account.
+        let why = Some(field("why")).filter(|_| user.is_some()).unwrap_or_default();
+        let why: String = why.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(WHY_MAX).collect();
+        // The click from before signing in is this same player's.
+        if user.is_some()
+            && !minted
+            && s.site.noted(&key, &visitor)
+            && let Err(e) = w.meta(MetaWrite::NoteGone { account: visitor, key: key.clone() })
+        {
+            return busy(e);
+        }
+        MetaWrite::Note { account: me, key, result: result.to_string(), sure, tags, why }
+    };
+    if let Err(e) = w.meta(op) {
+        return busy(e);
+    }
+    let back = Some(field("back")).filter(|b| b.starts_with("/atomicdb/")).unwrap_or("/atomicdb/");
+    let r = if field("quick") == "1" {
+        Response::builder().status(StatusCode::NO_CONTENT).body(Body::empty()).unwrap_or_default()
+    } else {
+        redirect(StatusCode::FOUND, back)
+    };
+    crate::people_doors::with_voter_cookie(r, &token, minted && user.is_none())
+}
+
+/// `note/next/`: a position where the player's note helps most.
+async fn note_next(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>, h: HeaderMap) -> Response<Body> {
+    let me = account(&s, &h).map_or_else(|| format!("{}{}", pages::notes::VISITOR, voter_token(&h).0), |u| u.username);
+    let next = s.site.next_note(q.get("after").map_or("", String::as_str), &me);
+    redirect(StatusCode::FOUND, &next.map_or("/atomicdb/endgames/".into(), |k| format!("/atomicdb/explore/{k}/")))
 }
 
 /// `sitemap.xml` (v1 `views.sitemap`): the overview pages, the docs and every
@@ -1613,13 +1725,17 @@ async fn suggestions(State(s): State<Shared>, Query(q): Query<HashMap<String, St
     }
 }
 
-/// `fun/`, `fun/alice-atomic/`, `fun/tictactoedb/` and `new/`: static per
-/// deploy.
+/// `fun/`, `fun/alice-atomic/`, `fun/tictactoedb/`, `new/` and `app/`: static
+/// per deploy.
 async fn fun(State(s): State<Shared>, h: HeaderMap, uri: Uri) -> Response<Body> {
     fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
         let v = s.assets.v();
         let page = match r.path.as_str() {
             "/atomicdb/new/" => pages::whats_new::render(&v),
+            "/atomicdb/app/" if pages::shell::phone_app() == pages::shell::PhoneApp::Off => {
+                return (pages::missing(None), StatusCode::NOT_FOUND);
+            }
+            "/atomicdb/app/" => pages::app::render(&v),
             "/atomicdb/fun/alice-atomic/" => pages::fun::alice(&v),
             "/atomicdb/fun/tictactoedb/" => pages::fun::tictactoedb(&v),
             _ => pages::fun::index(&v),
@@ -1734,17 +1850,20 @@ pub fn router(state: Shared) -> Router {
         .route("/atomicdb/suggestions/", get(suggestions))
         .route("/atomicdb/fun/", get(fun))
         .route("/atomicdb/new/", get(fun))
+        .route("/atomicdb/app/", get(fun))
         .route("/atomicdb/fun/alice-atomic/", get(fun))
         .route("/atomicdb/fun/tictactoedb/", get(fun))
         .route("/atomicdb/contributors/", get(contributors))
         .route("/atomicdb/map/", get(map))
         .route("/atomicdb/map/{key}/", get(map_data))
+        .route("/atomicdb/mate-line/{key}/", get(mate_line))
         .route("/atomicdb/endgames/", get(endgames))
         .route("/atomicdb/endgames/look/", get(endgames_look))
         .route("/atomicdb/endgames/{ending}/", get(endgames))
         .route("/atomicdb/lite/", get(lite))
         .route("/atomicdb/milestones/", get(milestones))
         .route("/atomicdb/proofs/", get(proofs))
+        .route("/atomicdb/proof/{key}/open/", post(open_proof))
         .route("/atomicdb/proofs/{user}/", get(proofs))
         .route("/atomicdb/campaigns/", get(campaigns))
         .route("/atomicdb/notifications/", get(notifications))
@@ -1767,6 +1886,8 @@ pub fn router(state: Shared) -> Router {
             .route("/atomicdb/queue/subscribe/", post(queue_subscribe).get(post_only))
             .route("/atomicdb/notifications/", post(notifications_post))
             .route("/atomicdb/follow/{key}/", post(follow_post).get(post_only))
+            .route("/atomicdb/note/next/", get(note_next))
+            .route("/atomicdb/note/{key}/", post(note_post).get(post_only))
             .route("/atomicdb/queue/batch/{id}/", post(queue_batch).get(post_only))
             .route("/atomicdb/notifications/settings/", post(account_settings_post))
             .route("/atomicdb/campaign/{id}/vote/", post(campaign_vote).get(post_only))
@@ -1787,6 +1908,7 @@ pub fn content_type(path: &str) -> &'static str {
         "js" | "mjs" => "text/javascript; charset=utf-8",
         "json" => "application/json",
         "svg" => "image/svg+xml",
+        "webmanifest" => "application/manifest+json",
         "wasm" => "application/wasm",
         "webp" => "image/webp",
         "png" => "image/png",
@@ -2144,7 +2266,7 @@ mod tests {
             ("/atomicdb/contributors/?since=all&sort=solved", "<b>M25</b>"),
             ("/atomicdb/map/", "id=\"conquest\""),
             ("/atomicdb/endgames/", "<h1>Endgames</h1>"),
-            ("/atomicdb/", "class=\"home-move\""),
+            ("/atomicdb/", "Other openings"),
             ("/atomicdb/campaigns/", "campaign-cards"),
         ] {
             let r = get(&app, uri, &[]).await;
@@ -2232,6 +2354,13 @@ mod tests {
         ] {
             assert!(html.contains(needle), "settings: {needle}");
         }
+        // The moderators' link stands on every page (math_god, 30-Dec-2026).
+        for page in ["", "queue/", "docs/", "docs/queue/", "fun/", "roots/", "endgames/", "new/", "map/", "milestones/"] {
+            for (who, seen) in [("sessionid=mod", true), ("sessionid=plain", false), ("", false)] {
+                let html = text(get(&app, &format!("/atomicdb/{page}"), &[("cookie", who)]).await).await;
+                assert_eq!(html.contains("href=\"/atomicdb/suggestions/\""), seen, "{page} {who}");
+            }
+        }
         // Moderation: approvers only.
         assert_eq!(get(&app, "/atomicdb/suggestions/", &[]).await.headers()[header::LOCATION], "/login/");
         assert_eq!(get(&app, "/atomicdb/suggestions/", &[("cookie", "sessionid=plain")]).await.headers()[header::LOCATION], "/index/");
@@ -2262,6 +2391,8 @@ mod tests {
             assert_eq!(r.status(), StatusCode::OK, "{uri}");
             assert!(text(r).await.contains(needle), "{uri}: {needle}");
         }
+        // Its switch is off.
+        assert_eq!(get(&app, "/atomicdb/app/", &[]).await.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
@@ -2330,9 +2461,12 @@ mod tests {
             ("explore.js", include_str!("../assets/explore.js")),
             ("multiselect.js", include_str!("../assets/multiselect.js")),
             ("proof-upload.js", include_str!("../assets/proof-upload.js")),
+            ("proof-open.js", include_str!("../assets/proof-open.js")),
             ("line-sweep.js", include_str!("../assets/line-sweep.js")),
             ("conquest.js", include_str!("../assets/conquest.js")),
             ("prove-here.js", include_str!("../assets/prove-here.js")),
+            ("notes.js", include_str!("../assets/notes.js")),
+            ("phone.js", include_str!("../assets/phone.js")),
         ] {
             let last = src.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap();
             let name =
@@ -2459,13 +2593,17 @@ mod tests {
                 .await;
         assert_eq!(r.status(), StatusCode::BAD_REQUEST);
         // Subscribe without a size: the backlog's middle size.
-        let r = post_form(&app, "/atomicdb/queue/subscribe/", &format!("csrfmiddlewaretoken={tok}&backlog=deep-wins"), &ok).await;
-        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/queue/?sub=subscribed&backlog=deep-wins#backlog");
-        assert!(w.log.lock().unwrap().last().unwrap().contains("Subscribe { backlog: \"deep-wins\", size: 10 }"));
-        let r =
-            post_form(&app, "/atomicdb/queue/subscribe/", &format!("csrfmiddlewaretoken={tok}&backlog=deep-wins&action=unsubscribe"), &ok)
-                .await;
-        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/queue/?sub=unsubscribed&backlog=deep-wins#backlog");
+        let r = post_form(&app, "/atomicdb/queue/subscribe/", &format!("csrfmiddlewaretoken={tok}&backlog=held-replies"), &ok).await;
+        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/queue/?sub=subscribed&backlog=held-replies#backlog");
+        assert!(w.log.lock().unwrap().last().unwrap().contains("Subscribe { backlog: \"held-replies\", size: 50 }"));
+        let r = post_form(
+            &app,
+            "/atomicdb/queue/subscribe/",
+            &format!("csrfmiddlewaretoken={tok}&backlog=held-replies&action=unsubscribe"),
+            &ok,
+        )
+        .await;
+        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/queue/?sub=unsubscribed&backlog=held-replies#backlog");
         // Anonymous: the login, or 401 JSON.
         let anon = format!("csrftoken={tok}");
         let anon = [("cookie", anon.as_str()), ("origin", "https://example.org")];
@@ -2479,12 +2617,6 @@ mod tests {
         assert!(page.contains("Adopted <strong>25</strong> positions from Deep wins"), "receipt");
         let page = text(get(&app, "/atomicdb/queue/?adopt=adopted&backlog=deep-wins&n=25&dropped=2", &[]).await).await;
         assert!(!page.contains("queue-receipt"), "no receipt for anonymous visitors");
-        // The approvers' moderation link: on the home for the approver only,
-        // never on the queue page (v1 passes it on six pages).
-        let link = "<a href=\"/atomicdb/suggestions/\"\n      >Suggestions";
-        assert!(text(get(&app, "/atomicdb/", &[("cookie", "sessionid=mod")]).await).await.contains(link));
-        assert!(!text(get(&app, "/atomicdb/", &[]).await).await.contains(link));
-        assert!(!text(get(&app, "/atomicdb/queue/", &[("cookie", "sessionid=mod")]).await).await.contains(link));
     }
 
     /// The explorer loads the best move before anybody clicks it: that marks
@@ -2530,6 +2662,68 @@ mod tests {
     }
 
     /// Max, 27-Dec-2026: follow a position from its page, and stop.
+    /// A note on an endgame: the first click, the whole form, taking it back,
+    /// and what is not one.
+    #[tokio::test]
+    async fn note_doors() {
+        let site = Arc::new(FixtureSite::load().unwrap());
+        let key = site.next_note("", "x").expect("the sample has an endgame");
+        let w = Arc::new(FakeWriter::default());
+        let app =
+            router(state_with_writer(site, Arc::new(Approver), Some(w.clone()), FsPath::new("does-not-exist"), "https://example.org"));
+        let tok = "abcdefghijklmnopqrstuvwxyzABCDEF";
+        let cookie = format!("sessionid=mod; csrftoken={tok}");
+        let ok = [("cookie", cookie.as_str()), ("origin", "https://example.org")];
+        let door = format!("/atomicdb/note/{key}/");
+        let last = || w.log.lock().unwrap().last().cloned().unwrap_or_default();
+        let r = post_form(&app, &door, &format!("csrfmiddlewaretoken={tok}&result=DRAW&quick=1"), &ok).await;
+        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+        assert!(last().contains("result: \"DRAW\", sure: 1, tags: [], why: \"\""), "{}", last());
+        let back = format!("%2Fatomicdb%2Fexplore%2F{key}%2F");
+        let body = format!("csrfmiddlewaretoken={tok}&result=WHITE_WIN&sure=3&tag0=1&tag2=1&why=+a%0Ab+&back={back}");
+        let r = post_form(&app, &door, &body, &ok).await;
+        assert_eq!(r.headers()[header::LOCATION], format!("/atomicdb/explore/{key}/"));
+        assert!(last().contains("sure: 3, tags: [\"Pawn race\", \"Zugzwang\"], why: \"a b\""), "{}", last());
+        post_form(&app, &door, &format!("csrfmiddlewaretoken={tok}&gone=1"), &ok).await;
+        assert!(last().starts_with("NoteGone { account: \"belzedar\""), "{}", last());
+        // The click from before signing in goes away.
+        let both = format!("{cookie}; atomicdb_voter=oldvisitor-0123456789");
+        let signed = [("cookie", both.as_str()), ("origin", "https://example.org")];
+        post_form(&app, &door, &format!("csrfmiddlewaretoken={tok}&result=DRAW"), &signed).await;
+        let two = w.log.lock().unwrap().iter().rev().take(2).cloned().collect::<Vec<_>>();
+        assert!(two[0].starts_with("Note { account: \"belzedar\""), "{two:?}");
+        assert!(two[1].starts_with("NoteGone { account: \"t:oldvisitor-0123456789\""), "{two:?}");
+        // A visitor: the click without the reason, a cookie to know them by.
+        let anon_cookie = format!("csrftoken={tok}");
+        let anon = [("cookie", anon_cookie.as_str()), ("origin", "https://example.org"), ("x-forwarded-for", "192.0.2.7")];
+        let r = post_form(&app, &door, &format!("csrfmiddlewaretoken={tok}&result=DRAW&why=spam&account=bob"), &anon).await;
+        assert!(r.headers()[header::SET_COOKIE].to_str().unwrap().starts_with("atomicdb_voter="));
+        assert!(last().starts_with("Note { account: \"t:") && last().contains("why: \"\""), "{}", last());
+        post_form(&app, &door, &format!("csrfmiddlewaretoken={tok}&gone=1&account=bob"), &anon).await;
+        assert!(last().starts_with("NoteGone { account: \"t:"), "{}", last());
+        for _ in 0..VISITOR_NOTES {
+            post_form(&app, &door, &format!("csrfmiddlewaretoken={tok}&result=DRAW"), &anon).await;
+        }
+        let r = post_form(&app, &door, &format!("csrfmiddlewaretoken={tok}&result=DRAW"), &anon).await;
+        assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+        // Not a result, a position with too many men, no token.
+        let before = w.log.lock().unwrap().len();
+        post_form(&app, &door, &format!("csrfmiddlewaretoken={tok}&result=MAYBE"), &ok).await;
+        let start = "/atomicdb/note/b1791d7fc9ae3d38966568c257ffb3a02cbf8394cdb4805bc70f64fc3c0b6879/";
+        post_form(&app, start, &format!("csrfmiddlewaretoken={tok}&result=DRAW"), &ok).await;
+        assert_eq!(post_form(&app, &door, "result=DRAW", &ok).await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(w.log.lock().unwrap().len(), before);
+        // "Next one", and the page, with an account and without.
+        let r = get(&app, "/atomicdb/note/next/", &[("cookie", "sessionid=mod")]).await;
+        assert_eq!(r.headers()[header::LOCATION], format!("/atomicdb/explore/{key}/"));
+        let r = get(&app, "/atomicdb/note/next/", &[]).await;
+        assert_eq!(r.headers()[header::LOCATION], format!("/atomicdb/explore/{key}/"));
+        let page = text(get(&app, &format!("/atomicdb/explore/{key}/"), &[("cookie", "sessionid=mod")]).await).await;
+        assert!(page.contains("Who wins here?") && page.contains("With the notes") && page.contains("KPPPP v KPPP"), "{page}");
+        let page = text(get(&app, &format!("/atomicdb/explore/{key}/"), &[]).await).await;
+        assert!(page.contains("Who wins here?") && page.contains("to say why.") && page.contains("right in 12 of 14"));
+    }
+
     #[tokio::test]
     async fn follow_doors() {
         let site = Arc::new(FixtureSite::load().unwrap());
@@ -2872,9 +3066,9 @@ mod tests {
         let anon = text(get(&app, "/atomicdb/", &[]).await).await;
         assert!(anon.contains("Sign in") && !anon.contains("bell-badge"), "the anonymous copy is untouched");
         let queue = text(get(&app, "/atomicdb/queue/", &cookie).await).await;
-        assert!(queue.contains(">Adopt 10<"), "adopt buttons for an account");
+        assert!(queue.contains(">Adopt 25<"), "adopt buttons for an account");
         let queue_anon = text(get(&app, "/atomicdb/queue/", &[]).await).await;
-        assert!(!queue_anon.contains(">Adopt 10<") && queue_anon.contains("to adopt a batch"));
+        assert!(!queue_anon.contains(">Adopt 25<") && queue_anon.contains("to adopt a batch"));
         let r = get(&app, "/atomicdb/notifications/", &cookie).await;
         assert_eq!(r.status(), StatusCode::OK);
         assert!(text(r).await.contains("notif-row unseen"));

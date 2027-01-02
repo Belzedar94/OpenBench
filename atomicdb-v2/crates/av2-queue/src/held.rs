@@ -62,9 +62,23 @@ pub struct HeldRow {
 /// What one batch of positions says.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HeldStep {
-    next: Vec<(i64, u64)>,
-    rows: Vec<HeldRow>,
+    pub(crate) next: Vec<(i64, u64)>,
+    pub(crate) rows: Vec<HeldRow>,
     held: usize,
+}
+
+/// The place of a row where `lost` was given away.
+pub(crate) fn rank_of(lost: i64) -> Rank {
+    (lost / LOST_STEP).clamp(0, i64::from(SECOND) - 1) as Rank
+}
+
+/// Must a row that stands at `old` be written again, now that its place is
+/// `new`?  Exact at the head of each part of a list, and the looser the
+/// further down: one move of the main line's eval shifts every place a little,
+/// and each walk wrote all the rows again.
+pub(crate) fn out_of_place(old: Rank, new: Rank) -> bool {
+    let (low, high) = (old.min(new), old.max(new));
+    low / SECOND != high / SECOND || high - low > low % SECOND / 4
 }
 
 /// Read one batch of `(lost, position)`; no side effects, so a retried read
@@ -109,7 +123,7 @@ fn held_rows(g: &dyn GraphRead, id: PosId, c: &av2_model::Core, lost: i64, out: 
         return;
     }
     out.held += 1;
-    let near = (lost / LOST_STEP).clamp(0, i64::from(SECOND) - 1) as Rank;
+    let near = rank_of(lost);
     let mut row = |pos: u64, rank: Rank| out.rows.push(HeldRow { pos, rank });
     if g.ext(id).is_none_or(|x| x.visits == 0) {
         row(id.0, SECOND + near);

@@ -35,6 +35,42 @@ pub struct ServerTables {
 /// The most men of our own tables.
 pub const OWN_MEN: usize = 10;
 
+/// The most men of Syzygy's tables.
+const SYZYGY_MEN: usize = 6;
+
+/// What the tables say to the walk of a provari proof
+/// ([`crate::provari_walk::Probe`]), for the side to move.  Up to Syzygy's men
+/// its word.  Above them what provari takes from our own pawn tables
+/// (`PROVARI_OWN`): that White wins for sure, with kings and pawns alone and no
+/// en passant capture; anything else decides nothing there, and is 0.
+pub fn proof_verdict(syzygy: &Tablebases, own: &[av2_tb::sure::SureSet], fen: &str, men: usize) -> Option<i32> {
+    if own.is_empty() || chess::piece_count(fen) <= SYZYGY_MEN {
+        return syzygy.probe_wdl_en_passant(fen, men);
+    }
+    let mut parts = fen.split_whitespace();
+    let pawns = parts.next()?.bytes().all(|b| !b.is_ascii_alphabetic() || matches!(b, b'K' | b'k' | b'P' | b'p'));
+    let white = parts.next()? == "w";
+    let passing = parts.nth(1)? != "-";
+    if !pawns || passing || !own.iter().any(|t| t.white_wins(fen)) {
+        return Some(0);
+    }
+    Some(if white { 2 } else { -2 })
+}
+
+/// The tables that a provari proof may end in: Syzygy's, and our own pawn
+/// tables (`AV2_PROVARI_OWN_TABLES`), as the door of the proofs reads them.
+pub struct ProofTables {
+    pub syzygy: Tablebases,
+    pub own: Vec<av2_tb::sure::SureSet>,
+}
+
+impl ProofTables {
+    /// [`proof_verdict`] of these tables.
+    pub fn verdict(&self, fen: &str, men: usize) -> Option<i32> {
+        proof_verdict(&self.syzygy, &self.own, fen, men)
+    }
+}
+
 /// How far the server's DTZ tables reach on production
 /// (`atomic-syzygy-345`: WDL and DTZ up to five men; the six-man set is WDL
 /// only).

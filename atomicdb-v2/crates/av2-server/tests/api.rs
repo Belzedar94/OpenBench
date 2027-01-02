@@ -683,6 +683,42 @@ fn a_lease_can_bring_a_win_to_prove() {
     assert_eq!((next(), again.place().given), (Some(fens[0].clone()), 1));
 }
 
+/// jean_heibig, 31-Dec-2026: a machine that only runs provari takes several
+/// wins at a time, when its account is trusted.
+#[test]
+fn a_trusted_account_takes_several_wins() {
+    let after = |m: &str| format!("rnbqkbnr/pppppppp/8/8/8/{m} b KQkq - 0 1");
+    let fens = [after("P7/1PPPPPPP/RNBQKBNR"), after("1P6/P1PPPPPP/RNBQKBNR"), after("2P5/PP1PPPPP/RNBQKBNR")];
+    let mut made = None;
+    let s = server_with(false, |st, dir| {
+        st.people.as_ref().unwrap().write().unwrap().trusted.insert(TRUSTED_USER.to_string());
+        let w = Arc::new(api::wins::Wins::open(&dir.join("wins"), (3, 6)).unwrap());
+        st.wins = Some(w.clone());
+        made = Some((w, dir.join("wins")));
+    });
+    let (wins, dir) = made.unwrap();
+    let mut t = HttpTransport::new(&s.base, 0.0, Duration::from_secs(60));
+    let mut call = |door: &str, user: &str, more: (&str, &str)| {
+        let form = [("username", user), ("password", PASSWORD), more].map(|(k, v)| (k.to_string(), v.to_string()));
+        let r = t.send(&Request::post(&format!("/atomicdb/api/{door}"), form.to_vec())).unwrap();
+        (r.status, serde_json::from_str::<serde_json::Value>(&r.text()).unwrap())
+    };
+    for fen in &fens {
+        assert_eq!(call("request", USER, ("fen", fen)).1["status"], "queued");
+    }
+    let list: String = fens.iter().map(|fen| format!("{} w-own\n", av2_chess::key_of(fen).to_hex())).collect();
+    std::fs::write(dir.join("list.txt"), list).unwrap();
+    assert!(wins.step(&s.svc.reader()).unwrap());
+    assert_eq!((call("prove-list", USER, ("n", "2")).0, wins.place().given), (403, 0));
+    let mut take = |n: &str| {
+        let (status, said) = call("prove-list", TRUSTED_USER, ("n", n));
+        let wins = said["wins"].as_array().unwrap().clone();
+        assert!(status == 200 && wins.iter().all(|w| w["seconds"] == 3 && w["attacker"] == "white"), "{said}");
+        wins.iter().map(|w| w["fen"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!((take("2"), take("64"), take("64")), (fens[..2].to_vec(), fens[2..].to_vec(), Vec::new()));
+}
+
 /// `next=1` in a submit (celierra, 29-Dec-2026): the answer brings the next
 /// lease, the same one when the submit is sent again; without the word the
 /// answer has no `tasks`.
@@ -726,6 +762,59 @@ fn a_submit_can_bring_the_next_task() {
         assert_eq!((&again["dup"], &again["tasks"][0]["id"]), (&serde_json::json!(true), &v["tasks"][0]["id"]), "{again}");
         task = again["tasks"][0].clone();
         seen.push(task["id"].clone());
+    }
+}
+
+/// `AV2_NEW_NET_ONLY` (math_god, 31-Dec-2026): an engine with an old net gets
+/// no search, neither with a lease nor after its last one, which still
+/// counts.  The same on a Mac (jean_heibig).
+#[test]
+fn an_old_net_gets_no_search() {
+    use av2_model::{GraphRead, PosId};
+    use av2_queue::{Input, MintPlan, MintTask, Source};
+    use av2_server::pipeline::PipelineInput;
+    const OLD: &str = "e273e31ff99d";
+    let sha = |head: &str| format!("{head}{}", "0".repeat(64 - head.len()));
+    let line = r#"[{"move": "a2a3", "eval_cp": 12, "mate": null, "pv": ["a2a3"], "raw": "info depth 9 multipv 1 score cp 12 nodes 5000 pv a2a3"}]"#;
+    // The strict rule, the engine, whether it gets a search.
+    for (strict, engine, gets) in [(false, OLD, true), (true, OLD, false), (true, "74339e240af5", false), (true, "c59c0bebe8a2", true)] {
+        let s = server_with(false, |st, _| st.new_net_only = strict);
+        let mut t = HttpTransport::new(&s.base, 0.0, Duration::from_secs(60));
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+        let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+        let f = [("username", USER), ("password", PASSWORD), ("fen", start), ("search", "0"), ("select", "a2a3")];
+        let f = f.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        assert_eq!(t.send(&Request::post("/atomicdb/api/request-children", f)).unwrap().status, 200);
+        let pos = s.svc.reader().read(|v| (0..v.len()).find(|&i| v.fen(PosId(i)).as_deref() == Some(start))).unwrap();
+        let task = MintTask { pos, budget: 64_000_000, multipv: 5, source: Source::Auto, arm: String::new() };
+        let plan = MintPlan { tasks: vec![task], ..Default::default() };
+        s.svc.submit(PipelineInput::Queue(Box::new(Input::Mint { now, plan }))).recv().unwrap().unwrap();
+        let mut call = |door: &str, engine: &str, extra: &[(&str, &str)]| {
+            let own = [("username", USER), ("password", PASSWORD), ("machine", "m1"), ("threads", "8"), ("worker_build", "2027010201")];
+            let mut f: Vec<(String, String)> = own.iter().chain(extra).map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            f.push(("engine_sha".into(), sha(engine)));
+            let r = t.send(&Request::post(&format!("/atomicdb/api/{door}"), f)).unwrap();
+            (r.status, serde_json::from_str::<serde_json::Value>(&r.text()).unwrap())
+        };
+        let (status, v) = call("lease", engine, &[("lease_session", "one")]);
+        if !gets {
+            assert_eq!((status, v["error"].as_str()), (400, Some("upgrade-required")), "{v}");
+            continue;
+        }
+        assert_eq!((status, v["tasks"].as_array().unwrap().len()), (200, 1), "{engine}: {v}");
+        // What an old engine still had in hand counts; nothing comes after it.
+        let (id, token) = (v["tasks"][0]["id"].to_string(), v["tasks"][0]["lease_token"].as_str().unwrap().to_string());
+        let form = [
+            ("task_id", id.as_str()),
+            ("lease_token", &token),
+            ("nodes", "5000"),
+            ("lines", line),
+            ("lease_session", "two"),
+            ("next", "1"),
+        ];
+        let (status, v) = call("submit", OLD, &form);
+        assert_eq!((status, v["summary"]["queued"].as_bool()), (200, Some(true)), "{v}");
+        assert_eq!(v.get("tasks").is_none(), strict, "{v}");
     }
 }
 

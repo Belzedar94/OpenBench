@@ -5,10 +5,11 @@
 (function () {
   'use strict';
   const KNOWN = 'atomicdb-engine-here';
+  const START = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
   const box = document.getElementById('browserwork');
   if (!box) { return; }
   const base = box.dataset.engine;
-  let w = null, asking = false, ticking = 0, shown = '';
+  let w = null, asking = false, ticking = 0, shown = '', place = '';
 
   function el(tag, css, text) {
     const e = document.createElement(tag);
@@ -17,8 +18,8 @@
     return e;
   }
 
-  function button(text, click) {
-    const e = el('button', 'reqbtn', text);
+  function button(text, click, css) {
+    const e = el('button', css || 'reqbtn', text);
     e.type = 'button';
     e.addEventListener('click', click);
     return e;
@@ -66,7 +67,20 @@
     mine.on = false;
     clearInterval(ticking);
     draw();
+    if (mine.done) { rank(); }
   }
+
+  // The reader's own row is always on the page of the contributors.
+  async function rank() {
+    try {
+      const page = await (await fetch('/atomicdb/contributors/', {cache: 'no-store'})).text();
+      const mine = new DOMParser().parseFromString(page, 'text/html').querySelector('.lead-row.mine > span');
+      place = mine ? '#' + mine.textContent.trim() : '';
+    } catch (error) { place = ''; }
+    if (w && !w.on) { draw(); }
+  }
+
+  function count(n, one, many) { return n.toLocaleString('en-US') + ' ' + (n === 1 ? one : many); }
 
   function draw() {
     const side = el('div', 'bw-side'), line = el('p');
@@ -77,14 +91,14 @@
         side.append(line);
       }
       if (asking) {
-        side.append(el('p', '', 'Downloads ' + box.dataset.emb + ' MB, only once'), button('Start', start),
+        side.append(el('p', '', 'Downloads ' + box.dataset.emb + ' MB, only once'), button('Start', start, 'reqbtn main bw-start'),
           button('Cancel', function () { asking = false; draw(); }));
       } else {
-        side.append(button('Start', function () {
+        side.append(button(w ? 'Start again' : 'Start', function () {
           if (known()) { start(); return; }
           asking = true;
           draw();
-        }));
+        }, 'reqbtn main bw-start'));
       }
     } else {
       if (job.phase !== 'load' && !known()) { try { localStorage.setItem(KNOWN, base); } catch (error) { /* asks again */ } }
@@ -99,14 +113,23 @@
       if (!w.stopping) { side.append(button('Stop', function () { w.stopping = true; w.stop(); draw(); })); }
     }
     if (w && w.done) {
-      side.append(el('p', 'dim', w.done + (w.done === 1 ? ' position' : ' positions') + ' searched, ' + size(w.nodes) + ' nodes'
-        + (w.mates ? ', ' + w.mates + (w.mates === 1 ? ' mate' : ' mates') + ' found' : '')));
+      const sum = el('p', 'bw-sum');
+      sum.append(el('b', '', count(w.done, 'position', 'positions')), ' searched, ', el('b', '', count(w.mates, 'mate', 'mates')), ' found');
+      if (!w.on && place) {
+        const a = el('a', '', 'You are ' + place + ' in the last 24 hours');
+        a.href = '/atomicdb/contributors/';
+        sum.append(el('br'), a);
+      }
+      side.append(sum);
     }
-    // The board is made again only for another position, and stays between two.
-    const fen = job ? job.fen || shown : '';
+    show(job ? job.fen : '', side);
+  }
+
+  // The board is made again only for another position, and stays between two.
+  function show(fen, side) {
     const old = box.querySelector('.cq-board');
-    if (!fen) { box.replaceChildren(side); }
-    else { box.replaceChildren(fen === shown && old ? old : board(fen), side); }
+    fen = fen || shown || START;
+    box.replaceChildren(fen === shown && old ? old : board(fen), side);
     shown = fen;
   }
 
@@ -115,9 +138,9 @@
   } else if (document.querySelector('.identity-user')) {
     draw();
   } else {
-    const p = el('p'), a = el('a', '', 'Sign in');
+    const side = el('div', 'bw-side'), a = el('a', 'reqbtn main bw-start', 'Sign in to start');
     a.href = '/login/?next=' + location.pathname;
-    p.append(a, ' to start.');
-    box.replaceChildren(p);
+    side.append(a);
+    show('', side);
   }
 }());

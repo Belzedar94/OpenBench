@@ -89,6 +89,16 @@ if [ "${AV2_BACKUP_PRUNE_FIRST:-0}" = 1 ]; then
   fi
 fi
 
+# A restic that was killed leaves its lock behind, and `tag` and `forget` need
+# the store to themselves: on 31-Dec-2026 the lock of a drill stopped the day
+# before failed the backup after an hour of reading.  `unlock` only removes
+# locks that nobody holds any more.  Not fatal: the steps below wait and say so.
+if [ "$restic" = 1 ]; then
+  # shellcheck disable=SC1090
+  . "${AV2_RESTIC_ENV:-/root/restic_env.sh}"
+  restic -o sftp.command="$SFTP_CMD" unlock --quiet || log "restic unlock failed (going on)"
+fi
+
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 name="graph-$stamp"
 live=${AV2_BACKUP_LIVE:-0}
@@ -117,7 +127,7 @@ fi
 ship() {  # ship TAG... -- PATH
   local tags=() a
   while [ "$1" != -- ]; do tags+=(--tag "$1"); shift; done; shift
-  nice -n 10 ionice -c2 -n7 restic -o sftp.command="$SFTP_CMD" backup --quiet "${tags[@]}" \
+  nice -n 10 ionice -c2 -n7 restic -o sftp.command="$SFTP_CMD" backup --quiet --retry-lock 30m "${tags[@]}" \
     --limit-upload "${AV2_RESTIC_LIMIT_UPLOAD:-60000}" "$@"
 }
 # Retention of one tag, whatever the paths (each day's is new, see the top).
@@ -137,7 +147,7 @@ if [ "$live" = 1 ]; then
   trap - EXIT
   log "graph read, log copied: $(tr -d '\n' < "$dest/backup.json")"
   ship av2-graph-log "$name" -- "$dest"
-  restic -o sftp.command="$SFTP_CMD" tag --quiet --tag "av2-graph-part,$name" --set "av2-graph,$name"
+  restic -o sftp.command="$SFTP_CMD" tag --quiet --retry-lock 30m --tag "av2-graph-part,$name" --set "av2-graph,$name"
   rm -rf --one-file-system "$dest/graph" "$dest/log"
   forget_tag av2-graph "${AV2_RESTIC_GRAPH_KEEP:---keep-daily 3 --keep-weekly 2}"
   forget_tag av2-graph-log "${AV2_RESTIC_GRAPH_KEEP:---keep-daily 3 --keep-weekly 2}"
@@ -185,7 +195,7 @@ fi
 if [ "$live" = 1 ] && [ -n "${AV2_META:-}" ] && [ -f "$AV2_META" ]; then
   log "restic: meta.sqlite and its WAL, read where they lie"
   nice -n 10 ionice -c2 -n7 python3 "$(dirname "$0")/sqlite-held.py" "$AV2_META" \
-    restic -o sftp.command="$SFTP_CMD" backup --quiet --force --tag av2-meta \
+    restic -o sftp.command="$SFTP_CMD" backup --quiet --retry-lock 30m --force --tag av2-meta \
     --limit-upload "${AV2_RESTIC_LIMIT_UPLOAD:-60000}" "$AV2_META" "$AV2_META-wal"
   forget_tag av2-meta "${AV2_RESTIC_META_KEEP:---keep-daily 7 --keep-weekly 4}"
 elif [ -n "${AV2_META:-}" ] && [ -f "$AV2_META" ]; then

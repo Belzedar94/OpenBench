@@ -228,6 +228,8 @@ fn main() {
                     tb: true,
                     batch: 0,
                     only: None,
+                    old_net: false,
+                    main_line: false,
                 };
                 let input = Input::Lease(r);
                 let t = Instant::now();

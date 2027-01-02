@@ -171,6 +171,9 @@ pub struct Checker {
     /// The server's Atomic Syzygy WDL directories, and the most pieces they cover.
     pub tablebases: Vec<PathBuf>,
     pub tb_max_men: u32,
+    /// AtomicDB's own pawn tables, for a provari that reads them
+    /// (`PROVARI_OWN`); empty for the released one.
+    pub own_tables: Vec<PathBuf>,
     /// Where each check gets its own scratch directory.
     pub work_dir: PathBuf,
 }
@@ -218,6 +221,7 @@ impl Checker {
             limits: Limits::default(),
             tablebases: Vec::new(),
             tb_max_men: 0,
+            own_tables: Vec::new(),
             work_dir: std::env::temp_dir(),
         };
         c.verify_binary()?;
@@ -245,13 +249,18 @@ impl Checker {
     /// Check `blob` as a proof of a win from `fen` (the position's FEN; the
     /// proof's root must be the same position, counters aside).
     pub fn check(&self, blob: &[u8], fen: &str) -> Verdict {
-        match self.check_inner(blob, fen) {
+        self.check_within(blob, fen, self.limits.wall)
+    }
+
+    /// [`Checker::check`] with another wall clock than its own.
+    pub fn check_within(&self, blob: &[u8], fen: &str, wall: Duration) -> Verdict {
+        match self.check_inner(blob, fen, wall) {
             Ok(r) => Verdict::Accepted(r),
             Err(reason) => Verdict::Rejected(reason),
         }
     }
 
-    fn check_inner(&self, blob: &[u8], fen: &str) -> Result<Report, String> {
+    fn check_inner(&self, blob: &[u8], fen: &str, wall: Duration) -> Result<Report, String> {
         if blob.is_empty() {
             return Err("the proof file is empty".into());
         }
@@ -280,7 +289,7 @@ impl Checker {
             return Err(format!("the proof's root ({}) is not this position", h.root));
         }
         let started = Instant::now();
-        let line = self.run(blob, h.tablebases > 0)?;
+        let line = self.run("check", blob, h.tablebases > 0, wall)?;
         let seconds = started.elapsed().as_secs_f64();
         let error = line.get("error").and_then(Value::as_str).unwrap_or("").to_string();
         match line.get("valid") {
@@ -309,7 +318,7 @@ impl Checker {
             positions: h.positions,
             won_positions: line.get("won_positions").and_then(Value::as_u64).unwrap_or(0),
             highest_counter: line.get("highest_counter").and_then(Value::as_u64),
-            version: PROVARI_VERSION.into(),
+            version: if self.own_tables.is_empty() { PROVARI_VERSION.into() } else { format!("{PROVARI_VERSION}+own") },
             commit: PROVARI_COMMIT.into(),
             sha256: self.sha256.clone(),
             seconds,
@@ -317,8 +326,14 @@ impl Checker {
         })
     }
 
-    /// One `provari check` run: its JSON verdict line.
-    fn run(&self, blob: &[u8], tables: bool) -> Result<Value, String> {
+    /// What `provari line` says of an accepted proof: its first move, the
+    /// replies with their lengths, and the longest line.
+    pub fn line(&self, blob: &[u8], wall: Duration) -> Result<Value, String> {
+        self.run("line", blob, parse_header(blob)?.tablebases > 0, wall)
+    }
+
+    /// One run of `provari check` or `provari line`: its JSON line.
+    fn run(&self, what: &str, blob: &[u8], tables: bool, wall: Duration) -> Result<Value, String> {
         self.verify_binary()?;
         #[cfg(unix)]
         if unsafe { libc::geteuid() } == 0 {
@@ -336,21 +351,25 @@ impl Checker {
         std::fs::write(&proof, blob).map_err(|e| format!("cannot write the proof: {e}"))?;
         let out = std::fs::File::create(scratch.0.join("out")).map_err(|e| e.to_string())?;
         let err = std::fs::File::create(scratch.0.join("err")).map_err(|e| e.to_string())?;
-        let mut cmd = Command::new(&self.bin);
+        let cap = self.limits.process_cap_mb.saturating_mul(1 << 20);
+        let mut cmd = sys::command(&self.bin, &scratch.0, cap, self.sandbox == Sandbox::Namespaces);
         // No `--seconds`: the wall clock below is the one time limit.
-        cmd.arg("check").args(["--variant", "atomic"]).args(["--memory", &self.limits.memory_mb.max(1).to_string()]);
+        cmd.arg(what);
+        if what == "check" {
+            cmd.args(["--variant", "atomic"]).args(["--memory", &self.limits.memory_mb.max(1).to_string()]);
+        }
         if tables {
             let joined = std::env::join_paths(&self.tablebases).map_err(|e| format!("tablebase paths: {e}"))?;
             cmd.arg("--tablebases").arg(joined);
         }
-        cmd.arg("proof.pvr").current_dir(&scratch.0).env_clear().stdin(Stdio::null()).stdout(out).stderr(err);
+        cmd.arg("proof.pvr").env_clear().stdin(Stdio::null()).stdout(out).stderr(err);
+        if !self.own_tables.is_empty() {
+            cmd.env("PROVARI_OWN", std::env::join_paths(&self.own_tables).map_err(|e| format!("our tables' paths: {e}"))?);
+        }
         #[cfg(windows)]
         if let Some(root) = std::env::var_os("SystemRoot") {
             cmd.env("SystemRoot", root);
         }
-        let cap = self.limits.process_cap_mb.saturating_mul(1 << 20);
-        #[cfg(unix)]
-        sys::confine(&mut cmd, cap, self.sandbox == Sandbox::Namespaces);
         let mut child = cmd.spawn().map_err(|e| format!("cannot start provari in its sandbox: {e}"))?;
         #[cfg(windows)]
         let _job = match sys::Job::confine(&child, cap) {
@@ -361,14 +380,14 @@ impl Checker {
                 return Err(format!("cannot cap provari's memory: {e}"));
             }
         };
-        let deadline = Instant::now() + self.limits.wall;
+        let deadline = Instant::now() + wall;
         let status = loop {
             match child.try_wait() {
                 Ok(Some(s)) => break s,
                 Ok(None) if Instant::now() >= deadline => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(format!("provari did not finish within {} s", self.limits.wall.as_secs_f64()));
+                    return Err(format!("provari did not finish within {} s", wall.as_secs_f64()));
                 }
                 Ok(None) => std::thread::sleep(Duration::from_millis(10)),
                 Err(e) => {
@@ -394,11 +413,46 @@ impl Checker {
 #[cfg(unix)]
 mod sys {
     use std::os::unix::process::CommandExt;
+    use std::path::Path;
     use std::process::Command;
+
+    /// The util-linux programs that confine the check, each of which starts
+    /// the next one.
+    const TOOLS: [&str; 3] = ["/usr/bin/unshare", "/usr/bin/setpriv", "/usr/bin/prlimit"];
+
+    /// `bin`, to be run in `dir` and confined, its arguments still to come.
+    ///
+    /// The server must not `fork` for it, and a [`Command`] with a working
+    /// directory or a `pre_exec` does.  A fork copies the page tables of the
+    /// whole server with its memory map locked: on 1-Jan-2027 that was 64 to
+    /// 256 ms, 47 times in 45 seconds, and no thread could read a page from
+    /// the disk meanwhile.  Without them it is a `posix_spawn`, which shares
+    /// the map, and the tools do in the child what `pre_exec` did.
+    pub fn command(bin: &Path, dir: &Path, cap_bytes: u64, namespaces: bool) -> Command {
+        if namespaces && TOOLS.iter().all(|t| Path::new(t).exists()) {
+            return wrapped(bin, dir, cap_bytes);
+        }
+        let mut cmd = Command::new(bin);
+        cmd.current_dir(dir);
+        confine(&mut cmd, cap_bytes, namespaces);
+        cmd
+    }
+
+    /// [`confine`] by the tools: the namespaces first, since entering them
+    /// takes back the signal that comes with the server's death.
+    fn wrapped(bin: &Path, dir: &Path, cap_bytes: u64) -> Command {
+        let [unshare, setpriv, prlimit] = TOOLS;
+        let mut cmd = Command::new(unshare);
+        cmd.args(["--user", "--net", "--wd"]).arg(dir).arg("--");
+        cmd.args([setpriv, "--no-new-privs", "--pdeathsig", "KILL", "--"]);
+        cmd.arg(prlimit).args([&format!("--data={cap_bytes}:{cap_bytes}"), "--core=0:0", "--"]);
+        cmd.arg(bin);
+        cmd
+    }
 
     /// In the child, before `exec`: die with the server, no new privileges,
     /// the memory cap, no core files, and the namespaces.
-    pub fn confine(cmd: &mut Command, cap_bytes: u64, namespaces: bool) {
+    fn confine(cmd: &mut Command, cap_bytes: u64, namespaces: bool) {
         // SAFETY: only async-signal-safe system calls between fork and exec.
         unsafe {
             cmd.pre_exec(move || {
@@ -438,6 +492,15 @@ mod sys {
     //! when the job is closed (kernel32, which every Windows build links).
     use std::ffi::c_void;
     use std::os::windows::io::AsRawHandle;
+    use std::path::Path;
+    use std::process::Command;
+
+    /// `bin`, to be run in `dir`; [`Job::confine`] caps it once it runs.
+    pub fn command(bin: &Path, dir: &Path, _cap_bytes: u64, _namespaces: bool) -> Command {
+        let mut cmd = Command::new(bin);
+        cmd.current_dir(dir);
+        cmd
+    }
 
     #[repr(C)]
     #[derive(Default)]
@@ -514,6 +577,37 @@ mod sys {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the tools leave around the check, seen from inside: no network,
+    /// no user of ours and no capability, no way to get new ones, the signal
+    /// of the server's death, the memory cap, no core files.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_tools_confine_as_the_fork_did() {
+        let dir = std::env::temp_dir().join(format!("av2-confine-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = "pwd; id -u; grep -E '^(NoNewPrivs|CapEff)' /proc/self/status; ulimit -d; ulimit -c; \
+                      grep -c : /proc/net/dev; exec /usr/bin/setpriv --dump";
+        let seen = |namespaces: bool| {
+            let out = sys::command(Path::new("/bin/sh"), &dir, 64 << 20, namespaces).args(["-c", script]).env_clear().output().unwrap();
+            (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+        };
+        let (out, err) = seen(true);
+        if err.contains("unshare failed") {
+            eprintln!("skipped: no user namespaces here ({})", err.trim());
+            return;
+        }
+        let lines: Vec<&str> = out.lines().map(str::trim).collect();
+        let here = std::fs::canonicalize(&dir).unwrap();
+        assert_eq!(lines[0], here.to_str().unwrap(), "{out}{err}");
+        assert_eq!(lines[1], "65534", "{out}{err}");
+        assert!(lines[2].starts_with("CapEff") && lines[2].ends_with("0000000000000000"), "{out}");
+        assert!(lines[3].starts_with("NoNewPrivs") && lines[3].ends_with('1'), "{out}");
+        assert_eq!(lines[4..7], ["65536", "0", "1"], "{out}");
+        // Last and by `exec`: a forked child does not get the signal.
+        assert!(lines.iter().any(|l| l.to_lowercase().starts_with("parent death signal") && l.ends_with("KILL")), "{out}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn header_fields() {

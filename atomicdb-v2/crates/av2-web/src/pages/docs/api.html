@@ -744,12 +744,15 @@ position page does. Send a form with <code>username</code>,
 <code>password</code>, the file as <code>proof</code>, and the position as
 <code>fen</code> (or as <code>key</code>, if it is in the tree). A position
 that is not in the tree yet is added. The answer comes when the check is over,
-which can take up to 5 minutes.</p>
+after 5 minutes at most.</p>
 <div class="raw"><div class="rawline">curl -F username=me -F password=secret -F "fen=rnb1kbnr/pppp1ppp/5q2/4p3/3P4/5N2/PPP1PPPP/RNBQKB1R w KQkq - 0 1" -F proof=@proof.pvr https://belzedar.duckdns.org/atomicdb/api/proof</div></div>
 <div class="docs-table-wrap"><table>
 <tr><th>Field</th><th>Meaning</th></tr>
 <tr><td><code>status</code></td><td><code>accepted</code>, or
-  <code>rejected</code> with a <code>reason</code>.</td></tr>
+  <code>rejected</code> with a <code>reason</code>. <code>checking</code>
+  (code <code>202</code>, trusted accounts only): the proof is so big that the
+  check goes on after the answer, for 30 minutes at most. Look at the position
+  later.</td></tr>
 <tr><td><code>key</code>, <code>fen</code>, <code>seeded</code></td><td>As
   for <code>/api/request</code>.</td></tr>
 <tr><td><code>outcome</code></td><td><code>closed</code>: the position is now
@@ -777,6 +780,9 @@ file that the "Download the proof" button on a position page gives. No account
 is needed. When there is more than one proof of the position, you get the last
 one that closed it or made its mate shorter. When there is none, the reply is
 <code>404</code>: most solved positions were solved in another way.</p>
+<p>Look at <code>tablebases</code> in the first line of the file before you
+check it yourself. With 7 or more, the proof ends in AtomicDB's own pawn
+tables, and provari 0.10 cannot check it without them.</p>
 <div class="raw"><div class="rawline">curl -o proof.pvr "https://belzedar.duckdns.org/atomicdb/api/proof?key=63416a80e70a06e1f0cca9a6f5ce4e6487263222013e9717b269a01367a93710"</div></div>
 
 <h3 id="my-queue">Your queue</h3>

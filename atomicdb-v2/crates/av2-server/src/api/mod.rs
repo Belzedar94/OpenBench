@@ -43,7 +43,7 @@ use av2_queue::gate::GateFiles;
 use av2_store::Reader;
 use http::{Req, Resp, SECURITY_HEADERS};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub type Svc = Service<PipelineInput, PipelineOutput>;
@@ -62,7 +62,7 @@ impl Default for QueueCopy {
     }
 }
 
-pub type SharedQueue = Arc<RwLock<QueueCopy>>;
+pub type SharedQueue = Arc<av2_queue::Published<QueueCopy>>;
 
 /// How often the queue copy is refreshed at most: a clone of the queue per
 /// commit would cost the writer.  A commit inside the window marks the copy
@@ -93,7 +93,7 @@ pub fn publish_every_from(v: Option<&str>) -> Duration {
 /// Install the queue publisher on the rules before the service starts.
 /// Returns the shared copy and the flag the flusher watches.
 pub fn install_publisher(rules: &mut PipelineRules) -> (SharedQueue, Arc<AtomicBool>) {
-    let queue: SharedQueue = Arc::new(RwLock::new(QueueCopy { state: rules.queue.clone(), generation: 0 }));
+    let queue: SharedQueue = Arc::new(av2_queue::Published::new(QueueCopy { state: rules.queue.clone(), generation: 0 }));
     let stale = Arc::new(AtomicBool::new(false));
     let (copy, flag) = (queue.clone(), stale.clone());
     let mut last: Option<Instant> = None;
@@ -109,10 +109,7 @@ pub fn install_publisher(rules: &mut PipelineRules) -> (SharedQueue, Arc<AtomicB
         }
         last = Some(Instant::now());
         flag.store(false, Ordering::Relaxed);
-        if let Ok(mut c) = copy.write() {
-            c.state = q.clone();
-            c.generation = seq;
-        }
+        copy.set(QueueCopy { state: q.clone(), generation: seq });
     }));
     (queue, stale)
 }
@@ -295,6 +292,14 @@ pub struct ApiState {
     /// The most small searches a worker that can hold them gets at once
     /// (`AV2_LEASE_BATCH`; Max, 29-Dec-2026).  1 gives one, as before.
     pub lease_batch: usize,
+    /// One lease in this many takes a main line first (`AV2_MAIN_LINES_EVERY`;
+    /// Max, 1-Jan-2027): 0 for none.
+    pub main_lines_every: u64,
+    /// The leases so far, for `main_lines_every`.
+    pub lease_count: std::sync::atomic::AtomicU64,
+    /// A worker whose engine has an old net gets no search until it is
+    /// updated (`AV2_NEW_NET_ONLY`; math_god, 31-Dec-2026).
+    pub new_net_only: bool,
     /// Seconds of provari that a worker gives a search that ends with a win
     /// the site cannot check by itself (`AV2_WORKER_PROVARI`; Max,
     /// 30-Dec-2026).  0 asks for none.
@@ -302,6 +307,9 @@ pub struct ApiState {
     /// Shown wins that the workers' provari tries to prove (`wins.rs`):
     /// `None` gives none (`AV2_PROVE_WINS`, off).
     pub wins: Option<Arc<wins::Wins>>,
+    /// The proof cache (`AV2_PROOF_CACHE_GB`, off): a position somebody goes
+    /// to inside an open proof comes into the tree solved.
+    pub packs: Option<Arc<av2_prepare::provari_walk::pack::Packs>>,
 }
 
 impl ApiState {
@@ -339,8 +347,12 @@ impl ApiState {
             look_nodes: 0,
             look_blocks: None,
             lease_batch: 1,
+            main_lines_every: 0,
+            lease_count: Default::default(),
+            new_net_only: false,
             prove_seconds: 0,
             wins: None,
+            packs: None,
         }
     }
 
@@ -354,6 +366,11 @@ impl ApiState {
         let a = self.accounts.authenticate(username, password);
         self.metrics.auth.observe(t.elapsed().as_secs_f64());
         a
+    }
+
+    /// An account whose proofs and lists get more room.
+    pub fn trusts(&self, user: &django::Account) -> bool {
+        user.is_staff || self.people.as_ref().is_some_and(|p| p.read().unwrap_or_else(|e| e.into_inner()).trusted.contains(&user.username))
     }
 
     /// One writer input, waiting for its batch to be durable and visible.

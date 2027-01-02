@@ -8,6 +8,8 @@
 //! row in the total order" (OQ-16): no row is locked and skipped, and a slot
 //! cannot hold two leases from two concurrent calls.
 
+use crate::backlog::{MAIN_LINES_ARM, RELINES_ARM};
+use crate::budget::white_lines;
 use crate::consts::*;
 use crate::env::QueueEnv;
 use crate::input::*;
@@ -34,7 +36,14 @@ pub(crate) struct ServeCtx {
     /// `WorkerMode::House`: every AUTO/FILL row before every USER row, each
     /// group in the order a `Server` machine sees it.
     pub house_first: bool,
+    /// The share list names [`HOUSE`]: the AUTO/FILL rows come after the
+    /// requests the account puts first and before everyone else's.
+    pub share_house: bool,
 }
+
+/// In a share list, the server's own work: what `anonymous` is for requests
+/// without an account (jean_heibig, 1-Jan-2027).
+const HOUSE: &str = "house";
 
 impl ServeCtx {
     pub(crate) fn new(q: &QueueState, user: &str, machine: &str) -> ServeCtx {
@@ -64,6 +73,8 @@ impl ServeCtx {
             WorkerMode::Personal => personal_for = if user.is_empty() { Vec::new() } else { share },
             WorkerMode::Account => {}
         }
+        let listed = if mode == WorkerMode::Personal { &personal_for } else { &serve_first };
+        let share_house = listed.iter().any(|n| n.eq_ignore_ascii_case(HOUSE));
         ServeCtx {
             user: user.to_string(),
             serve_order,
@@ -74,14 +85,17 @@ impl ServeCtx {
             campaign,
             house: q.config.house_accounts.iter().any(|h| h == user),
             house_first: mode == WorkerMode::House,
+            share_house,
         }
     }
 
-    /// The first order key: 1 for a USER row of a House machine (after every
-    /// AUTO/FILL row), else 0 (no effect: every other worker's order is
-    /// unchanged).
+    /// The first order key: 1 for a USER row that comes after every AUTO/FILL
+    /// row, all of them on a House machine, and those of accounts that are
+    /// not in the share list when the list has the House.  Else 0 (no effect:
+    /// every other worker's order is unchanged).
     fn tier(&self, t: &Task) -> i8 {
-        (self.house_first && t.source == Source::User) as i8
+        let after = self.house_first || self.share_house && self.listed_band().is_some_and(|b| self.own_first(t) < b);
+        (t.source == Source::User && after) as i8
     }
 
     /// `own_q`: authored (exact) or backed by this account.
@@ -333,7 +347,8 @@ impl QueueState {
         }
         if ctx.personal {
             let in_campaign = ctx.campaign.map(|c| env.campaign(t.pos) == c).unwrap_or(false);
-            if !(ctx.first_band(t) || in_campaign) {
+            let house = ctx.share_house && t.source != Source::User;
+            if !(ctx.first_band(t) || in_campaign || house) {
                 return false;
             }
         }
@@ -579,10 +594,20 @@ impl QueueState {
         taken.split_off(1)
     }
 
+    /// A search that a machine with an old net does not get: somebody else's
+    /// request larger than a first search (math_god, 31-Dec-2026: 512M nodes
+    /// that he had asked for ran with the old net, and the site does not
+    /// search the same size again), and the main lines, which are there for
+    /// the evals of the new one.
+    fn wants_the_new_net(r: &LeaseReq, t: &Task) -> bool {
+        !t.asked_by(&r.account) && (t.budget > FIRST_SEARCH_NODES || t.arm == MAIN_LINES_ARM)
+    }
+
     /// Whether this worker may run this row at all.
     fn may_run(&self, r: &LeaseReq, t: &Task, trusted: bool, env: &dyn QueueEnv) -> bool {
         (!t.trusted_only || trusted)
             && !r.max_budget.is_some_and(|m| t.budget > m)
+            && !(r.old_net && Self::wants_the_new_net(r, t))
             && env.serves_task(t)
             && !self.waits_for_a_visit(t, env.visits(t.pos))
             && fits_slot(t, r.telemetry.threads)
@@ -599,7 +624,7 @@ impl QueueState {
         if let Some(n) = normal.map(|id| &self.tasks[&id]) {
             let first = match n.source {
                 Source::User => ctx.serve_order != ServeOrder::Own || ctx.own_first(n) > 0,
-                _ => ctx.house_first,
+                _ => ctx.house_first || ctx.share_house && ctx.serve_order != ServeOrder::Own,
             };
             if first {
                 return None;
@@ -609,6 +634,23 @@ impl QueueState {
         rows.iter().map(|&(_, _, _, id)| id).find(|id| {
             let t = &self.tasks[id];
             !taken.contains(id) && self.may_run(r, t, trusted, env) && (r.tb || !env.tb_applicable(t.pos))
+        })
+    }
+
+    /// One lease in so many goes to the main lines, whatever else waits, so
+    /// that they get done while people ask for more than the workers can do
+    /// (Max; yes of jean_heibig, 1-Jan-2027).  Not before a request that the
+    /// account put first, its own or those of its share list, and not on a
+    /// machine that works for these only, or for a campaign.
+    fn main_line_before(&self, r: &LeaseReq, ctx: &ServeCtx, env: &dyn QueueEnv, normal: Option<u64>) -> Option<u64> {
+        let first = normal.is_some_and(|id| ctx.own_first(&self.tasks[&id]) > 0);
+        if !r.main_line || first || ctx.personal || ctx.campaign.is_some() {
+            return None;
+        }
+        let trusted = env.account_trusted(&r.account);
+        self.idx.pending_arm.get(MAIN_LINES_ARM)?.iter().copied().find(|id| {
+            let t = &self.tasks[id];
+            self.may_run(r, t, trusted, env) && (r.tb || !env.tb_applicable(t.pos))
         })
     }
 
@@ -673,6 +715,9 @@ impl QueueState {
         // fraction of the leases that had no user request to serve.
         let normal = self.choose_pending(r, &ctx, env, true, false);
         let normal = self.own_extra_before(r, &ctx, env, normal, &[]).or(normal);
+        if let Some(line) = self.main_line_before(r, &ctx, env, normal) {
+            return (Some(line), Vec::new());
+        }
         let user_waiting = normal.map(|id| self.tasks[&id].source == Source::User).unwrap_or(false);
         if !user_waiting && !ctx.personal && self.sweep_take_share(now, env) {
             chosen = self.choose_pending(r, &ctx, env, true, true);
@@ -744,8 +789,13 @@ impl QueueState {
         let ids: Vec<u64> = if again { replayed } else { chosen.into_iter().chain(with).collect() };
         if let Some(&first) = ids.first() {
             for (i, &id) in ids.iter().enumerate().filter(|_| !again) {
+                let white = env.pos(self.tasks[&id].pos).white_to_move;
                 self.update_task(id, |t| {
                     t.state = TState::Leased;
+                    // "Lost lines" searches again for the lines themselves.
+                    if t.arm != RELINES_ARM {
+                        t.multipv = white_lines(white, t.budget, t.multipv);
+                    }
                     t.machine = r.machine.clone();
                     // A millisecond apart: the order the worker searches a
                     // batch in, for `batch_of`.

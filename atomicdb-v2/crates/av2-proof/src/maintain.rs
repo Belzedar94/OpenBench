@@ -19,6 +19,10 @@
 //!
 //! Readers share the state behind an `RwLock` (`SharedProofs`); a batch's
 //! refresh holds the write lock for its duration (measured: see the bench).
+//! A page or an API answer reads one number at a time ([`look_up`]) and never
+//! keeps the lock while it reads its positions from the disk: the writer
+//! would wait for it after every batch, and every other reader behind the
+//! writer.
 
 use crate::campaign::{Campaign, active_campaigns};
 use crate::gate::GateLog;
@@ -30,6 +34,11 @@ use av2_model::{PosId, Status};
 use std::sync::{Arc, RwLock};
 
 pub type SharedProofs = Arc<RwLock<Proofs>>;
+
+/// One number of the shared state, with the lock held for that number only.
+pub fn look_up<R>(proofs: Option<&SharedProofs>, f: impl FnOnce(&Proofs) -> Option<R>) -> Option<R> {
+    f(&proofs?.read().unwrap_or_else(|e| e.into_inner()))
+}
 
 #[derive(Clone)]
 pub struct Proofs {

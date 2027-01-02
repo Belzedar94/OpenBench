@@ -55,13 +55,17 @@
 //!   AV2_AUTO_REBUY_GUARD=0                 (automatic searches may re-buy a budget already searched, as v1; on by default)
 //!   AV2_COMPLETE_DISCREPANCIES=0           (a complete branch records no discrepancy, as v1; on by default)
 //!   AV2_SMALL_FIRST=2-12                   (the first search of a position with 2 to 12 pieces is 8M nodes, not 64M; `all`: of every position; off by default)
+//!   AV2_WHITE_LINES=1                      (searches with White to move go out with 2 lines from 128M on and 1 from 2B on; off by default)
 //!   AV2_THREE_RULES=1                      (a position is worth its best move once every move has a number, its own search before; off by default)
 //!   AV2_CONNECTION_PART=1                  (accounts that ask from the same connection share the turns of one account; off by default)
 //!   AV2_LOOK_NODES=10000                   (after a search with Black to move the worker gives every reply it did not list this many nodes and sends the mates; off by default)
 //!   AV2_LOOK_BLOCKS=256                    (a worker that can gets this many replies nobody searched with a big search and gives each AV2_LOOK_NODES nodes, 10000 without it; what it saw is kept in looks/, next to the store; off by default)
 //!   AV2_LOOK_MATES=100                     (the mates that those looks saw close their positions once proven, at most this many a second; off by default)
 //!   AV2_LEASE_BATCH=4                      (a worker that says it can hold them gets up to 4 searches of 8M nodes or less at once; off by default)
+//!   AV2_MAIN_LINES_EVERY=20                (one lease in 20 takes a search of the list main-lines first, but not before a request the worker's account put first; off by default)
+//!   AV2_NEW_NET_ONLY=1                     (a worker whose engine has a net from before 27-Dec-2026 gets no search; off by default)
 //!   AV2_WORKER_PROVARI=10                  (after a search that ends with a win the site cannot check by itself, a worker that can gives provari this many seconds and sends the proof; off by default)
+//!   AV2_PROOF_CACHE_GB=10                  ("Open the proof": how large proof-cache/, next to the store, may get; off by default)
 //!   AV2_PROVE_WINS="60 20"                 (one lease in 20 brings a worker that can a shown win from prove-wins/list.txt, next to the store, and provari 60 seconds for it; off by default)
 //!   AV2_WALKED_ONE_PLY=0                   (a walked value climbs any number of plies, as v1; on by default)
 //!   AV2_REPLIES_SEARCHED=0                 (a Black position nobody searched is a floor even with every reply searched, as v1; on by default)
@@ -181,6 +185,10 @@ fn main() {
     });
     av2_queue::budget::set_small_first(small);
     eprintln!("av2-server: numbers of pieces whose first search is 8M: {small:?}");
+    // math_god, 31-Dec-2026: fewer lines for the big searches with White to move.
+    let lines = std::env::var("AV2_WHITE_LINES").is_ok_and(|v| v.trim() == "1");
+    av2_queue::budget::set_white_lines(lines);
+    eprintln!("av2-server: two lines from 128M and one from 2B with White to move: {lines}");
     // MoKy / jean, 20-Dec-2026 (BKD-5.6): a complete branch records its
     // discrepancies too, only to buy the child; `AV2_COMPLETE_DISCREPANCIES=0`.
     let complete = std::env::var("AV2_COMPLETE_DISCREPANCIES").map(|v| v.trim() != "0").unwrap_or(true);
@@ -416,6 +424,8 @@ fn main() {
                 backlog_top_up_every: (!flag("--no-backlog-top-up"))
                     .then(|| secs("--backlog-top-up-every", d.backlog_top_up_every.unwrap_or(Duration::from_secs(300)))),
                 backlog_top_up_first: d.backlog_top_up_first,
+                house_lists: std::env::var("AV2_HOUSE_LISTS").map(|v| v.split_whitespace().map(String::from).collect()).unwrap_or_default(),
+                house_waiting: std::env::var("AV2_HOUSE_WAITING").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(d.house_waiting),
             };
             eprintln!("av2-server: selector on: {cfg:?}");
             // What the arms read besides the queue (`selector::ArmSources`).
@@ -439,7 +449,7 @@ fn main() {
         let shown_reader = svc.reader().showing(shown_evals());
         #[cfg(not(any(feature = "web", feature = "api")))]
         let shown_reader = svc.reader();
-        let _bell = start_bell(&svc, bell, _projection.as_ref().map(|p| p.reader()), shown_reader);
+        let _bell = start_bell(&svc, bell, _projection.as_ref().map(|p| p.reader()), shown_reader.clone());
         // v1's scheduled maintenance (maintenance.rs): not in a benchmark.
         // The backlog refill reads the queue through the API's published copy.
         #[cfg(feature = "api")]
@@ -458,8 +468,8 @@ fn main() {
                 }),
             );
         }
-        let _maintenance =
-            (!flag("--no-maint") && arg("--bench-secs").is_none()).then(|| start_maintenance(&svc, _projection.as_ref(), maint_queue));
+        let _maintenance = (!flag("--no-maint") && arg("--bench-secs").is_none())
+            .then(|| start_maintenance(&svc, _projection.as_ref(), maint_queue, shown_reader));
         // Restart safety: the accepted submits that had not landed are
         // re-landed by the API's lander before it serves (`api_main::start`).
         #[cfg(feature = "api")]
@@ -664,6 +674,53 @@ fn own_tables() -> Option<(Arc<av2_tb::sure::SureSet>, std::path::PathBuf)> {
         .clone()
 }
 
+/// The tables that a provari proof may end in, opened once, as the door of the
+/// proofs reads them (`api::proof`): Syzygy's and our own pawn tables.
+fn proof_tables() -> Option<Arc<av2_prepare::tb::ProofTables>> {
+    static TABLES: std::sync::OnceLock<Option<Arc<av2_prepare::tb::ProofTables>>> = std::sync::OnceLock::new();
+    TABLES
+        .get_or_init(|| {
+            let syzygy = av2_tb::Tablebases::open_list_with(&arg("--tb-paths")?, av2_tb::Access::Mmap);
+            let mut own = Vec::new();
+            for dir in std::env::var("AV2_PROVARI_OWN_TABLES").unwrap_or_default().split(';').map(str::trim).filter(|d| !d.is_empty()) {
+                match av2_tb::sure::SureSet::open(std::path::Path::new(dir)) {
+                    Ok(t) => own.push(t),
+                    Err(e) => eprintln!("error: the positions of proofs that end in our own tables wait: {dir}: {e}"),
+                }
+            }
+            Some(Arc::new(av2_prepare::tb::ProofTables { syzygy, own }))
+        })
+        .clone()
+}
+
+/// The proof cache (`av2_prepare::provari_walk::pack`; math_god,
+/// 31-Dec-2026), and the tables a proof may end in: `proof-cache/`, next to
+/// the store; off until AV2_PROOF_CACHE_GB says how large it may get.
+#[cfg(feature = "web")]
+#[allow(clippy::type_complexity)]
+fn proof_cache() -> Option<(Arc<av2_prepare::provari_walk::pack::Packs>, Option<Arc<av2_prepare::tb::ProofTables>>)> {
+    use av2_prepare::provari_walk::pack::Packs;
+    static CACHE: std::sync::OnceLock<Option<(Arc<Packs>, Option<Arc<av2_prepare::tb::ProofTables>>)>> = std::sync::OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            let gb: f64 = std::env::var("AV2_PROOF_CACHE_GB").ok()?.trim().parse().ok().filter(|g| *g > 0.0)?;
+            let dir = std::path::PathBuf::from(arg("--db")?).with_file_name("proof-cache");
+            // A walk counts a position met with two counters twice.
+            let most = 2 * av2_web::read::PROOF_OPENS_MOST as usize;
+            match Packs::new(&dir, (gb * 1e9) as u64, most) {
+                Ok(p) => {
+                    println!("av2-server: proof cache: up to {gb} GB in {}", dir.display());
+                    Some((Arc::new(p), proof_tables()))
+                }
+                Err(e) => {
+                    eprintln!("av2-server: no proof cache: {}: {e}", dir.display());
+                    None
+                }
+            }
+        })
+        .clone()
+}
+
 /// The server's own tables (TB-2.2, TB-2.3), memory-mapped and opened once:
 /// v1's ATOMICDB_TB_PATHS (`;`-separated) and ATOMICDB_TB_SERVER_MAX_MEN.
 /// The landings' preparers probe them, and the writer at the end of a line
@@ -708,7 +765,10 @@ fn server_tables() -> Option<Arc<av2_prepare::tb::ServerTables>> {
 /// (5,000) steps per scan per run, no input inside `--maint-backlog-quiet`
 /// (`04:30-07:15` UTC, or `off`); `--maint-backlog-below-mate` is v1's
 /// `load-deep-wins --below-mate`; `--maint-backlog-held-every-secs` (86400,
-/// 0 = off) is how often the list of unsearched replies is made again.  With it on, `POST /admin/backlog-refill`
+/// 0 = off) is how often the list of unsearched replies is made again, and
+/// `AV2_MAIN_LINES` (off; "3600 200": every hour, up to 200 centipawns given
+/// away on a line) the one of the main lines that still end in evals of the
+/// old net.  With it on, `POST /admin/backlog-refill`
 /// starts a run now and `?dry_run=1` says what one would write.
 ///
 /// The mate lengths of the positions the tables closed before
@@ -727,6 +787,7 @@ fn start_maintenance(
     svc: &Arc<Service<PipelineInput, av2_server::pipeline::PipelineOutput>>,
     projection: Option<&Arc<av2_server::projection::Projection>>,
     queue: Option<av2_server::selector::QueueLook>,
+    shown: av2_store::Reader,
 ) -> Arc<AtomicBool> {
     use av2_server::maintenance::{self as m, Cadence, Job};
     let secs = |name: &str, default: u64| Duration::from_secs(arg(name).and_then(|v| v.parse().ok()).unwrap_or(default));
@@ -791,11 +852,15 @@ fn start_maintenance(
     // most looked up of a proof, counted with the winner to move; 0 is off.
     let most = std::env::var("AV2_PROOF_POSITIONS").ok().and_then(|v| v.trim().parse().ok());
     let cfg = m::proof_positions::Config::default();
-    let cfg = m::proof_positions::Config { most: most.unwrap_or(cfg.most), ..cfg };
+    let cfg = m::proof_positions::Config { most: most.unwrap_or(cfg.most), at_once: 6, ..cfg };
     eprintln!("av2-server: a provari proof writes the positions the tree has and its longest line, out of up to {}", cfg.most);
     if cfg.most > 0 {
-        let tables = arg("--tb-paths").map(|p| av2_tb::Tablebases::open_list_with(&p, av2_tb::Access::Mmap));
-        let job = m::proof_positions::ProofPositions::new(cfg, tables);
+        let mut job = m::proof_positions::ProofPositions::new(cfg, proof_tables());
+        let men = arg("--tb-server-max-men").and_then(|v| v.parse().ok()).unwrap_or(6);
+        match av2_server::api::proof::released_checker(&|k| std::env::var(k).ok(), arg("--tb-paths").as_deref(), men) {
+            Ok(c) => job.line = Some(Box::new(move |blob: &[u8]| c.line(blob, m::proof_positions::LINE_WALL))),
+            Err(why) => eprintln!("av2-server: a proof too large to read writes nothing: {why}"),
+        }
         let every = Duration::from_secs(60);
         jobs.push(Job::new("proof_positions", Cadence::Every { first: every, every }, move |ctx| job.run(ctx)));
     }
@@ -809,12 +874,16 @@ fn start_maintenance(
             std::process::exit(2)
         });
         let d = av2_queue::backlog_refill::RefillConfig::default();
+        let main_lines: Vec<i64> =
+            std::env::var("AV2_MAIN_LINES").map(|v| v.split_whitespace().filter_map(|n| n.parse().ok()).collect()).unwrap_or_default();
         let cfg = b::BacklogRefillConfig {
             refill: av2_queue::backlog_refill::RefillConfig {
                 max_writes: arg("--maint-backlog-max-writes").and_then(|v| v.parse().ok()).unwrap_or(d.max_writes),
                 scan_steps: arg("--maint-backlog-scan-steps").and_then(|v| v.parse().ok()).unwrap_or(d.scan_steps),
                 below_mate: flag("--maint-backlog-below-mate"),
                 held_every: arg("--maint-backlog-held-every-secs").and_then(|v| v.parse::<i64>().ok()).map_or(d.held_every, |s| s * 1000),
+                main_every: main_lines.first().map_or(d.main_every, |s| s * 1000),
+                main_total: main_lines.get(1).copied().unwrap_or(d.main_total),
                 ..d
             },
             quiet,
@@ -832,7 +901,7 @@ fn start_maintenance(
             }
         };
         eprintln!("av2-server: backlog refill on: {:?}", cfg);
-        let refill = Arc::new(b::BacklogRefill::new(cfg, queue, history, prio));
+        let refill = Arc::new(b::BacklogRefill::new(cfg, queue, history, prio).showing(shown));
         let cadence = Cadence::Every { first: secs("--maint-backlog-first-secs", 900), every: secs("--maint-backlog-every-secs", 3600) };
         let r = refill.clone();
         let job = Job::new("backlog_refill", cadence, move |ctx| r.run(ctx));
@@ -1131,7 +1200,7 @@ fn run<I: Send + 'static, O: Send + Clone + 'static>(svc: Arc<Service<I, O>>, mk
 mod web {
     use super::{PipelineRules, arg};
     use av2_web::store_site::{QueueCopy, SharedQueue, StoreSite};
-    use std::sync::{Arc, RwLock};
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     /// How often the queue copy is refreshed at most (a clone of the queue
@@ -1192,7 +1261,7 @@ mod web {
         if arg("--web").is_none() {
             return (None, None);
         }
-        let queue: SharedQueue = Arc::new(RwLock::new(QueueCopy::default()));
+        let queue: SharedQueue = Arc::new(av2_queue::Published::new(QueueCopy::default()));
         let copy = queue.clone();
         let mut last: Option<Instant> = None;
         rules.publish = Some(Box::new(move |q, seq| {
@@ -1200,10 +1269,7 @@ mod web {
                 return;
             }
             last = Some(Instant::now());
-            if let Ok(mut c) = copy.write() {
-                c.state = q.clone();
-                c.generation = seq;
-            }
+            copy.set(QueueCopy { state: q.clone(), generation: seq });
         }));
         (Some(rules.proofs.clone()), Some(queue))
     }
@@ -1379,6 +1445,10 @@ mod web {
                 MetaWrite::Follow { account, key, route, value, status, on } => {
                     PeopleInput::Meta { now, op: MetaOp::Follow { account, key, route, value, status, on } }
                 }
+                MetaWrite::Note { account, key, result, sure, tags, why } => {
+                    PeopleInput::Meta { now, op: MetaOp::Note { account, key, result, sure, tags, why } }
+                }
+                MetaWrite::NoteGone { account, key } => PeopleInput::Meta { now, op: MetaOp::NoteGone { account, key } },
                 MetaWrite::CampaignVote { campaign, token, name } => {
                     PeopleInput::Meta { now, op: MetaOp::CampaignVote { campaign, token, name } }
                 }
@@ -1501,11 +1571,28 @@ mod web {
         // The relational projection (--meta FILE): the people pages,
         // leaderboards, clubs, milestones and campaigns.
         if let Some(meta) = meta {
+            // The first count reads every proof upload: not while somebody waits.
+            let count = meta.clone();
+            std::thread::spawn(move || count.proof_upload_counts("").map(|_| ()));
             site = site.with_meta(meta);
         }
         if let Some(endings) = av2_tb::endings::Endings::from_env() {
             println!("av2-server: {} tables of endings on the site", endings.list.len());
             site = site.with_endings(endings);
+        }
+        if let Some((packs, tables)) = super::proof_cache() {
+            site = site.with_proof_cache(packs, tables);
+        }
+        // Notes on endgames (jean_heibig, 29-Dec-2026): `AV2_NOTES` names the
+        // accounts whose notes come before all others; the file next to the
+        // store, the positions "Next one" goes through.
+        let first: std::collections::HashSet<String> =
+            std::env::var("AV2_NOTES").unwrap_or_default().split(',').map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect();
+        if !first.is_empty() {
+            let file = arg("--db").and_then(|db| std::fs::read_to_string(std::path::Path::new(&db).with_file_name("notes-next.keys")).ok());
+            let next: Vec<String> = file.unwrap_or_default().split_whitespace().map(str::to_string).collect();
+            println!("av2-server: notes on endgames, {} accounts come first, {} positions wait", first.len(), next.len());
+            site = site.with_notes(av2_web::store_site::NoteRules { first, next });
         }
         let min_votes = av2_server::moderation::min_votes_setting(std::env::var("ATOMICDB_NAME_REVIEW_MIN_VOTES").ok().as_deref());
         site = site.with_min_votes(u32::try_from(min_votes).unwrap_or(u32::MAX));
@@ -1529,8 +1616,11 @@ mod web {
             .spawn(move || {
                 let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().expect("runtime");
                 rt.block_on(async move {
-                    let listener = tokio::net::TcpListener::bind(&addr).await.expect("bind --web");
-                    eprintln!("av2-server: website on http://{addr}/atomicdb/");
+                    let (listener, kept) = av2_server::listen::listen(&addr).expect("bind --web");
+                    listener.set_nonblocking(true).expect("--web");
+                    let listener = tokio::net::TcpListener::from_std(listener).expect("--web");
+                    let how = if kept { ", its port open since before the restart" } else { "" };
+                    eprintln!("av2-server: website on http://{addr}/atomicdb/{how}");
                     let site = av2_web::server::router(state);
                     tokio::spawn(av2_web::server::keep_ready(site.clone()));
                     let app = match api {
@@ -1708,6 +1798,10 @@ mod api_main {
         st.lease_batch = std::env::var("AV2_LEASE_BATCH").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(1).max(1);
         st.prove_seconds = std::env::var("AV2_WORKER_PROVARI").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
         eprintln!("av2-server: small searches in one lease: up to {}", st.lease_batch);
+        st.main_lines_every = std::env::var("AV2_MAIN_LINES_EVERY").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        eprintln!("av2-server: one lease in so many for the main lines: {}", st.main_lines_every);
+        st.new_net_only = std::env::var("AV2_NEW_NET_ONLY").is_ok_and(|v| v.trim() == "1");
+        eprintln!("av2-server: searches only for the new net: {}", st.new_net_only);
         st.people = Some(people.clone());
         // The display-only proof entropy of `api/query` (est_proof_mn, entropy_bits).
         st.proofs = Some(proofs);
@@ -1819,6 +1913,10 @@ mod api_main {
             }
         }
         // Shown wins that the workers' provari tries to prove (`api/wins.rs`):
+        #[cfg(feature = "web")]
+        {
+            st.packs = super::proof_cache().map(|(p, _)| p);
+        }
         // `prove-wins/`, next to the store; off until AV2_PROVE_WINS says for
         // how long and how often.
         if let Some(said) = std::env::var("AV2_PROVE_WINS").ok().and_then(|v| api::wins::parse(&v))

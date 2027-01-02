@@ -43,7 +43,7 @@ pub mod table;
 
 pub use campaign::Campaign;
 pub use graph::{Node, ProofGraph};
-pub use maintain::{Proofs, SharedProofs};
+pub use maintain::{Proofs, SharedProofs, look_up};
 pub use numbers::{Goal, PROOF_INFINITY, PROOF_MAX_LEAF};
 pub use refresh::{ProofEvent, RefreshConfig, RefreshReport};
 pub use table::{ProofTable, Row};

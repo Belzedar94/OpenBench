@@ -16,6 +16,7 @@
 //! | (5) coverage, (6) adversarial, (7) autosolve95 | off in production |
 //! | (8) repair-backlog walk `idle_repair.drip_backlog` | `Input::HistoryWalk { Repair }`, with the folded COMPLETED rows of its window from the projection ([`history_from_meta`]); `--no-repair-backlog` |
 //! | (9) sweep16 drip | `Input::Sweep16 { Drip }` (`SweepOp::drip_default`: cap 256, user backlog 500) |
+//! | none (v2 only, jean_heibig, 31-Dec-2026) | `Input::BacklogHouse`, off by default: the server's own searches from the lists of `house_lists`, at most `house_waiting` of them waiting |
 //! | (10) pool `top_up_analysis_pool(64)` | `Input::Pool { target: 64 }`, minted by the pn selector (`PipelineRules::selector`) |
 //!
 //! and two timers: the hourly `absorb_shadowed_tasks` cron
@@ -79,6 +80,11 @@ pub struct SelectorConfig {
     pub backlog_top_up_every: Option<Duration>,
     /// The first top-up after the start (v1's `OnBootSec`).
     pub backlog_top_up_first: Duration,
+    /// The lists the server also searches itself (`QueueState::backlog_house`),
+    /// the first one first; empty = off.
+    pub house_lists: Vec<String>,
+    /// How many of those searches wait at a time.
+    pub house_waiting: usize,
 }
 
 impl Default for SelectorConfig {
@@ -95,9 +101,15 @@ impl Default for SelectorConfig {
             repair_backlog: true,
             backlog_top_up_every: Some(Duration::from_secs(300)),
             backlog_top_up_first: Duration::from_secs(120),
+            house_lists: Vec::new(),
+            house_waiting: 2_000,
         }
     }
 }
+
+/// Steps of 100 rows a pass takes from the house lists at most: 60,000 an hour,
+/// twice what all machines search.
+const HOUSE_STEPS: usize = 20;
 
 /// Positions per seqlock read of the debt scan (as the census,
 /// `measure::CENSUS_SLICE`): short, so a read is not retried for ever behind
@@ -479,6 +491,21 @@ pub fn pass_with(
         run("sweep16", Some(Input::Sweep16 { now, sweep: av2_queue::sweep::SweepOp::drip_default() }), &mut done);
     }
     run("pool", Some(Input::Pool { now, target: Some(cfg.pool_target) }), &mut done);
+    if !cfg.house_lists.is_empty() {
+        let mut taken = 0;
+        for _ in 0..HOUSE_STEPS {
+            match step(svc, Input::BacklogHouse { now, lists: cfg.house_lists.clone(), cap: cfg.house_waiting }) {
+                Ok(Output::Adoption(a)) if a.adopted + a.dropped > 0 => taken += a.adopted as u64,
+                Ok(_) => break,
+                Err(e) => {
+                    stats.failures.fetch_add(1, Ordering::Relaxed);
+                    failed.push(format!("backlog-house: {e}"));
+                    break;
+                }
+            }
+        }
+        done.push(("backlog-house", taken));
+    }
     stats.passes.fetch_add(1, Ordering::Relaxed);
     stats.last_pass_unix.store((now / 1000).max(0) as u64, Ordering::Relaxed);
     {

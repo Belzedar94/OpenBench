@@ -224,7 +224,7 @@ Errors, checked in this order:
 |---|---|---|
 | 403 | `{"error": "bad credentials"}` | 1.2 |
 | 400 | `{"error": "max_budget must be a positive whole number of nodes"}` | `max_budget` present and not a positive integer (checked before anything is written) |
-| 400 | `{"error": "upgrade-required"}` | **v2 only (D8, section 10):** `worker_build` below 2026072203 or absent; checked after `max_budget`, nothing is written |
+| 400 | `{"error": "upgrade-required"}` | **v2 only (D8, section 10):** `worker_build` below 2026072203 or absent; checked after `max_budget`, nothing is written. With `AV2_NEW_NET_ONLY=1` also a worker whose `engine_sha` is an engine with a net from before 27-Dec-2026 (without `engine_sha`: a `worker_build` below 2026122701) |
 
 Note: `api/lease` does **not** check the method; a GET runs the same code
 with an empty form and is answered 403.
@@ -598,7 +598,8 @@ production; their shapes come from the v1 test suite
 
 ### 4.1 `POST /atomicdb/api/request`
 
-Fields: `fen` (required), `budget` (a ladder rung or `10000000000`; only
+Fields: `fen` (required), `budget` (a ladder rung or `10000000000`; with
+`AV2_SMALL_FIRST` set also `8000000`, for a position nobody searched; only
 accounts allowed to choose have it honoured, others silently get the
 default), `username`/`password` (optional: none = anonymous; present but
 wrong = refused), `only_if_missing` (`1`/`true`), `priority` (`low`, the
@@ -671,7 +672,10 @@ Answer: `{"key", "fen", "seeded", "moves"?|"moves_ignored"?, "status", "queued",
 `batch-cap`, `queue-full-account`, `already-queued`, `moved-to-front`, `already-requested`,
 `ladder-spent`, ... plus `completed_budget`, the task fields and `backed`
 where they apply. `counts`: `{"queued": n, "<reason>": n, ...}`. At most
-`UNEXPLORED_CLICK_CAP = 64` new requests per call.
+`UNEXPLORED_CLICK_CAP = 64` new requests per call. Without `select`, a move
+is `already-analyzed` only when an engine has searched its own position; a
+search somewhere below it, which v1 counted too, is not enough (math_god and
+jean_heibig, 1-Jan-2027).
 
 `search=0` (v2 only, added 22-Dec-2026; default `1`, any other value 400
 `search must be 1 (the default) or 0`) puts the moves in the tree and requests

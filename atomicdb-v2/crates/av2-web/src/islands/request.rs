@@ -30,6 +30,9 @@ pub struct Rung {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DepthProps {
     pub rungs: Vec<Rung>,
+    /// The stop the button buys by itself: the slider starts there.
+    #[serde(default)]
+    pub start: usize,
     pub default_label: String,
     pub spent_label: String,
 }
@@ -39,8 +42,8 @@ impl DepthProps {
     /// position was already searched to).
     pub fn title(&self, i: usize) -> String {
         let (label, unit) = match (i, self.rungs.get(i)) {
-            (0, _) | (_, None) => (self.default_label.clone(), "nodes".to_string()),
-            (_, Some(r)) => (r.label.clone(), r.unit.clone()),
+            (_, Some(r)) if i != self.start => (r.label.clone(), r.unit.clone()),
+            _ => (self.default_label.clone(), "nodes".to_string()),
         };
         if self.spent_label.is_empty() {
             format!("{label} {unit}")
@@ -97,10 +100,20 @@ pub struct RequestProps {
     /// "Sweep line" (`line-sweep.js`).
     #[serde(default)]
     pub sweep: bool,
-    /// The big button: its words and how many moves it searches, from the
-    /// top of the table (`multiselect.js`).
+    /// The big button (`multiselect.js`).
     #[serde(default)]
-    pub all: Option<(String, u32)>,
+    pub all: Option<BigButton>,
+}
+
+/// The big button under the board: which moves it searches, and how deep.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BigButton {
+    pub words: String,
+    pub title: String,
+    /// From the top of the table; none: the button is grey.
+    pub moves: Vec<String>,
+    /// The nodes each of them gets, 0 for the first search of a new move.
+    pub nodes: u64,
 }
 
 /// The N of "Request N unanalysed": every unanalysed reply, or the
@@ -303,7 +316,7 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
     let live_text = RwSignal::new(live_text0);
     let live_chip = RwSignal::new(live_chip0);
     let pv_line = RwSignal::new("0".to_string());
-    let depth_index = RwSignal::new(0usize);
+    let depth_index = RwSignal::new(props.depth.as_ref().map_or(0, |d| d.start));
 
     #[cfg(feature = "hydrate")]
     let ctl = client::Controls {
@@ -392,9 +405,9 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
     let (first, second) = if only { (all_button, None) } else { (None, all_button) };
     view! {
         <div class="act-main">
-            {all.map(|(words, n)| view! {
-                <button type="button" class="reqbtn main" id="msmain" data-pick=n.to_string()
-                    title="Queues one engine search for each of these moves, from the top of the table. A move that is in the queue already is not queued twice">{words}</button>
+            {all.map(|b| view! {
+                <button type="button" class="reqbtn main" id="msmain" data-moves=b.moves.join(",") data-nodes=b.nodes.to_string()
+                    title=b.title disabled=b.moves.is_empty()>{b.words}</button>
             })}
             {(!only).then(|| view! {
                 <button class=req_class class:sent=move || req_disabled.get() id="reqbtn" title=req_title aria-busy=move || busy(&req_text.get()) disabled=move || req_disabled.get() on:click=on_req>
@@ -402,6 +415,8 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
                 </button>
             })}
             {first}
+            // Where the eye is after the click (seaside_cliff, 1-Jan-2027).
+            <p class="reqnote" id="msmainnote" role="status" hidden></p>
         </div>
         <div class="act-more">
             // In sight (math_god, 28-Dec-2026); the settings can hide each button.
@@ -441,12 +456,12 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
                 <div class="depthrow">
                     <label class="depthlab" for="depth">"Depth of the search"</label>
                     <span class="depthscale">
-                        <input type="range" id="depth" min="0" max=max step="1" value="0"
+                        <input type="range" id="depth" min="0" max=max step="1" value=d.start.to_string()
                             aria-valuetext=move || {
                                 let i = depth_index.get();
                                 match (i, d1.rungs.get(i)) {
-                                    (0, _) | (_, None) => format!("{} nodes", d1.default_label),
-                                    (_, Some(r)) => format!("{} {}", r.label, r.unit),
+                                    (_, Some(r)) if i != d1.start => format!("{} {}", r.label, r.unit),
+                                    _ => format!("{} nodes", d1.default_label),
                                 }
                             }
                             title=move || d2.title(depth_index.get()) data-spent=spent on:input=on_depth/>
@@ -455,7 +470,6 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
                 </div>
             }
         })}
-        <p class="reqnote" id="msmainnote" role="status" hidden></p>
         <p class="reqnote" id="msaddnote" hidden></p>
         <p class="reqnote" id="reqnote" role="status" class:spent=move || note_spent.get() class:went=move || note_went.get() hidden=move || note.get().is_empty()>{move || note.get()}</p>
         <p class="livereq" id="livereq" hidden=move || !live_shown.get()>
@@ -796,11 +810,11 @@ mod client {
                 }
                 body.push(("expect", self.p.due_nodes.to_string()));
             }
-            // The slider's stop (v1: index 0 sends nothing).  The searches
+            // The slider's stop (where it starts it sends nothing).  The searches
             // below the position ask first, once per click: a retry after a
             // busy server does not ask again, and "no" leaves the button ready.
             let i = self.depth_index.get_untracked();
-            if let Some(r) = self.p.depth.as_ref().and_then(|d| d.rungs.get(i)).filter(|_| i > 0) {
+            if let Some(r) = self.p.depth.as_ref().filter(|d| i != d.start).and_then(|d| d.rungs.get(i)) {
                 body.push(("budget", r.nodes.to_string()));
                 if r.subtree {
                     if attempt == 0 && !window().confirm_with_message(&r.confirm).unwrap_or(false) {

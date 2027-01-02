@@ -120,6 +120,22 @@ fn head(since: &str, by: By) -> impl IntoView + use<> {
     }
 }
 
+/// The page's title and its tabs: what runs now (`workers/`) and three times
+/// (Max, 30-Dec-2026: one page less).  `None`: the workers.
+pub(super) fn top(since: Option<&str>, sort: &str) -> impl IntoView + use<> {
+    let by = By::of(sort);
+    let tabs = [("", "24 hours"), ("week", "7 days"), ("all", "All time")]
+        .map(|(k, label)| view! { <a href=address(k, by) aria-current=(Some(k) == since).then_some("true")>{label}</a> })
+        .collect_view();
+    view! {
+        <h2 id="contributors" style="margin-top:0">"Contributors"</h2>
+        <nav class="page-tabs" aria-label="Time">
+            <a href="/atomicdb/workers/" aria-current=since.is_none().then_some("true")>"Now"</a>
+            {tabs}
+        </nav>
+    }
+}
+
 pub fn render(lb: Leaderboard, solved: SolvedBoard, since: &str, sort: &str, user: Option<&User>) -> Page {
     let any = !lb.all_time.is_empty();
     let (since, time, rows) = match since {
@@ -136,9 +152,6 @@ pub fn render(lb: Leaderboard, solved: SolvedBoard, since: &str, sort: &str, use
     let fleet: u64 = rows.iter().map(|r| r.nodes).sum();
     let me = user.map(|u| u.username.clone());
     let body = html(move || {
-        let tabs = [("", "24 hours"), ("week", "7 days"), ("all", "All time")]
-            .map(|(k, label)| view! { <a href=address(k, by) aria-current=(k == since).then_some("true")>{label}</a> })
-            .collect_view();
         let n = rows.len();
         let table = if n == 0 {
             view! { <p class="dim">"No worker has searched anything in this time."</p> }.into_any()
@@ -175,22 +188,15 @@ pub fn render(lb: Leaderboard, solved: SolvedBoard, since: &str, sort: &str, use
             .into_any()
         };
         view! {
-            <h2 id="contributors" style="margin-top:0">"Contributors "
-                <a href="/atomicdb/workers/" style="font-size:.8rem;font-weight:400" title="Every active worker, what it is searching and who asked for it">"active workers"</a>
-            </h2>
+            {top(Some(since), by.param())}
             {if any {
-                view! { <nav class="page-tabs" aria-label="Time">{tabs}</nav><section>{table}</section> }.into_any()
+                view! { <section>{table}</section> }.into_any()
             } else {
                 view! { <p class="dim">"No worker has searched anything yet. Run the AtomicDB client and the machines under your account show up here, with what they searched."</p> }.into_any()
             }}
         }
     });
-    Page {
-        meta: Meta { title: "Contributors \u{b7} AtomicDB".into(), suggestions_link: true, ..Default::default() },
-        main_class: "",
-        body,
-        scripts: vec![],
-    }
+    Page { meta: Meta { title: "Contributors \u{b7} AtomicDB".into(), ..Default::default() }, main_class: "", body, scripts: vec![] }
 }
 
 #[cfg(test)]

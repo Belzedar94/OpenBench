@@ -621,6 +621,40 @@ fn the_unexplored_button() {
     assert_eq!(body(&r)["status"], "queued");
 }
 
+/// "Analyzing beneath this position" (`api/frontier/`) counts the searches of
+/// the replies, and the queue's lookups say the same as a walk over all of it.
+#[test]
+fn the_searches_beneath_a_position() {
+    let t = server();
+    t.walk(&["e2e4"]);
+    t.walk(&["d2d4"]);
+    let start = T::key_of(START);
+    let beneath = |wanted: [i64; 5]| {
+        let mut seen = [0; 5];
+        for _ in 0..60 {
+            let b = body(&t.send(&get(&format!("/atomicdb/api/frontier/{start}/"), &[])));
+            seen = ["children_total", "children_solved", "running", "queued", "done"].map(|k| b[k].as_i64().unwrap());
+            if seen == wanted {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert_eq!(seen, wanted);
+    };
+    beneath([2, 0, 0, 0, 0]);
+    let r = t.send(&post(&format!("/atomicdb/request-unexplored/{start}/"), &[("route", "")], Some("ana-session")));
+    assert_eq!(body(&r)["queued"], 2);
+    beneath([2, 0, 0, 2, 0]);
+    t.work_by(|fen| (vec![if fen.contains("4P3") { "e7e5" } else { "d7d5" }.to_string()], 20));
+    beneath([2, 0, 0, 1, 1]);
+    let q = t.st.queue.read().unwrap();
+    let ids = |v: Vec<&av2_queue::Task>| v.iter().map(|x| x.id).collect::<Vec<_>>();
+    assert_eq!(ids(q.state.live_tasks().collect()), ids(q.state.tasks().filter(|x| x.state.charged()).collect()));
+    for pos in q.state.tasks().map(|x| x.pos) {
+        assert_eq!(ids(q.state.tasks_of(pos).collect()), ids(q.state.tasks().filter(|x| x.pos == pos).collect()));
+    }
+    assert_eq!(t.send(&get("/atomicdb/api/frontier/ffff/", &[])).status, 404);
+}
 // ------------------------------------------------------------ request-moves/
 
 /// `test_multi_request.py`.
@@ -905,6 +939,56 @@ fn verify_pv_one_move_at_a_time() {
 }
 
 // ------------------------------------------------------------ goto/
+
+/// math_god, 31-Dec-2026: a move played inside an open proof comes into the
+/// tree solved, with the proof's mate; without the cache it comes in open.
+#[test]
+fn a_move_inside_an_open_proof_is_solved() {
+    use av2_model::{GraphRead, Status};
+    use av2_prepare::provari_walk::pack::{Opened, Packs};
+    let file = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../av2-prepare/tests/fixtures/provari/turned-v3.pvr")).unwrap();
+    let mut t = server();
+    t.start();
+    let packs = Arc::new(Packs::new(&t._dir.path().join("cache"), 1 << 20, 1_000).unwrap());
+    let pack = loop {
+        let bytes = file.clone();
+        match packs.open(9, None, move || Some(bytes)) {
+            Opened::Here(p) => break p,
+            Opened::Soon => std::thread::sleep(std::time::Duration::from_millis(5)),
+            Opened::Never(why) => panic!("{why}"),
+        }
+    };
+    let root = av2_chess::canonical_fen(&pack.root_fen());
+    t.send(&post("/atomicdb/fen/", &[("fen", &root)], Some("ana-session")));
+    let core = |t: &T, key: &str| {
+        let k = av2_model::Key::from_hex(key).unwrap();
+        t.st.reader.read(|g| g.core(g.lookup(&k.fingerprint()).expect("in the tree")))
+    };
+    let play = |t: &T, key: &str, uci: &str| {
+        t.send(&get(&format!("/atomicdb/goto/{key}/{uci}/"), &[]));
+        t.edge(key, uci).expect("goto makes the edge")
+    };
+    let start = T::key_of(&root);
+    let mut seen = packs.see(&root).unwrap().1;
+    let first = seen.moves[0].uci.clone();
+    let after = play(&t, &start, &first);
+    assert!(core(&t, &after).is_open(), "no cache on this server");
+
+    t.st.packs = Some(packs.clone());
+    let mut at = start;
+    for _ in 0..4 {
+        let m = seen.moves[0].clone();
+        at = play(&t, &at, &m.uci);
+        seen = packs.see(&m.fen).unwrap().1;
+        let c = core(&t, &at);
+        let plies = 2 * seen.length - u32::from(seen.winner_to_move);
+        assert_eq!((c.status(), c.mate().map(u32::from)), (Status::WhiteWin, Some(plies)), "{}", m.fen);
+        assert_eq!(c.best_move.to_uci(), if seen.winner_to_move { seen.moves[0].uci.clone() } else { String::new() });
+    }
+    // One the proof does not play stays open.
+    let other = av2_chess::legal_moves(&root).unwrap().into_iter().find(|m| *m != first).unwrap();
+    assert!(core(&t, &play(&t, &T::key_of(&root), &other)).is_open());
+}
 
 /// `test_explorer_openings.py`, `test_repetition_ui.py`, `test_san.py`.
 #[test]

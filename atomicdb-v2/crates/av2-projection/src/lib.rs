@@ -24,6 +24,7 @@ pub mod query;
 pub mod schema;
 pub mod tail;
 mod ts;
+mod uploads;
 
 pub use project::{FnResolver, NoResolver, ProjError, Projector, Resolver, Stats, key_from_graph};
 pub use query::MetaReader;

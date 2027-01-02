@@ -7,6 +7,8 @@
 // (explore-nav.js apply() calls it on every new position: the new bar comes
 // hidden and unbound, so without it the bar never shows).
 window.atomicdbMultiSelect = function () {
+  const EVERY_WAIT_MS = 500;
+  const EVERY_LOOK_MS = 3000;
   const bar = document.getElementById('msbar');
   if (!bar || bar.dataset.ready) { return; }
   // A solved position has the boxes only with "Tick moves: Always" in the
@@ -72,18 +74,26 @@ window.atomicdbMultiSelect = function () {
             label: pick.options[pick.selectedIndex].textContent};
   }
   if (pick) {
-    // The choice is remembered in this browser: most people want the same
-    // depth page after page (cz_eclipsia, 3-Nov).  A remembered rung the
-    // page does not offer is ignored.
+    // The browser keeps a choice of up to 128M for the next positions: the
+    // default can be 512M for a move searched before, and a small choice
+    // guards against that (cz_eclipsia, 1-Jan-2027).  A deeper one counts for
+    // this position only: while it was kept too, one 2B picked long ago went
+    // out with every later click, for up to 64 moves (jean_heibig,
+    // 31-Dec-2026).
     const PICK_KEY = 'atomicdb-msdepth';
+    const KEPT_MOST = 128000000;
+    pick.value = '';
     try {
-      const kept = localStorage.getItem(PICK_KEY);
-      if (kept && Array.from(pick.options).some(o => o.value === kept)) {
+      const kept = localStorage.getItem(PICK_KEY) || '';
+      if (Number(kept) <= KEPT_MOST
+          && Array.from(pick.options).some(o => o.value === kept)) {
         pick.value = kept;
       }
-    } catch (e) {}
+    } catch (_e) { /* not kept */ }
     pick.addEventListener('change', function () {
-      try { localStorage.setItem(PICK_KEY, pick.value); } catch (e) {}
+      if (Number(pick.value) <= KEPT_MOST) {
+        try { localStorage.setItem(PICK_KEY, pick.value); } catch (_e) { /* not kept */ }
+      }
       refresh();
     });
   }
@@ -274,20 +284,20 @@ window.atomicdbMultiSelect = function () {
     refresh();
     send(key, new URLSearchParams(body).toString(), 0, button, finish);
   });
-  // The big button under the board (vote of 30-Dec-2026): the open moves
-  // from the top of the table, all of Black's or White's best three, each at
-  // its own next depth.  It leaves the ticks alone.
+  // The big button under the board (vote of 30-Dec-2026): the page says which
+  // moves and how deep (`main_pick`).  It leaves the ticks alone.
   const main = document.getElementById('msmain');
   if (main) {
     const label = main.textContent;
     const beside = document.getElementById('msmainnote');
     main.addEventListener('click', function () {
-      const top = boxes().slice(0, Math.min(CAP, Number(main.dataset.pick)));
-      if (!top.length || sending || main.disabled) { return; }
-      const uci = list => list.map(box => box.dataset.ms).join(',');
-      const body = {moves: uci(top),
-                    new: uci(top.filter(box => box.hasAttribute('data-unanalysed'))),
+      const moves = main.dataset.moves;
+      if (!moves || sending || main.disabled) { return; }
+      const body = {moves: moves,
                     route: new URLSearchParams(location.search).get('play') || ''};
+      // A first search or nothing; or up to this size, and nothing for a move
+      // that reached it since the page was loaded.
+      if (main.dataset.nodes === '0') { body.new = moves; } else { body.budget = main.dataset.nodes; }
       if (thenVerify()) { body.then_verify = '1'; }
       const tell = function (text, went) {
         beside.textContent = text;
@@ -306,9 +316,17 @@ window.atomicdbMultiSelect = function () {
         main.disabled = false;
         refresh();
         if (ok) {
-          tell(receipt(d.counts || {}), true);
+          const counts = d.counts || {};
+          tell(receipt(counts), true);
           const waiting = inFlight(d.moves || []);
-          if (waiting.length) { watch(waiting); }
+          if (waiting.length) {
+            watch(waiting);
+            // What the page itself says from now on.
+            if (!counts['queue-full']) {
+              main.textContent = 'In the queue';
+              main.disabled = true;
+            }
+          }
           return;
         }
         const why = d ? REFUSED[d.status] || 'Something went wrong'
@@ -534,10 +552,11 @@ window.atomicdbMultiSelect = function () {
   function watch(moves) {
     moves.forEach(uci => watched.add(uci));
     baseline = null;   // more moves, a new baseline
-    asks = 36;         // about six minutes, like the buttons at the top
+    // About six minutes, like the buttons at the top.
+    asks = everyMove() ? 360000 / EVERY_LOOK_MS : 36;
     if (!looking) { looking = true; look(); }
   }
-  function again() { setTimeout(look, 10000); }
+  function again() { setTimeout(look, everyMove() ? EVERY_LOOK_MS : 10000); }
   function look() {
     // v2: an in-place navigation left this position; stop asking.
     if (window.__av2Gen !== gen) { looking = false; return; }
@@ -558,6 +577,15 @@ window.atomicdbMultiSelect = function () {
         if (baseline === null) {
           baseline = now;
         } else if (now !== baseline) {
+          if (everyMove() && window.atomicdbRefresh) {
+            // In place, and not under somebody's hands: the next look sees
+            // the same change.
+            if (ticked().length || sending || busy()) { again(); return; }
+            baseline = now;
+            window.atomicdbRefresh();
+            again();
+            return;
+          }
           say('Analysis arrived, reloading...');
           location.reload();
           return;
@@ -568,6 +596,54 @@ window.atomicdbMultiSelect = function () {
   }
   refresh();
   bar.style.display = '';
+  // Settings > "When I play a move" (jean_heibig, 31-Dec-2026): a
+  // position opened from another one sends its moves that no engine has
+  // searched, each with the size of a first search, and shows the evals as
+  // they land.
+  function busy() {
+    const at = document.activeElement;
+    return !!at && /^(INPUT|TEXTAREA|SELECT)$/.test(at.tagName);
+  }
+  function everyMove() {
+    // It sends a lot of searches, so it is for those who may pick a depth:
+    // people whose own machines searched something in the last days.
+    if (!gen || solved || !pick) { return false; }
+    try { return localStorage.getItem('atomicdb-every-move') === '1'; } catch (_e) { return false; }
+  }
+  function unsearched() {
+    return boxes().filter(box => box.hasAttribute('data-unanalysed'))
+                  .map(box => box.dataset.ms);
+  }
+  function askEvery(moves) {
+    const part = moves.slice(0, CAP).join(',');
+    const body = {moves: part, new: part,
+                  route: new URLSearchParams(location.search).get('play') || ''};
+    sending = true;
+    refresh();
+    send(key, new URLSearchParams(body).toString(), 0, button, function (d, offline) {
+      const went = d && d.status === 'done';
+      if (went && moves.length > CAP && window.__av2Gen === gen) {
+        askEvery(moves.slice(CAP));
+        return;
+      }
+      finish(d, offline);
+    });
+  }
+  if (everyMove() && unsearched().length) {
+    const asked = window.__av2Asked = window.__av2Asked || new Set();
+    if (asked.has(key)) {
+      watch(unsearched());
+    } else {
+      // A moment first: a line run through by key is not asked for, nor is
+      // one that plays by itself.
+      setTimeout(function () {
+        const plays = document.querySelector('#playrow [aria-pressed="true"]');
+        if (window.__av2Gen !== gen || sending || plays || !everyMove()) { return; }
+        asked.add(key);
+        askEvery(unsearched());
+      }, EVERY_WAIT_MS);
+    }
+  }
 };
 // Ctrl+A or Cmd+A ticks every move the table shows (seaside_cliff,
 // 24-Dec-2026).  With all of them ticked already, or no boxes on the page,

@@ -296,6 +296,10 @@ pub struct ChildRow {
     /// The row's move is the board's arrow (v1 `m.uci == best_move`).
     #[serde(default)]
     pub arrow: bool,
+    /// An open proof says it, and the tree does not have the position after
+    /// it: no `key` ([`SiteRead::open_proof`]).
+    #[serde(default)]
+    pub outside: bool,
 }
 
 /// The words of a returning row's chip (v1 `views._returning_lines`).
@@ -382,6 +386,41 @@ pub struct ExplorerView {
     pub description: Option<OpeningDescription>,
     /// The moves that follow the board's arrow down the tree.
     pub best_line: Vec<LineStep>,
+    /// What players say of the endgame; `None` while the notes are off.
+    pub notes: Option<NotesView>,
+}
+
+/// The notes of players on a position (`pages::notes`).
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct NotesView {
+    /// The position takes notes.
+    pub ask: bool,
+    /// There is a list of positions that wait for one.
+    pub next: bool,
+    /// Its men and the tags of the board, when they are few.
+    pub ending: String,
+    pub tags: Vec<String>,
+    /// The result with the provable notes, with the confident ones too, and
+    /// with all of them.
+    pub levels: Option<[Status; 3]>,
+    /// Two notes of the group that speaks differ.
+    pub flag: bool,
+    /// How many visitors without an account say White, draw and Black.
+    pub visitors: [u32; 3],
+    pub rows: Vec<NoteRow>,
+}
+
+/// One player's note.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct NoteRow {
+    pub account: String,
+    pub result: Status,
+    /// 3 provable, 2 confident, 1 intuition.
+    pub sure: u8,
+    pub tags: Vec<String>,
+    pub why: String,
+    /// The player's notes on positions solved since, and the right ones.
+    pub right: Option<(u32, u32)>,
 }
 
 /// A description of an opening: its text, and a link or `''`.
@@ -397,6 +436,24 @@ pub struct ProofFile {
     pub bytes: u64,
     /// The positions it covers.
     pub positions: u64,
+    /// The site can open it, and it is not open now.
+    pub opens: bool,
+}
+
+/// The most positions with the winner to move that a proof reaches, for the
+/// site to open it (jean_heibig: "at least for small proof sizes under 1M"):
+/// all but one in 1,000.  Each costs about 25 microseconds, once.
+pub const PROOF_OPENS_MOST: u64 = 1_000_000;
+
+/// What became of opening a proof.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum ProofOpen {
+    /// Pages show the mates of all its positions.
+    Open,
+    /// It is being unpacked.
+    Soon,
+    /// It cannot be opened, and why.
+    No(&'static str),
 }
 
 /// The nearest position above with an uploaded proof that goes through this
@@ -892,6 +949,9 @@ pub struct ProfileSuggestion {
     /// `approved`, `rejected`, `pending`.
     pub status: String,
     pub key: String,
+    /// The moves it was sent with; empty shows the tree's own line.
+    #[serde(default)]
+    pub play: String,
     pub san: String,
     pub full: String,
     pub when: String,
@@ -1010,6 +1070,9 @@ pub struct Notice {
     /// It is about the account's workers.
     #[serde(default)]
     pub workers: bool,
+    /// They need the current version, or the browser.
+    #[serde(default)]
+    pub update: bool,
 }
 
 impl Notice {
@@ -1027,7 +1090,7 @@ impl Notice {
     /// Where it leads: its position, or the account's own queue page.
     pub fn href(&self) -> String {
         if self.workers {
-            return "/atomicdb/workers/".into();
+            return if self.update { "/atomicdb/docs/contributing/" } else { "/atomicdb/workers/" }.into();
         }
         if self.key.is_empty() {
             return "/atomicdb/me/queue/".into();
@@ -1269,51 +1332,10 @@ pub const MAIN_OPENINGS: [(&str, &str, &str); 9] = [
     ("e4", "e2e4", "1. e4"),
 ];
 
-/// The start position of the home page with its moves, as the map gives them
-/// (`SiteRead::conquest`); every value is from White's side.
-#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct HomeNode {
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub uci: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub san: String,
-    pub key: String,
-    pub fen: String,
-    /// `white`, `black` (who wins) or `draw`; empty while open.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub won: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cp: Option<i32>,
-    /// Mate length, in moves.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub mate: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    /// Legal moves that are not in the tree yet.
-    pub missing: u32,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub more: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub kids: Vec<HomeNode>,
-}
-
-impl HomeNode {
-    /// The start position and its moves: one ply, for the page carries it.
-    #[cfg(feature = "ssr")]
-    pub fn start(site: &impl SiteRead) -> Option<HomeNode> {
-        let mut n: HomeNode = serde_json::from_value(site.conquest(&site.root_key(), &[])?).ok()?;
-        n.kids.iter_mut().for_each(|k| k.kids.clear());
-        Some(n)
-    }
-}
-
-/// The home page's own sections (v1 `views.home`).
+/// The home page's own sections (v1 `views.home`); the board and the first
+/// moves come from `explorer(root)`, the boards from `leaderboard()`.
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct HomeView {
-    /// The big board; `None` until the tree has the start position.
-    #[serde(default)]
-    pub start: Option<HomeNode>,
     /// The main openings, best for White first.
     #[serde(default)]
     pub main_lines: Vec<MainOpening>,
@@ -1650,6 +1672,12 @@ pub struct ViewerExplorer {
     #[serde(default)]
     pub improve: u64,
     pub completed_max: Option<u64>,
+    /// A search of 8M nodes can be picked (`AV2_SMALL_FIRST`).
+    #[serde(default)]
+    pub small: bool,
+    /// The numbers of pieces whose first search is the small one.
+    #[serde(default)]
+    pub small_men: Option<(u32, u32)>,
     pub own: Option<OwnRequest>,
     /// v1 `_suggest_pending_context`: the account's own pending suggestion
     /// here, `(name, comment, move order in SAN)`.
@@ -1681,6 +1709,7 @@ pub enum PageKind {
     Workers,
     Contributor,
     Clubs,
+    Endgames,
     /// Pages that change only with a deploy (docs).
     Static,
 }
@@ -1716,6 +1745,14 @@ pub trait SiteRead: Send + Sync {
     /// The explorer page of `key` reached by `route` (UCI moves from the
     /// start position, v1 `?play=`); `None` when the position is unknown.
     fn explorer(&self, key: &str, route: &[String]) -> Option<ExplorerView>;
+    /// The moves from a solved position to mate; empty when it has no mate
+    /// length.  `play` is the `?play=` that leads to it.
+    fn open_proof(&self, _key: &str) -> ProofOpen {
+        ProofOpen::No("There is no proof of this position.")
+    }
+    fn mate_line(&self, _key: &str, _play: &str) -> Vec<LineStep> {
+        vec![]
+    }
     /// The conquest map below a position (`conquest::MapView`).
     fn conquest(&self, _key: &str, _route: &[String]) -> Option<serde_json::Value> {
         None
@@ -1776,6 +1813,22 @@ pub trait SiteRead: Send + Sync {
     }
     /// The positions `user` follows, the latest first.
     fn follows(&self, _user: &str) -> Vec<Followed> {
+        Vec::new()
+    }
+    /// The position takes the notes of players (`pages::notes`).
+    fn takes_note(&self, _key: &str) -> bool {
+        false
+    }
+    /// The next position of the notes' list, after `after`, for `user`.
+    fn next_note(&self, _after: &str, _user: &str) -> Option<String> {
+        None
+    }
+    /// `account` has a note on the position.
+    fn noted(&self, _key: &str, _account: &str) -> bool {
+        false
+    }
+    /// The positions where notes of one group differ: key and ending.
+    fn note_flags(&self) -> Vec<(String, String)> {
         Vec::new()
     }
     /// The value (White's side) and status a position shows; `None` when it

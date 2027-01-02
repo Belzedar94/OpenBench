@@ -92,6 +92,8 @@ pub struct BacklogRefill {
     queue: Option<QueueLook>,
     history: Option<HistoryLook>,
     prio: Option<Arc<V1Priority>>,
+    /// The evals the pages show; without it, the stored ones.
+    shown: Option<av2_store::Reader>,
     running: AtomicBool,
 }
 
@@ -106,7 +108,13 @@ impl Drop for Running<'_> {
 
 impl BacklogRefill {
     pub fn new(cfg: BacklogRefillConfig, queue: Option<QueueLook>, history: Option<HistoryLook>, prio: Option<Arc<V1Priority>>) -> Self {
-        BacklogRefill { cfg, queue, history, prio, running: AtomicBool::new(false) }
+        BacklogRefill { cfg, queue, history, prio, shown: None, running: AtomicBool::new(false) }
+    }
+
+    /// The main lines are read with this reader's evals.
+    pub fn showing(mut self, shown: av2_store::Reader) -> Self {
+        self.shown = Some(shown);
+        self
     }
 
     pub fn is_running(&self) -> bool {
@@ -159,6 +167,7 @@ impl BacklogRefill {
                 queue,
                 history: self.history.as_ref(),
                 prio: self.prio.as_deref(),
+                shown: self.shown.as_ref(),
                 quiet: self.cfg.quiet,
                 save_to: (!dry_run).then_some(&self.cfg.state_path),
                 state_path: &self.cfg.state_path,
@@ -202,6 +211,7 @@ struct CtxIo<'a> {
     queue: &'a QueueLook,
     history: Option<&'a HistoryLook>,
     prio: Option<&'a V1Priority>,
+    shown: Option<&'a av2_store::Reader>,
     quiet: Option<(u32, u32)>,
     save_to: Option<&'a PathBuf>,
     state_path: &'a PathBuf,
@@ -209,17 +219,19 @@ struct CtxIo<'a> {
 }
 
 impl CtxIo<'_> {
-    /// The positions of a file of keys next to the state, in its order, that
-    /// `want` takes.
-    fn listed(&self, file: &str, want: impl Fn(&dyn GraphRead, PosId) -> bool) -> Vec<u64> {
+    /// The positions of a file of keys next to the state that `want` takes, in
+    /// its order, each with its place in it.
+    fn listed(&self, file: &str, want: impl Fn(&dyn GraphRead, PosId) -> bool) -> Vec<(u32, u64)> {
         let text = std::fs::read_to_string(self.state_path.with_file_name(file)).unwrap_or_default();
-        let keys: Vec<Key> = text.lines().filter_map(|l| Key::from_hex(l.split(' ').next()?).ok()).collect();
+        let keys: Vec<(u32, Key)> =
+            (0..).zip(text.lines()).filter_map(|(i, l)| Some((i, Key::from_hex(l.split(' ').next()?).ok()?))).collect();
         let mut found = Vec::new();
         for part in keys.chunks(100) {
             let mut ids = Vec::new();
             // A read may run again: it starts over.
             self.ctx.host.read(&mut |g| {
-                ids = part.iter().filter_map(|k| g.lookup(&k.fingerprint())).filter(|id| want(g, *id)).map(|id| id.0).collect();
+                let known = part.iter().filter_map(|(i, k)| Some((*i, g.lookup(&k.fingerprint())?)));
+                ids = known.filter(|(_, id)| want(g, *id)).map(|(i, id)| (i, id.0)).collect();
             });
             found.append(&mut ids);
         }
@@ -247,11 +259,18 @@ impl RefillIo for CtxIo<'_> {
         self.ctx.host.read(f);
     }
 
-    fn quick(&mut self) -> HashSet<u64> {
-        self.listed(QUICK_FILE, |_, _| true).into_iter().collect()
+    fn shown(&mut self, f: &mut dyn FnMut(&dyn av2_model::GraphRead)) {
+        match self.shown {
+            Some(r) => r.read(|v| f(v)),
+            None => self.graph(f),
+        }
     }
 
-    fn last(&mut self) -> Vec<u64> {
+    fn quick(&mut self) -> HashSet<u64> {
+        self.listed(QUICK_FILE, |_, _| true).into_iter().map(|(_, id)| id).collect()
+    }
+
+    fn last(&mut self) -> Vec<(u32, u64)> {
         self.listed(LAST_FILE, |g, id| {
             let (c, visits) = (g.core(id), g.ext(id).map_or(0, |x| x.visits));
             c.is_open() && (visits == 0 || second_look(!c.black_to_move(), visits, c.backed().or(c.eval()).map(i32::from)))

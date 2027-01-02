@@ -41,10 +41,16 @@
     return fetch(navUrl(u), {headers: headers, credentials: 'same-origin'});
   }
 
+  // With "Search all new moves" on, evals land while the reader moves around.
+  function freshFor() {
+    try { if (localStorage.getItem('atomicdb-every-move') === '1') { return 3000; } } catch (e) {}
+    return FRESH_MS;
+  }
+
   function load(u, early) {
     const key = u.pathname + u.search;
     let hit = cache.get(key);
-    if (hit && Date.now() - hit.at > FRESH_MS) { cache.delete(key); hit = null; }
+    if (hit && Date.now() - hit.at > freshFor()) { cache.delete(key); hit = null; }
     if (!hit) {
       hit = {at: Date.now(), early: early};
       hit.p = ask(u, early).then(r => { if (!r.ok) { throw new Error('nav ' + r.status); } return r.json(); });
@@ -109,9 +115,13 @@
     // it, or it never shows and "Request N selected" stays at 0.
     if (window.atomicdbMultiSelect) { window.atomicdbMultiSelect(); }
     if (window.atomicdbProofUpload) { window.atomicdbProofUpload(); }
+    if (window.atomicdbProofOpen) { window.atomicdbProofOpen(); }
     if (window.atomicdbLineSweep) { window.atomicdbLineSweep(); }
     if (window.atomicdbConquest) { window.atomicdbConquest(); }
     if (window.atomicdbProveHere) { window.atomicdbProveHere(); }
+    if (window.atomicdbNotes) { window.atomicdbNotes(); }
+    // Last: the app takes the page as the others left it.
+    if (window.atomicdbPhone) { window.atomicdbPhone(); }
     loadBest();
     return true;
   }
@@ -150,17 +160,24 @@
     return row && row.pathname.startsWith(EXPLORE) ? row.href : href;
   }
 
+  // The same position again, with what has landed since (multiselect.js).
+  window.atomicdbRefresh = async function () {
+    const at = location.href;
+    const gen = window.__av2Gen;
+    const u = explorerUrl(at);
+    if (!u || !ready()) { return; }
+    cache.delete(u.pathname + u.search);
+    try {
+      const data = await load(u, false);
+      // Not over a move played in the meantime.
+      if (location.href === at && window.__av2Gen === gen) { apply(data); }
+    } catch (e) {}
+  };
+
   // Board moves and play-a-line go through here (islands/board.rs, explore.js).
   window.atomicdbNavigate = function (href) {
     href = tableLink(href);
     return go(href, true).then(done => { if (!done) { location.assign(href); } });
-  };
-
-  // The same position again, in place: a setting that the server's page or an
-  // island reads only once (shell.rs renew()).
-  window.atomicdbRenew = function () {
-    cache.delete(location.pathname + location.search);
-    return go(location.href, false);
   };
 
   document.addEventListener('click', function (e) {

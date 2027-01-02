@@ -62,6 +62,13 @@ pub struct LeaseReq {
     /// shows ("Search here").
     #[serde(default)]
     pub only: Option<u64>,
+    /// Its engine has a net from before 27-Dec-2026: a worker that does not
+    /// update itself.  See `QueueState::wants_the_new_net`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub old_net: bool,
+    /// This lease takes a main line first (`QueueState::main_line_before`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub main_line: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -618,6 +625,13 @@ pub enum Input {
         #[serde(default)]
         step_budget: Option<usize>,
     },
+    /// The server takes one step of rows from `lists` itself, so that `cap`
+    /// of their searches wait (`QueueState::backlog_house`).
+    BacklogHouse {
+        now: Ms,
+        lists: Vec<String>,
+        cap: usize,
+    },
     /// The +16 sweep: a new plan, the drip, the operator actions (Q-10.1..Q-10.11).
     Sweep16 {
         now: Ms,
@@ -658,10 +672,14 @@ pub enum Input {
         now: Ms,
         moves: Vec<crate::backlog_load::TierMove>,
     },
-    /// The `held` list as its last walk left it (`QueueState::held_changes`):
-    /// rows to open or move, and OPEN rows no longer needed.
+    /// A list a walk makes (`HELD_REPLIES`, `MAIN_LINES`) as its last walk
+    /// left it (`QueueState::held_changes`): rows to open or move, and OPEN
+    /// rows no longer needed.
     BacklogHeld {
         now: Ms,
+        /// Inputs logged before `MAIN_LINES` came do not name their list.
+        #[serde(default = "held_replies")]
+        backlog: String,
         rows: Vec<crate::held::HeldRow>,
         gone: Vec<u64>,
     },
@@ -752,6 +770,10 @@ pub enum Input {
     },
 }
 
+fn held_replies() -> String {
+    crate::backlog::HELD_REPLIES.into()
+}
+
 impl Input {
     pub fn now(&self) -> Ms {
         match self {
@@ -789,6 +811,7 @@ impl Input {
             | Input::BacklogSubscribe { now, .. }
             | Input::BacklogUnsubscribe { now, .. }
             | Input::BacklogTopUp { now, .. }
+            | Input::BacklogHouse { now, .. }
             | Input::Sweep16 { now, .. }
             | Input::LandingArms { now, .. }
             | Input::HistoryWalk { now, .. }

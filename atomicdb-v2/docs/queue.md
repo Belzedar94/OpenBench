@@ -525,6 +525,7 @@ loader rows of `::ClearWins` / `::ClearWinsTiers`).  Code:
 | `scan_deep_step`, `order_deep_wins`, `deep_tree_match` (`load-deep-wins [--tree] [--below-mate]`) | `scan_deep_step(...)`, `walk_deep_tree(graph, root, ...)`, `order_deep_wins(found, tree, below_mate)` | `BacklogLoad { DEEP_WINS }` |
 | `walk_best_line`, `best_line_check` (`load-best-line`) | `walk_best_line(graph, root, ...)`, `best_line_check(q, env, keys)` | `BacklogLoad { BEST_LINE }` |
 | v2 only (Eclipsia, 23-Dec-2026): the unsearched replies that hold evals back; after them the last open replies of positions elsewhere (Max, 29-Dec-2026; `last-replies.keys`), also those searched once that White wins by the shown value (`second_look`) | `held::HeldWalk`, `held::held_step`, `QueueState::held_changes` | `BacklogHeld` |
+| v2 only (math_god, 28-Dec-2026; off): the moves nobody searched where the main lines end in an old eval | `held::HeldWalk` with `main_lines::main_step`, `QueueState::held_changes` | `BacklogHeld { backlog: "main-lines", .. }` |
 
 - **Task history.** The scans read `AnalysisTask(state=COMPLETED)` in an id
   window; the step takes the history rows of the window (`HistoryRow`, the

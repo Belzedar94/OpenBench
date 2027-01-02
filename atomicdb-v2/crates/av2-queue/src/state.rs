@@ -381,6 +381,19 @@ impl QueueState {
     pub fn retained_count(&self) -> usize {
         self.tasks.len()
     }
+    /// Every row the queue holds for a position, whatever its state, lowest id
+    /// first.  A page that needs the rows of a few positions asks here: a walk
+    /// over `tasks()` for each of them took a minute on a busy day.
+    pub fn tasks_of(&self, pos: u64) -> impl Iterator<Item = &Task> {
+        self.idx.by_pos.get(&pos).into_iter().flatten().filter_map(|id| self.tasks.get(id))
+    }
+    /// The PENDING and LEASED rows, lowest id first (`tasks()` also walks the
+    /// finished ones, which are far more).
+    pub fn live_tasks(&self) -> impl Iterator<Item = &Task> {
+        let mut ids: Vec<u64> = self.idx.pending.iter().chain(self.idx.leased.iter()).copied().collect();
+        ids.sort_unstable();
+        ids.into_iter().filter_map(|id| self.tasks.get(&id))
+    }
     /// Live (PENDING or LEASED) tasks of a position, lowest id first.
     pub fn live_tasks_of(&self, pos: u64) -> Vec<&Task> {
         self.idx.by_pos.get(&pos).into_iter().flatten().filter_map(|id| self.tasks.get(id)).filter(|t| t.state.charged()).collect()

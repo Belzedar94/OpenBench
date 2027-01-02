@@ -56,38 +56,12 @@
     show(!open());
   });
 
-  // One group of settings at a time; the arrow keys go from tab to tab.
-  const tabs = Array.from(panel.querySelectorAll('[data-settingstab]'));
-  function pick(tab) {
-    tabs.forEach(function (other) {
-      const on = other === tab;
-      other.setAttribute('aria-selected', on ? 'true' : 'false');
-      other.tabIndex = on ? 0 : -1;
-      document.getElementById(other.getAttribute('aria-controls')).hidden = !on;
-    });
-  }
-  tabs.forEach(function (tab, i) {
-    tab.addEventListener('click', function () { pick(tab); });
-    tab.addEventListener('keydown', function (event) {
-      const step = {ArrowRight: 1, ArrowLeft: -1}[event.key];
-      if (!step) return;
-      event.preventDefault();
-      // The arrow keys also walk the line of a position.
-      event.stopPropagation();
-      const next = tabs[(i + step + tabs.length) % tabs.length];
-      pick(next);
-      next.focus();
-    });
-  });
-
   themeInputs.forEach(function (input) {
     input.addEventListener('change', function () {
       if (!input.checked || root.dataset.theme === input.value) return;
       const toggle = document.getElementById('theme-toggle');
       if (toggle) {
         toggle.click();
-        // The switch stands outside the panel: its click closed it.
-        show(true);
         return;
       }
       root.dataset.theme = input.value;
@@ -208,9 +182,7 @@
   // listens for 'atomicdb-arrow' to repaint the arrow while the picker moves.
   const arrowKey = 'atomicdb-arrow';
   const arrowPicker = document.getElementById('settings-board-arrow');
-  function arrowDefault() {
-    return root.dataset.look === 'classic' ? '#15781b' : '#ff9d2e';
-  }
+  const ARROW_DEFAULT = root.dataset.look === 'classic' ? '#15781b' : '#ff9d2e';
 
   function storedArrow() {
     try {
@@ -224,11 +196,11 @@
 
   function announceArrow(colour) {
     window.dispatchEvent(new CustomEvent('atomicdb-arrow',
-      {detail: colour || arrowDefault()}));
+      {detail: colour || ARROW_DEFAULT}));
   }
 
   if (arrowPicker) {
-    arrowPicker.value = storedArrow() || arrowDefault();
+    arrowPicker.value = storedArrow() || ARROW_DEFAULT;
     arrowPicker.addEventListener('input', function () {
       try {
         window.localStorage.setItem(arrowKey, arrowPicker.value);
@@ -249,17 +221,10 @@
         // Nothing stored to forget.
       }
       syncBoard();
-      if (arrowPicker) arrowPicker.value = arrowDefault();
+      if (arrowPicker) arrowPicker.value = ARROW_DEFAULT;
       announceArrow(null);
     });
   }
-
-  // The other colours of the site (shell.rs): the defaults change with them.
-  window.addEventListener('atomicdb-look', function () {
-    syncBoard();
-    if (arrowPicker) arrowPicker.value = storedArrow() || arrowDefault();
-    announceArrow(storedArrow());
-  });
 
   window.addEventListener('storage', function (event) {
     if (event.key === boardKey) {
@@ -269,7 +234,7 @@
     }
     if (event.key === arrowKey) {
       const colour = storedArrow();
-      if (arrowPicker) arrowPicker.value = colour || arrowDefault();
+      if (arrowPicker) arrowPicker.value = colour || ARROW_DEFAULT;
       announceArrow(colour);
       return;
     }

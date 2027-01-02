@@ -784,7 +784,7 @@ impl Sweeper {
                 some.iter()
                     .filter_map(|&p| {
                         let closed = g.core(PosId(p)).status() != Status::Unknown;
-                        let searched = g.ext(PosId(p)).is_some_and(|x| x.nodes_invested != 0 || x.backed_nodes != 0);
+                        let searched = g.ext(PosId(p)).is_some_and(|x| x.nodes_invested != 0);
                         (closed || searched).then_some((p, closed))
                     })
                     .collect()

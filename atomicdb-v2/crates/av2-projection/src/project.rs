@@ -772,6 +772,12 @@ impl Projector {
     /// jobs are `name#0`, `name#1`...: while one of them runs, the others
     /// were taken away and not lost (celierra, 29-Dec-2026).  A page of the
     /// site that searched here (`browser-…`) is closed and not lost either.
+    /// `count` is the computers that stopped since `before` (in minutes) and
+    /// are still silent: one that stops three times is one (rhaxier,
+    /// 1-Jan-2027).
+    /// `after` = 1: all of them ran a worker with an old net, which gets no
+    /// search (`AV2_NEW_NET_ONLY`; math_god, 31-Dec-2026).  A 2 in an old
+    /// notice: and on a Mac, which had no newer engine until 2-Jan-2027.
     fn stopped_workers(&mut self) -> Result<()> {
         let minute = self.clock.div_euclid(60_000);
         if minute == self.minute {
@@ -795,28 +801,47 @@ impl Projector {
             return Ok(());
         }
         set("workers_told", upto)?;
-        let stopped: Vec<(String, i64, String)> = c
+        let stopped: Vec<(String, i64, String, i64)> = c
             .prepare_cached(
-                "WITH ping AS (SELECT user, last_seen, substr(machine, 1, instr(machine || '#', '#') - 1) AS computer
+                "WITH ping AS (SELECT user, last_seen, COALESCE(worker_build, 0) AS build,
+                                      substr(machine, 1, instr(machine || '#', '#') - 1) AS computer
                                FROM worker_ping WHERE last_seen > ?1 AND user <> '' AND machine NOT LIKE 'browser-%')
-                 SELECT user, COUNT(DISTINCT computer), MIN(computer) FROM ping AS p WHERE last_seen <= ?2 AND NOT EXISTS
+                 SELECT user, COUNT(DISTINCT computer), MIN(computer),
+                        MIN(build < ?3) FROM ping AS p WHERE last_seen <= ?2 AND NOT EXISTS
                      (SELECT 1 FROM ping AS o WHERE o.user = p.user AND o.computer = p.computer AND o.last_seen > ?2)
                  GROUP BY user ORDER BY user",
             )?
-            .query_map([told, upto], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .query_map([told, upto, av2_model::nets::NEW_NET_BUILD], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<std::result::Result<_, _>>()?;
-        for (account, count, name) in stopped {
+        for (account, count, name, old) in stopped {
             if !crate::query::notice_prefs_of(c, &account)?.workers {
                 continue;
             }
-            let more = c
+            let unread: Option<(i64, Option<i64>)> = c
                 .prepare_cached(
-                    "UPDATE news SET count = count + ?2, status = '', created = ?3 WHERE username = ?1 AND kind = 'workers' AND seen = 0",
+                    "SELECT id, before FROM news WHERE username = ?1 AND kind = 'workers' AND seen = 0 ORDER BY id DESC LIMIT 1",
                 )?
-                .execute(params![account, count, self.clock])?;
-            if more == 0 {
-                c.prepare_cached("INSERT INTO news(username, kind, status, count, created) VALUES (?1, 'workers', ?2, ?3, ?4)")?
-                    .execute(params![account, if count == 1 { name.as_str() } else { "" }, count, self.clock])?;
+                .query_row([&account], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?;
+            let status = |count: i64, name: String| if count == 1 { name } else { String::new() };
+            if let Some((id, since)) = unread {
+                let (count, name): (i64, String) = c
+                    .prepare_cached(
+                        "SELECT COUNT(*), COALESCE(MIN(computer), '') FROM
+                             (SELECT substr(machine, 1, instr(machine || '#', '#') - 1) AS computer FROM worker_ping
+                              WHERE user = ?1 AND machine NOT LIKE 'browser-%'
+                              GROUP BY computer HAVING MAX(last_seen) > ?2 AND MAX(last_seen) <= ?3)",
+                    )?
+                    .query_row(params![account, since.map_or(told, |m| m * 60_000), upto], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                c.prepare_cached(
+                    "UPDATE news SET count = ?2, status = ?3, created = ?4, after = MIN(COALESCE(after, 0), ?5) WHERE id = ?1",
+                )?
+                .execute(params![id, count, status(count, name), self.clock, old])?;
+            } else {
+                c.prepare_cached(
+                    "INSERT INTO news(username, kind, status, count, created, after, before) VALUES (?1, 'workers', ?2, ?3, ?4, ?5, ?6)",
+                )?
+                .execute(params![account, status(count, name), count, self.clock, old, told.div_euclid(60_000)])?;
             }
             self.stats.notifications += 1;
         }
@@ -1335,6 +1360,16 @@ impl Projector {
             }
             MetaOp::Follow { account, key, on: false, .. } => {
                 c.prepare_cached("DELETE FROM follow WHERE account = ?1 AND key = ?2")?.execute([account, key])?;
+            }
+            MetaOp::Note { account, key, result, sure, tags, why } => {
+                c.prepare_cached(
+                    "INSERT INTO note(key, account, result, sure, tags, why, created, updated) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+                     ON CONFLICT(key, account) DO UPDATE SET result = ?3, sure = ?4, tags = ?5, why = ?6, updated = ?7",
+                )?
+                .execute(params![key, account, result, sure, tags.join(","), why, at])?;
+            }
+            MetaOp::NoteGone { account, key } => {
+                c.prepare_cached("DELETE FROM note WHERE key = ?1 AND account = ?2")?.execute([key, account])?;
             }
             MetaOp::FollowNews { key, value, status } => self.follow_news(&key, value, &status)?,
             MetaOp::SweepEnded { account, key, route, state, searches, solved } => {

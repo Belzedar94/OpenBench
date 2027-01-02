@@ -92,7 +92,9 @@ reason.
 
 **Limits.** Compressed size up to 4 MiB, `positions` up to 50M, check time
 up to 270 s. The check runs on the preparers, like SOLVE certificates, never
-on a land thread.
+on a land thread. A file that a trusted account uploads gets 30 minutes: after
+270 s the answer is `202 {"status": "checking"}` and the check goes on by
+itself (31-Dec-2026).
 
 ## What the tree gets
 
@@ -128,6 +130,12 @@ An accepted proof also writes some of the positions below its root (jean,
   main line can be followed. It ends where the proof does: at a mate in two at
   most, or at a tablebase win. When the tree already knows a shorter mate, this
   line is not the one shown and is not created.
+- the proof's move in every position the tree already has with the winner to
+  move, unless the tree has a move that is as good: the number that the page
+  shows has to follow from the moves below it (cz_eclipsia, 1-Jan-2027);
+- where the line that the page shows, from the proof's own position down,
+  stops at a position of the proof before the mate, the longest line from there
+  too (at most 15 of them).
 
 The other positions are branches below a solved position. They stay in the
 stored proof only, and a move to one of them is not written: a position with
@@ -156,7 +164,8 @@ the loser to move counts as expanded only with every reply in the tree.
 - It is done after the upload, in the background, in small parts
   (`maintenance/proof_positions.rs`), with one `PROOF_POSITIONS` event at the
   end. New positions are born closed and have no event of their own.
-  Uploads accepted before this existed are written too.
+  The proofs of people that were written by an older version are written
+  again, one at a time, when no other proof waits.
 - `AV2_PROOF_POSITIONS` is the most positions with the winner to move looked up
   per proof, from its root down (4,000,000 by default); 0 turns it off.
 
@@ -169,8 +178,9 @@ the loser to move counts as expanded only with every reply in the tree.
 - Any signed-in account may upload (decided by jean, 15-Dec); the check is
   the trust. Untrusted accounts: one check at a time and 10 minutes of
   checks an hour. Trusted and staff accounts (`trust.rs`): two at a time and
-  40 minutes an hour. A check costs at least one second, and a rejected proof
-  costs its time like an accepted one. (Until 23-Dec: 20 and 100 uploads an
+  40 minutes an hour; the proofs that their workers send (`worker=1`) have two
+  places of their own and no limit an hour (1-Jan-2027). A check costs at least
+  one second, and a rejected proof costs its time like an accepted one. (Until 23-Dec: 20 and 100 uploads an
   hour, which small proofs used up in minutes.)
 - Workers (`AV2_WORKER_PROVARI=<seconds>`, off by default; Max, 30-Dec-2026):
   after a search that ends with a win which the site cannot check by itself,
@@ -185,6 +195,10 @@ the loser to move counts as expanded only with every reply in the tree.
   memory_mb}`. Their provari tries it beside the search; the proof comes the
   same way. `POST /atomicdb/api/prove-next` hands the same list to the browser
   of somebody signed in ("Prove the next one"), `{}` when none waits.
+- Machines that only run provari (`--provari-only`; jean, 31-Dec-2026):
+  `POST /atomicdb/api/prove-list` with the credentials of a trusted account
+  and `n` gives up to 64 of the same list, `{"wins": [...]}`. Their proofs come
+  with `worker=1&list=1`: two checks at a time, no limit an hour.
 - A proof for a position not yet in the tree creates the node (decided by
   jean, 15-Dec), attached the same way a manual request attaches a new
   position, then closes it.

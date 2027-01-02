@@ -32,7 +32,6 @@ pub struct PosInfo {
     pub first_line_mate: Option<i64>,
     pub white_to_move: bool,
     pub nodes_invested: u64,
-    pub backed_nodes: u64,
     /// `logic.tb_applicable(fen)` with the default 6 men (Q-2.27).
     pub tb_applicable: bool,
 }
@@ -352,7 +351,6 @@ impl<G: GraphRead + ?Sized> QueueEnv for GraphEnv<'_, G> {
             first_line_mate: if ext.analysis.is_none() { None } else { self.graph.blob(ext.analysis).and_then(|b| first_line_mate(&b)) },
             white_to_move: white,
             nodes_invested: ext.nodes_invested,
-            backed_nodes: ext.backed_nodes,
             tb_applicable: fen.as_deref().map(|f| tb_applicable(f, 6)).unwrap_or(false),
         }
     }

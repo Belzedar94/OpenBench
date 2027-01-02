@@ -124,7 +124,7 @@ fn people(s: &AppState, w: PeopleWrite) -> Result<PeopleAnswer, Response<Body>> 
     writer.people(w).map_err(busy)
 }
 
-fn with_voter_cookie(mut r: Response<Body>, token: &str, minted: bool) -> Response<Body> {
+pub(crate) fn with_voter_cookie(mut r: Response<Body>, token: &str, minted: bool) -> Response<Body> {
     if minted
         && let Ok(v) =
             HeaderValue::from_str(&format!("{VOTER_COOKIE}={token}; Max-Age={VOTER_COOKIE_SECONDS}; Path=/; HttpOnly; SameSite=Lax"))

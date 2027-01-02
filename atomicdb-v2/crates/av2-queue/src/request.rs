@@ -83,9 +83,11 @@ pub fn effective_account(author: &str, backers: &[String], loads: &BTreeMap<Stri
     if best == author { String::new() } else { best.to_string() }
 }
 
-/// `is_unexplored(child)` (Q-8.16).
+/// Open, and no engine has searched the position itself.  v1 (Q-8.16) also
+/// left out a position with a search somewhere below it; math_god and
+/// jean_heibig, 1-Jan-2027: an eval from below is not a search.
 pub fn is_unexplored(p: &PosInfo) -> bool {
-    p.status == Status::Unknown && p.nodes_invested == 0 && p.backed_nodes == 0
+    p.status == Status::Unknown && p.nodes_invested == 0
 }
 
 /// `is_unjudged(child)` (Q-8.17).
@@ -490,6 +492,11 @@ impl QueueState {
         floor = floor.max(budget_for(&p));
         if completed_max.is_none() && floor == FIRST_SEARCH_NODES {
             floor = self.first_size(pos, env);
+            // Whoever picks 8M gets 8M, whatever the number of pieces
+            // (jean_heibig, 31-Dec-2026).
+            if let Some(b) = budget_floor.filter(|&b| b < floor && crate::budget::request_sizes().contains(&b)) {
+                floor = b;
+            }
         }
         if let Some(b) = budget_floor.filter(|&b| b > 0) {
             floor = floor.max(b);
@@ -1007,6 +1014,7 @@ impl QueueState {
             campaign: None,
             house: false,
             house_first: false,
+            share_house: false,
         };
         // With this neutral worker every USER row comes before AUTO/FILL.
         let mut order = self.merge(&ctx, now, env);

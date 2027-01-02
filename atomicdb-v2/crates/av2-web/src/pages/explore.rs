@@ -14,7 +14,7 @@
 use super::{Page, json_script};
 use crate::format::*;
 use crate::islands::board::{Board, BoardData};
-use crate::islands::request::{RequestProps, RequestRow};
+use crate::islands::request::{BigButton, RequestProps, RequestRow};
 use crate::pages::shell::{Meta, play_param};
 use crate::read::*;
 use leptos::prelude::*;
@@ -30,10 +30,11 @@ const CAMPAIGN_NAME_MAX: u32 = 64;
 
 /// The proof column switch (Settings, "Proof column"): pn / dn by default;
 /// with `data-proofcol="est"` the entropy column, right after it, takes its
-/// place.  The "Proof" tick of "Columns" hides whichever of the
+/// place.  The "pn" checkbox of "Explorer columns" hides whichever of the
 /// two is shown.  `atomicdb.css` hides pn / dn by position (4), depth is
-/// hidden by class here (`.depthcol`).
-pub const EST_COL_CSS: &str = ".movecols table tr > .estcol{display:none}:root[data-hidecols~=\"depth\"] .movecols table tr > .depthcol{display:none}:root[data-proofcol=\"est\"] .movecols table tr > :nth-child(4){display:none}:root[data-proofcol=\"est\"]:not([data-hidecols~=\"pn\"]) .movecols table tr > .estcol{display:table-cell}";
+/// hidden by class here (`.depthcol`).  How a move was solved (math_god,
+/// 31-Dec-2026) is off until its box is ticked (`data-howcol`).
+pub const EST_COL_CSS: &str = ".movecols table tr > .estcol{display:none}:root[data-hidecols~=\"depth\"] .movecols table tr > .depthcol{display:none}:root[data-proofcol=\"est\"] .movecols table tr > :nth-child(4){display:none}:root[data-proofcol=\"est\"]:not([data-hidecols~=\"pn\"]) .movecols table tr > .estcol{display:table-cell}.movecols table tr > .howcol{display:none}:root[data-howcol] .movecols table tr > .howcol{display:table-cell}";
 
 /// The entropy column header's note (as the other columns' notes).
 pub const EST_PROOF_NOTE: &str = "Entropy, shown as log10 of the estimated number of positions in the finished proof of the win from here (6.00 = a million positions): the minimum over every White move that has a value, summed over Black's replies (every legal one); \u{221e} when there is no winning estimate. A move nobody has explored yet counts at the estimate from its own eval (40 - 3.6 ln e + 0.25 n bits at +e cp with n pieces, 0 from +9900; \u{221e} at or below 0); a Black reply nobody has searched yet uses the last line of its parent's MultiPV analysis (else its parent's eval). A position whose moves have no value yet is priced from its own eval. A value in italics with a ~ comes from an eval rather than from the moves below. Queued moves don't change it.";
@@ -413,13 +414,18 @@ fn tree_row(
     ticks: Ticks,
     limit: Option<&crate::read::Limit>,
     best: Option<i32>,
+    here: &str,
 ) -> impl IntoView + use<> {
     let css = move_css(r.status, r.score, win);
     let chip = chip_cell(css, ticks, (!r.blocked && r.status == Status::Unknown).then_some((r.uci.as_str(), r.san.as_str(), r.unexplored)));
     let mut child_route = route.to_vec();
     child_route.push(r.uci.clone());
     let child_play = play_param(&child_route);
-    let url = format!("/atomicdb/explore/{}/?play={}", r.key, child_play);
+    let url = if r.outside {
+        crate::islands::board::goto_url(here, &r.uci, &route.join(","))
+    } else {
+        format!("/atomicdb/explore/{}/?play={}", r.key, child_play)
+    };
     let pending = r.pending.clone().map(|p| {
         let style = (p.label == "queued").then_some("border-style:dashed");
         view! { " "<span class="backed-mark pending-mark" data-pending=p.label.clone() title=p.tip style=style>{p.label.clone()}</span> }
@@ -465,6 +471,7 @@ fn tree_row(
         None if looked => ("10k".to_string(), Some("only a quick look of 10,000 nodes".to_string())),
         None => ("-".to_string(), r.unexplored.then(|| "no engine has searched this position itself yet".to_string())),
     };
+    let how = r.status.is_closed().then(|| closure_words(r.closure.as_deref().unwrap_or_default()).to_string());
     let enters = r.enters_opening.clone();
     let link_title = enters.as_ref().map(|o| format!("Enters {o}"));
     let san_title = (r.san != r.uci).then(|| r.uci.clone());
@@ -487,6 +494,7 @@ fn tree_row(
             <td class="dim proofnums">{proof}</td>
             <td class=est_class style=est_style title=est_title>{est}</td>
             <td class="dim depthcol" title=depth_title>{depth}</td>
+            <td class="dim howcol">{how}</td>
         </tr>
     }
 }
@@ -512,6 +520,7 @@ fn offtree_row(
             <td class="dim proofnums"></td>
             <td class="dim estproof estcol"></td>
             <td class="dim depthcol">"-"</td>
+            <td class="dim howcol"></td>
         </tr>
     }
 }
@@ -590,6 +599,9 @@ fn line_box(e: &ExplorerView) -> impl IntoView + use<> {
 /// The page's title: the opening's name.
 fn opening_title(e: &ExplorerView) -> AnyView {
     let Some(o) = &e.opening else {
+        if let Some(n) = e.notes.as_ref().filter(|n| !n.ending.is_empty()) {
+            return view! { <h2 id="opening-name">{n.ending.clone()}<small>{n.tags.join(", ")}</small></h2> }.into_any();
+        }
         let words = if e.line.is_empty() && e.line_from_root { "Starting position" } else { "Position" };
         return view! { <h2 id="opening-name">{words}</h2> }.into_any();
     };
@@ -969,6 +981,12 @@ fn proof_link(e: &ExplorerView) -> Option<impl IntoView + use<>> {
         let url = e.line.iter().find(|s| s.key == a.key).map_or_else(|| format!("/atomicdb/explore/{}/", a.key), |s| s.url.clone());
         view! { "of the position "<a href=url>{format!("{} {} up", a.plies, plies_word(a.plies))}</a>", " }
     });
+    let open = f.opens.then(|| {
+        view! {
+            <button type="button" class="reqbtn" id="proofopen" data-key=key.clone()
+                title="Shows the mate of every move the proof has, also of those that are not in the tree">"Open the proof"</button>" "
+        }
+    });
     let size = match f.bytes {
         0 => String::new(),
         b if b < 100_000 => format!("{:.1} kB", b as f64 / 1e3),
@@ -981,6 +999,7 @@ fn proof_link(e: &ExplorerView) -> Option<impl IntoView + use<>> {
         <p class="reqrow" id="proofget">
             <a class="reqbtn" href=format!("/atomicdb/api/proof?key={key}") download=""
                 title="The provari proof, as it was uploaded (.pvr). You can check it on your own computer with provari">"Download the proof"</a>" "
+            {open}
             <span class="dim" style="font-size:.8rem">{from}{about}</span>
         </p>
     })
@@ -1027,6 +1046,8 @@ fn fen_box(fen: &str) -> impl IntoView + use<> {
 #[derive(Clone, Debug, Default)]
 pub struct Viewer {
     pub v: ViewerExplorer,
+    pub name: String,
+    pub staff: bool,
     /// The receipt of a queue button (`views._queue_receipt`) and the task
     /// its Undo puts back.
     pub receipt: Option<(String, Option<String>)>,
@@ -1109,20 +1130,64 @@ pub fn request_offer(p: &PositionView, unexplored: u32, signed_in: bool) -> Requ
 /// every open reply, since a win has to answer them all, and with White to
 /// move the three best moves (vote of 30-Dec-2026).  None with White to move
 /// while no move has a value: "Search" comes first there.
-fn main_pick(white: bool, rows: &[ChildRow], offtree: usize) -> Option<(String, u32)> {
-    let open: Vec<_> = rows.iter().filter(|r| r.status == Status::Unknown && !r.blocked).collect();
+///
+/// It says how many moves and how deep (Max, cz_eclipsia; yes of
+/// jean_heibig, 1-Jan-2027): the new ones first, at `first` nodes, then those
+/// with less than 64M, then those with less than 128M.  Deeper searches are
+/// picked on purpose, in the table: until then a click on three moves with
+/// 128M was three searches of 512M.
+fn main_pick(white: bool, rows: &[ChildRow], offtree: &[LegalMove], first: u64) -> Option<BigButton> {
+    use super::viewer::{LADDER, MULTI_REQUEST_CAP, short_nodes};
+    const TOP: usize = 3;
+    let open: Vec<_> = rows.iter().filter(|r| r.status == Status::Unknown && !r.blocked && !r.outside).collect();
     if white && !open.iter().any(|r| r.score.is_some()) {
         return None;
     }
-    let n = open.len() + offtree;
-    let cap = super::viewer::MULTI_REQUEST_CAP as usize;
-    match (white, n) {
-        (_, 0) => None,
-        (_, 1) => Some((if white { "Analyze the open move" } else { "Analyze the open reply" }.into(), 1)),
-        (true, n) => Some((format!("Analyze top {} moves", n.min(3)), n.min(3) as u32)),
-        (false, n) if n > cap => Some((format!("Analyze {cap} of {n} open replies"), cap as u32)),
-        (false, n) => Some((format!("Analyze all {n} open replies"), n as u32)),
+    // Each move with its deepest search (none: new) and whether one waits.
+    let searched = |r: &ChildRow| (!r.unexplored).then(|| r.searched_nodes.unwrap_or(0));
+    let mut moves: Vec<(&str, Option<u64>, bool)> = open.iter().map(|r| (r.uci.as_str(), searched(r), r.pending.is_some())).collect();
+    moves.extend(offtree.iter().map(|m| (m.uci.as_str(), None, false)));
+    let n = moves.len();
+    if n == 0 {
+        return None;
     }
+    if white {
+        moves.truncate(TOP);
+    }
+    let free = |want: &dyn Fn(Option<u64>) -> bool| -> Vec<String> {
+        moves.iter().filter(|(_, s, waits)| !waits && want(*s)).map(|(m, ..)| m.to_string()).collect()
+    };
+    // A search of 64M can end a little short of it.
+    let below = |rung: u64| move |s: Option<u64>| s.is_some_and(|s| s < rung / 100 * 98);
+    let (new, small, half) = (free(&|s| s.is_none()), free(&below(LADDER[0])), free(&below(LADDER[1])));
+    let (picked, nodes, is_new) = match (new.is_empty(), small.is_empty()) {
+        (false, _) => (new, first, true),
+        (true, false) => (small, LADDER[0], false),
+        (true, true) => (half, LADDER[1], false),
+    };
+    let cap = MULTI_REQUEST_CAP as usize;
+    let (kind, what) = if is_new {
+        (" new", "Queues the first engine search of each of these moves, from the top of the table".to_string())
+    } else {
+        ("", format!("Each of these moves has a smaller search. Queues one of {} nodes for each", short_nodes(nodes)))
+    };
+    let words = match picked.len() {
+        0 if moves.iter().any(|m| m.2) => "In the queue".to_string(),
+        0 if n > moves.len() => format!("Top {} searched", moves.len()),
+        0 => "All searched".into(),
+        1 => format!("Search 1{kind} move \u{b7} {}", short_nodes(nodes)),
+        k if k > cap => format!("Search {cap} of {k}{kind} moves \u{b7} {}", short_nodes(nodes)),
+        k => format!("Search {k}{kind} moves \u{b7} {}", short_nodes(nodes)),
+    };
+    let title = if picked.is_empty() { "For a deeper search, tick moves in the table and pick the size".into() } else { what };
+    let nodes = if is_new || picked.is_empty() { 0 } else { nodes };
+    let moves = picked.into_iter().take(cap).collect();
+    Some(BigButton { words, title, moves, nodes })
+}
+
+/// The pieces on the board of a FEN.
+fn men(fen: &str) -> u32 {
+    fen.split(' ').next().unwrap_or_default().chars().filter(char::is_ascii_alphabetic).count() as u32
 }
 
 fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answers: Answers<'_>) -> Page {
@@ -1165,7 +1230,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
         rows: e
             .rows
             .iter()
-            .filter(|r| !r.blocked)
+            .filter(|r| !r.blocked && !r.outside)
             .map(|r| {
                 let mut rr = route.to_vec();
                 rr.push(r.uci.clone());
@@ -1206,7 +1271,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
             add_missing: if white || !open || viewer.is_none() { 0 } else { offtree.len() },
             proof: proof_row,
             sweep: open && viewer.is_some() && line_sweeps(),
-            all: if open && viewer.is_some() { main_pick(white, &e.rows, offtree.len()) } else { None },
+            all: viewer.filter(|_| open).and_then(|v| main_pick(white, &e.rows, &offtree, super::viewer::first_size(&v.v, men(&p.fen)))),
         };
         view! { <RequestRow props=props/> }
     });
@@ -1243,7 +1308,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
         (true, false) if !terminal => Ticks::Setting,
         _ => Ticks::None,
     };
-    let multi_bar = (ticks != Ticks::None).then(|| super::viewer::multi_bar(&p.key, &p.fen, viewer.is_some_and(|v| v.v.may_choose), !open));
+    let multi_bar = (ticks != Ticks::None).then(|| super::viewer::multi_bar(&p.key, &p.fen, viewer.map(|v| &v.v), !open));
 
     let stats_title = "searched = an engine looked at that move itself \u{b7} from lines only = the value was seeded from an engine line through here, and every pass seeds the top moves it reports, so they pile up over passes \u{b7} queued = analysis already requested and waiting";
     let summary = (!p.moves_summary.is_empty()).then(|| {
@@ -1256,19 +1321,20 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
     let entropy_sort = if e.entropy_attacker == Some(false) { "desc" } else { "asc" };
     let best = best_open(&e.rows);
     let rows_view = if terminal {
-        view! { <tr><td colspan="6" class="dim">"Terminal position: the game ended here."</td></tr> }.into_any()
+        view! { <tr><td colspan="7" class="dim">"Terminal position: the game ended here."</td></tr> }.into_any()
     } else {
         let tree = e
             .rows
             .iter()
             .cloned()
             .map(|r| mark_shallow(r, &p.analysis))
-            .map(|r| tree_row(r, win, stm, route, ticks, p.limit.as_ref(), best))
+            .map(|r| tree_row(r, win, stm, route, ticks, p.limit.as_ref(), best, &p.key))
             .collect_view();
         let off = offtree.into_iter().map(|m| offtree_row(m, &p.key, &route_str, ticks, stm, p.limit.as_ref())).collect_view();
         view! { {tree}{off} }.into_any()
     };
 
+    let notes = e.notes.as_ref();
     let map_play = route_str.clone();
     // A bar in every row says nothing when all of them are as long.
     let bars: Vec<u32> =
@@ -1293,6 +1359,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
                 {thanks(answers)}
                 {opening_by(&e)}
                 {e.description.as_ref().map(opening_about)}
+                {notes.filter(|_| e.opening.is_some()).and_then(super::notes::kind)}
                 <div class="board-keep">
                     <div class="board-row">
                         <span class="evalbar" aria-hidden="true"><span style=format!("height:{}%", white_share(&p))></span></span>
@@ -1327,11 +1394,12 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
                     </div>
                     <div class="fen-here" id="fen-here">{fen_box(&p.fen)}</div>
                 </div>
+                {notes.and_then(|n| super::notes::ask(n, &p.key, &back, viewer.map(|v| v.name.as_str())))}
                 {own_row}
                 {receipt}
-                {(prove_here().is_some() || search_here().is_some()).then(|| {
+                {(prove_here().is_some() || search_on_page().is_some()).then(|| {
                     let offer = |web| search_offer(&p, web, &e.request.due_label, e.request.frontier_exhausted, viewer.is_some());
-                    browser_line(&p, prove_here(), search_here().and_then(offer), viewer.is_some(), prove_next())
+                    browser_line(&p, prove_here(), search_on_page().and_then(offer), viewer.is_some(), prove_next())
                 })}
                 {open.then(|| view! { <p class="dim under-text pos-small" id="cascade" hidden=true></p> })}
                 {proof_link(&e)}
@@ -1345,6 +1413,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
             </div>
             <div class="moves-panel">
                 {hero(&e, &play)}
+                {notes.and_then(super::notes::levels)}
                 {held_note(&p)}
                 <h2 class="visually-hidden" id="moves-heading">"Moves"</h2>
                 <style inner_html=EST_COL_CSS></style>
@@ -1365,18 +1434,19 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
                                 {col_head("pn / dn", "pndn", Some("Estimated proof / disproof effort for the active campaign. Not a probability."))}
                                 {col_head_class("entropy", "estproof", Some(EST_PROOF_NOTE), Some("estcol"))}
                                 {col_head_class("depth", "depth", Some("The node budget of the deepest search each move's position has had, a dash where none has yet. Hover a cell for its visits."), Some("depthcol"))}
+                                {col_head_class("solved by", "how", Some("How each solved move was solved: a proof, a mate an engine found, its own moves, or a tablebase."), Some("howcol"))}
                             </tr>
                             {rows_view}
                         </tbody>
                     </table>
                 </div>
                 {multi_bar}
+                {notes.and_then(|n| super::notes::list(n, &p.key, &back, viewer.map(|v| (v.name.as_str(), v.staff))))}
             </div>
         </div>
     };
     Page {
         meta: Meta {
-            suggestions_link: true,
             title,
             description: Some(description),
             canonical: Some(format!("/atomicdb/explore/{}/", p.key)),
@@ -1396,11 +1466,21 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
             } else {
                 vec!["explore.js", "explore-nav.js", "conquest.js"]
             };
-            if search_here().is_some() && viewer.is_some() {
+            // For everybody, on every page: the next one may have a proof.
+            s.push("proof-open.js");
+            if search_on_page().is_some() && viewer.is_some() {
                 s.push("search-here.js");
             }
-            if prove_here().is_some() || search_here().is_some() {
+            if prove_here().is_some() || search_on_page().is_some() {
                 s.push("prove-here.js");
+            }
+            // With the notes on, the next position may take one.
+            if super::notes::on() {
+                s.push("notes.js");
+            }
+            // After the others: it takes the page as they left it.
+            if super::shell::phone_app() != super::shell::PhoneApp::Off {
+                s.push("phone.js");
             }
             s
         },
@@ -1442,11 +1522,24 @@ pub fn search_here() -> Option<&'static InBrowser> {
     ON.get_or_init(|| InBrowser::switch("AV2_SEARCH_HERE")).as_ref()
 }
 
-/// The site hands out shown wins to prove (`AV2_PROVE_WINS`, av2-server's
-/// `api/wins.rs`): after a proof the line offers the next one.
+/// "Search here" stands on the position page too (`AV2_SEARCH_ON_PAGE=1`).  Off
+/// until the admins say yes to one more button there (30-Dec-2026); the worker
+/// of the page "Run a worker" does not need it.
+fn search_on_page() -> Option<&'static InBrowser> {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    search_here().filter(|_| switched_on(&ON, "AV2_SEARCH_ON_PAGE"))
+}
+
+fn switched_on(once: &std::sync::OnceLock<bool>, name: &str) -> bool {
+    *once.get_or_init(|| std::env::var(name).is_ok_and(|v| v == "1"))
+}
+
+/// After a proof the line offers the next shown win (`AV2_PROVE_NEXT=1`, for a
+/// site that hands them out: `AV2_PROVE_WINS`, av2-server's `api/wins.rs`).
+/// Its own switch, for the same reason as `AV2_SEARCH_ON_PAGE`.
 pub fn prove_next() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("AV2_PROVE_WINS").is_ok_and(|v| !v.trim().is_empty()))
+    switched_on(&ON, "AV2_PROVE_NEXT")
 }
 
 /// The engine and the size of its search, where "Search here" is offered:
@@ -1501,7 +1594,7 @@ mod row_chip_tests {
             divided: None,
         };
         let row = ChildRow { uci: "d6c6".into(), score: Some(872), claim: Some("from engine line 2".into()), ..Default::default() };
-        let html = |r: ChildRow| tree_row(r, Status::BlackWin, "b", &[], Ticks::None, None, None).to_html().replace("<!>", "");
+        let html = |r: ChildRow| tree_row(r, Status::BlackWin, "b", &[], Ticks::None, None, None, "k").to_html().replace("<!>", "");
         let short = html(mark_shallow(row.clone(), &[raw(1853)]));
         assert!(short.contains(">~<span data-cp=\"872\"") && short.contains("only 1853 nodes, at depth 4. from engine line 2"), "{short}");
         assert!(!html(mark_shallow(row.clone(), &[raw(128_000_000)])).contains('~'));
@@ -1517,7 +1610,7 @@ mod row_chip_tests {
     fn a_quick_look_says_how_short_it_was_and_its_mate_wears_a_question_mark() {
         let html = |look: i32, stm: &'static str| {
             let r = ChildRow { uci: "d6c6".into(), look: Some(look), est_bits: Some(20.0), est_estimate: true, ..Default::default() };
-            tree_row(r, Status::WhiteWin, stm, &[], Ticks::None, None, None).to_html().replace("<!>", "")
+            tree_row(r, Status::WhiteWin, stm, &[], Ticks::None, None, None, "k").to_html().replace("<!>", "")
         };
         let h = html(-544, "b");
         assert!(h.contains("><span data-cp=\"-544\" data-stm=\"b\"") && !h.contains("data-fold"), "{h}");
@@ -1574,7 +1667,7 @@ mod row_chip_tests {
             claim_mark: Some(("unconfirmed mate".into(), "a worker reported a forced mate".into())),
             ..Default::default()
         };
-        let html = tree_row(r.clone(), Status::WhiteWin, "w", &[], Ticks::None, None, None).to_html();
+        let html = tree_row(r.clone(), Status::WhiteWin, "w", &[], Ticks::None, None, None, "k").to_html();
         assert!(html.contains("class=\"backed-mark line-returns\""), "{html}");
         assert!(html.contains("best way to avoid going back is O-O (+0.29 for White), so here the move is worth 29"), "{html}");
         assert!(html.contains("data-uci=\"e7f8 g5h6 f8e7\""), "{html}");
@@ -1583,7 +1676,7 @@ mod row_chip_tests {
         assert!(html.contains("href=\"/atomicdb/explore/k/"), "{html}");
         // A move back onto the visitor's line: its stored value, a mark, no link.
         let blocked = ChildRow { returns: false, blocked: true, score: Some(1023), ..r };
-        let html = tree_row(blocked, Status::WhiteWin, "w", &[], Ticks::None, None, None).to_html();
+        let html = tree_row(blocked, Status::WhiteWin, "w", &[], Ticks::None, None, None, "k").to_html();
         assert!(html.contains("on your line") && html.contains("data-cp=\"1023\""), "{html}");
         assert!(!html.contains("href=\"/atomicdb/explore/k/"), "{html}");
     }
@@ -1604,12 +1697,12 @@ mod row_chip_tests {
         };
         // The same words with either side to move.
         for (win, stm) in [(Status::BlackWin, "b"), (Status::WhiteWin, "w")] {
-            let html = tree_row(r.clone(), win, stm, &[], Ticks::None, None, None).to_html();
+            let html = tree_row(r.clone(), win, stm, &[], Ticks::None, None, None, "k").to_html();
             assert!(html.contains("class=\"ev-proven\">\u{2212}M3</strong>"), "{html}");
         }
         // A tablebase win for White without a distance.
         let tb = ChildRow { status: Status::WhiteWin, mate_plies: None, closure: Some("TB".into()), ..r };
-        let html = tree_row(tb, Status::BlackWin, "b", &[], Ticks::None, None, None).to_html();
+        let html = tree_row(tb, Status::BlackWin, "b", &[], Ticks::None, None, None, "k").to_html();
         assert!(html.contains("class=\"ev-proven\">White wins</strong>"), "{html}");
     }
 }
@@ -1631,28 +1724,28 @@ mod est_proof_tests {
             est_bits: Some(40.0),
             ..Default::default()
         };
-        let html = tree_row(r.clone(), Status::WhiteWin, "w", &[], Ticks::None, None, None).to_html();
+        let html = tree_row(r.clone(), Status::WhiteWin, "w", &[], Ticks::None, None, None, "k").to_html();
         assert!(html.contains("class=\"dim estproof estcol\""), "{html}");
         assert!(html.contains(">12.04</td>"), "{html}");
         assert!(html.contains("entropy 40.000 bits"), "{html}");
         let inf = ChildRow { est_bits: Some(f64::INFINITY), ..r.clone() };
-        let html = tree_row(inf, Status::WhiteWin, "w", &[], Ticks::None, None, None).to_html();
+        let html = tree_row(inf, Status::WhiteWin, "w", &[], Ticks::None, None, None, "k").to_html();
         assert!(html.contains(">\u{221e}</td>") && html.contains("no proof expected"), "{html}");
         let none = ChildRow { est_bits: None, ..r.clone() };
-        let html = tree_row(none, Status::WhiteWin, "w", &[], Ticks::None, None, None).to_html();
+        let html = tree_row(none, Status::WhiteWin, "w", &[], Ticks::None, None, None, "k").to_html();
         assert!(html.contains("class=\"dim estproof estcol\">-</td>"), "{html}");
         // jean / bmanbj, 3-Dec: a value from an eval shows apart (~, muted
         // italic, its own tooltip) and sorts with the finite values by its
         // number.
         let guess = ChildRow { est_bits: Some(40.0), est_estimate: true, unexplored: true, ..r.clone() };
-        let html = tree_row(guess, Status::WhiteWin, "w", &[], Ticks::None, None, None).to_html();
+        let html = tree_row(guess, Status::WhiteWin, "w", &[], Ticks::None, None, None, "k").to_html();
         assert!(html.contains("est-guess") && html.contains("font-style:italic"), "{html}");
         assert!(html.contains(">~12.04</td>"), "{html}");
         assert!(html.contains("Estimate from this move's eval") && html.contains("counts toward the parent like any other"), "{html}");
         assert!(html.contains("data-est=\"40\"") && html.contains("data-est-guess=\"1\""), "{html}");
         // An infinite value is never shown as an estimate.
         let inf_guess = ChildRow { est_bits: Some(f64::INFINITY), est_estimate: true, ..r };
-        let html = tree_row(inf_guess, Status::WhiteWin, "w", &[], Ticks::None, None, None).to_html();
+        let html = tree_row(inf_guess, Status::WhiteWin, "w", &[], Ticks::None, None, None, "k").to_html();
         assert!(!html.contains("est-guess") && !html.contains("data-est-guess") && html.contains("data-est=\"inf\""), "{html}");
 
         let pos2 = || PositionView { key: "a".repeat(64), fen: "4k3/8/8/8/8/8/8/R3K3 w - - 0 1".into(), ..Default::default() };
@@ -1713,6 +1806,26 @@ mod est_proof_tests {
         assert!(page.contains(".movecols table tr > .estcol{display:none}") && page.contains("data-proofcol"), "{page}");
         // depth is the 7th cell now: hidden by class, not by atomicdb.css's 6th-column rule.
         assert!(page.contains("[data-hidecols~=\"depth\"] .movecols table tr > .depthcol{display:none}"), "{page}");
+    }
+
+    /// math_god, 31-Dec-2026: how a move was solved, in a column of its own
+    /// that is off until Settings switch it on.
+    #[test]
+    fn the_solved_by_column() {
+        let row = |uci: &str, status, closure: &str| ChildRow {
+            uci: uci.into(),
+            key: uci.into(),
+            status,
+            closure: Some(closure.into()),
+            ..Default::default()
+        };
+        let rows = vec![row("a1a8", Status::WhiteWin, "SOLVE"), row("a1a7", Status::BlackWin, "TB"), row("a1a6", Status::Unknown, "")];
+        let pos = PositionView { key: "a".repeat(64), fen: "4k3/8/8/8/8/8/8/R3K3 w - - 0 1".into(), ..Default::default() };
+        let page = render_for(ExplorerView { pos, rows, ..Default::default() }, &[], None).body.replace("<!>", "");
+        for (words, n) in [("proof", 1), ("tablebase", 1), ("", 1)] {
+            assert_eq!(page.matches(&format!("<td class=\"dim howcol\">{words}</td>")).count(), n, "{words}: {page}");
+        }
+        assert!(page.contains("> .howcol{display:none}:root[data-howcol]") && page.contains("#col-how"), "{page}");
     }
 }
 
@@ -1798,9 +1911,15 @@ mod lost_to_move_tests {
         };
         let row = |m: &str| ChildRow { uci: m.into(), key: m.into(), ..Default::default() };
         let html = render_for(view("b", vec![row("e8d8")]), &[], Some(&signed_in())).body;
-        // The big button first (vote of 30-Dec-2026): every open reply.
+        // The big button first (vote of 30-Dec-2026): every open reply, the
+        // new ones before the one with a search.
         let at = |w: &str| html.find(w).unwrap_or_else(|| panic!("{w} in {html}"));
-        assert!(at("data-pick=\"3\"") < at(">Analyze all 3 open replies<") && at(">Analyze all 3 open replies<") < at(">Search 128M<"));
+        let big = ">Search 2 new moves \u{b7} 64M<";
+        assert!(at("data-moves=\"e8f8,e8d7\"") < at(big) && at(big) < at(">Search 128M<"));
+        assert!(
+            at(">Search 128M<") < at("id=\"msmainnote\"") && at("id=\"msmainnote\"") < at("class=\"act-more\""),
+            "the answer under it: {html}"
+        );
         assert!(at(">Search 128M<") < at(">Add all replies (2 missing)<") && at(">Add all replies") < at("id=\"proofup\""));
         assert_eq!(html.matches("reqbtn main").count(), 1, "one big button: {html}");
         assert_eq!(html.matches("id=\"proofup\"").count(), 1);
@@ -1811,24 +1930,59 @@ mod lost_to_move_tests {
         let html = render(view("b", vec![]), &[]).body;
         assert!(!html.contains("id=\"msadd\"") && !html.contains("msmain\"") && html.contains("Search 128M"), "signed out: {html}");
         let html = render_for(view("w", vec![]), &[], Some(&signed_in())).body;
-        assert!(!html.contains("id=\"msadd\"") && !html.contains("Analyze") && html.contains("Search 128M"), "no value yet: {html}");
+        assert!(!html.contains("id=\"msadd\"") && !html.contains("id=\"msmain\"") && html.contains("Search 128M"), "no value yet: {html}");
         let html = render_for(view("w", vec![ChildRow { score: Some(210), ..row("e8d8") }]), &[], Some(&signed_in())).body;
-        assert!(!html.contains("id=\"msadd\"") && html.contains("Analyze top 3 moves"), "White to move: {html}");
+        assert!(!html.contains("id=\"msadd\"") && html.contains(">Search 2 new moves \u{b7} 64M<"), "White to move: {html}");
     }
 
     #[test]
-    fn the_big_button_counts_what_it_searches() {
-        let row = |status, blocked| ChildRow { status, blocked, score: Some(300), ..Default::default() };
-        let open = |n| vec![row(Status::Unknown, false); n];
-        assert_eq!(main_pick(false, &open(5), 2), Some(("Analyze all 7 open replies".into(), 7)));
-        assert_eq!(main_pick(false, &open(60), 9), Some(("Analyze 64 of 69 open replies".into(), 64)));
-        assert_eq!(main_pick(true, &open(5), 30), Some(("Analyze top 3 moves".into(), 3)));
-        assert_eq!(main_pick(true, &open(2), 0), Some(("Analyze top 2 moves".into(), 2)));
-        assert_eq!(main_pick(true, &[], 20), None, "no move has a value yet: the position itself comes first");
+    fn the_big_button_says_what_it_searches() {
+        const M: u64 = 1_000_000;
+        // `m3:64` has a search of 64M, `m3` none, `m3+` waits for one.
+        let rows = |list: &str| -> Vec<ChildRow> {
+            let row = |w: &str| {
+                let (uci, nodes) = w.split_once(':').map_or((w, None), |(u, n)| (u, n.trim_end_matches('+').parse::<u64>().ok()));
+                let pending = w.ends_with('+').then(|| Pending { label: "queued".into(), tip: String::new() });
+                let (unexplored, searched_nodes) = (nodes.is_none(), nodes.map(|n| n * M + 17));
+                ChildRow {
+                    uci: uci.trim_end_matches('+').into(),
+                    score: Some(300),
+                    unexplored,
+                    searched_nodes,
+                    pending,
+                    ..Default::default()
+                }
+            };
+            list.split_whitespace().map(row).collect()
+        };
+        let off = |n: usize| -> Vec<LegalMove> { (0..n).map(|i| LegalMove { uci: format!("x{i}"), san: format!("x{i}") }).collect() };
+        let pick = |white: bool, list: &str, outside: usize| {
+            main_pick(white, &rows(list), &off(outside), 64 * M).map(|b| (b.words, b.moves.join(" "), b.nodes / M)).unwrap_or_default()
+        };
+        let is = |words: &str, moves: &str, nodes: u64| (words.replace('|', "\u{b7}"), moves.to_string(), nodes);
+        // Black to move: every reply, new ones first, and never above 128M.
+        assert_eq!(pick(false, "a b:64 c:128", 1), is("Search 2 new moves | 64M", "a x0", 0));
+        assert_eq!(pick(false, "a:8 b:64 c:128 d:8", 0), is("Search 2 moves | 64M", "a d", 64));
+        assert_eq!(pick(false, "b:64 c:128", 0), is("Search 1 move | 128M", "b", 128));
+        assert_eq!(pick(false, "b:128 c:512", 0), is("All searched", "", 0));
+        // What waits already is not asked for again.
+        assert_eq!(pick(false, "a+ b c:64", 0), is("Search 1 new move | 64M", "b", 0));
+        assert_eq!(pick(false, "a+ c:128", 0), is("In the queue", "", 0));
+        // White to move: the best three.
+        assert_eq!(pick(true, "a:128 b c d e", 9), is("Search 2 new moves | 64M", "b c", 0));
+        assert_eq!(pick(true, "a:64 b:128 c:64 d", 9), is("Search 2 moves | 128M", "a c", 128));
+        assert_eq!(pick(true, "a:128 b:128 c:512 d", 9), is("Top 3 searched", "", 0));
+        assert_eq!(pick(true, "a:128 b:128", 0), is("All searched", "", 0));
+        assert_eq!(pick(true, "", 20), Default::default(), "no move has a value yet: the position itself comes first");
+        // At most 64 in one click.
+        let many = pick(false, "a b", 67);
+        assert_eq!((many.0.as_str(), many.1.split(' ').count()), ("Search 64 of 69 new moves \u{b7} 64M", 64));
         // Solved moves and a move back onto the line are not asked for.
-        let mixed = [row(Status::WhiteWin, false), row(Status::Unknown, true), row(Status::Unknown, false)];
-        assert_eq!(main_pick(false, &mixed, 0), Some(("Analyze the open reply".into(), 1)));
-        assert_eq!(main_pick(false, &mixed[..2], 0), None);
+        let mut mixed = rows("a b c");
+        (mixed[0].status, mixed[1].blocked) = (Status::WhiteWin, true);
+        assert_eq!(main_pick(false, &mixed, &[], 8 * M).unwrap().words, "Search 1 new move \u{b7} 8M");
+        assert_eq!(main_pick(false, &mixed[..2], &[], 64 * M), None);
+        assert_eq!((men("4k3/8/8/8/8/8/8/R3K3 w - - 0 1"), men("")), (3, 0));
     }
 
     /// A draw is good for Black, so it stays among the open moves.
@@ -2102,12 +2256,38 @@ mod lost_to_move_tests {
     fn a_position_with_an_uploaded_proof_has_the_download() {
         let mut e = won("SOLVE", Some(87));
         assert!(!render(e.clone(), &[]).body.contains("proofget"));
-        e.proof_file = Some(ProofFile { bytes: 2_367_000, positions: 2_365_055 });
+        e.proof_file = Some(ProofFile { bytes: 2_367_000, positions: 2_365_055, opens: false });
         let html = render(e.clone(), &[]).body;
         assert!(html.contains(&format!("href=\"/atomicdb/api/proof?key={}\"", e.pos.key)), "{html}");
         assert!(html.contains("Download the proof") && html.contains("2,365,055 positions, 2.4 MB"), "{html}");
-        e.proof_file = Some(ProofFile { bytes: 1_240, positions: 0 });
+        e.proof_file = Some(ProofFile { bytes: 1_240, positions: 0, opens: false });
         assert!(render(e, &[]).body.contains(">1.2 kB<"));
+    }
+
+    /// math_god, 31-Dec-2026: "Open the proof" only where the site can open it
+    /// and has not; a move only the proof has is a link that makes it.
+    #[test]
+    fn an_open_proof_on_the_page() {
+        let mut e = won("SOLVE", Some(15));
+        e.proof_file = Some(ProofFile { bytes: 1_240, positions: 155, opens: false });
+        assert!(!render(e.clone(), &[]).body.contains("id=\"proofopen\""));
+        e.proof_file = Some(ProofFile { bytes: 1_240, positions: 155, opens: true });
+        let html = render(e.clone(), &[]).body;
+        assert!(html.contains("id=\"proofopen\"") && html.contains(">Open the proof<"), "{html}");
+        e.rows = vec![ChildRow {
+            uci: "a1a7".into(),
+            san: "Ra7".into(),
+            status: Status::WhiteWin,
+            closure: Some("SOLVE".into()),
+            mate_plies: Some(15),
+            outside: true,
+            ..Default::default()
+        }];
+        let html = render(e.clone(), &[]).body;
+        assert!(html.contains(&format!("/atomicdb/goto/{}/a1a7/", e.pos.key)) && html.contains("Ra7") && html.contains("M8"), "{html}");
+        assert!(!html.contains("/atomicdb/explore//"), "a row without a key has no page yet: {html}");
+        let html = render(e.clone(), &["g1f3".into(), "f7f6".into()]).body;
+        assert!(html.contains(&format!("/atomicdb/goto/{}/a1a7/?play=g1f3%2Cf7f6\"", e.pos.key)), "the way here, encoded once: {html}");
     }
 
     /// math_god, 29-Dec-2026: a position inside a proof says where it is.
@@ -2115,12 +2295,13 @@ mod lost_to_move_tests {
     fn a_position_inside_a_proof_links_to_it() {
         let mut e = won("SOLVE", Some(51));
         let key = "ab".repeat(32);
-        e.proof_above = Some(ProofAbove { key: key.clone(), plies: 3, file: ProofFile { bytes: 2_367_000, positions: 2_365_055 } });
+        e.proof_above =
+            Some(ProofAbove { key: key.clone(), plies: 3, file: ProofFile { bytes: 2_367_000, positions: 2_365_055, opens: false } });
         let html = render(e.clone(), &[]).body;
         assert!(html.contains(&format!("href=\"/atomicdb/api/proof?key={key}\"")), "{html}");
         assert!(html.contains(&format!("href=\"/atomicdb/explore/{key}/\"")) && html.contains("3 plies up"), "{html}");
         // Its own proof comes first.
-        e.proof_file = Some(ProofFile { bytes: 1_240, positions: 0 });
+        e.proof_file = Some(ProofFile { bytes: 1_240, positions: 0, opens: false });
         assert!(!render(e, &[]).body.contains(&key));
     }
 
