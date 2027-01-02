@@ -5230,7 +5230,8 @@ span.line-go { opacity: .35; }
 .pos-actions .fen-here { order: 25; flex: 0 0 100%; }
 :root:not([data-fenbox]) .fen-here { display: none; }
 .pos-page .fenbox-here { width: 100%; margin: 0; }
-.pos-actions .act-main > #msmainnote { order: 10; }
+/* Below both rows: no button moves when it appears. */
+.pos-actions .act-main > #msmainnote { order: 45; }
 .act-main > .reqbtn, #play-best, #fen-open { padding: 11px 14px; border-radius: 8px; font-size: 14px; font-weight: 500; line-height: 1; white-space: nowrap; }
 .act-main > .reqbtn.main { margin-right: auto; padding: 11px 18px; font-size: 15px; font-weight: 500; }
 .act-main > .reqbtn.main:not(:disabled) { background: var(--accent); color: var(--accent-contrast); }

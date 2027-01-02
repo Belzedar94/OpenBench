@@ -316,9 +316,17 @@ window.atomicdbMultiSelect = function () {
         main.disabled = false;
         refresh();
         if (ok) {
-          tell(receipt(d.counts || {}), true);
+          const counts = d.counts || {};
+          tell(receipt(counts), true);
           const waiting = inFlight(d.moves || []);
-          if (waiting.length) { watch(waiting); }
+          if (waiting.length) {
+            watch(waiting);
+            // What the page itself says from now on.
+            if (!counts['queue-full']) {
+              main.textContent = 'In the queue';
+              main.disabled = true;
+            }
+          }
           return;
         }
         const why = d ? REFUSED[d.status] || 'Something went wrong'
