@@ -334,7 +334,6 @@ window.atomicdbExploreInit = function () {
           if (root.dataset.fenbox) { localStorage.setItem('atomicdb-fenbox', '1'); } else { localStorage.removeItem('atomicdb-fenbox'); }
         } catch (e) {}
         paint();
-        if (window.atomicdbFitColumn) { window.atomicdbFitColumn(); }
       });
       paint();
     }());
@@ -343,25 +342,21 @@ window.atomicdbExploreInit = function () {
 };
 
 
-// ---- The column of the board stays on screen while the moves scroll, all of
-// it when it fits (seaside_cliff, 28-Dec-2026); atomicdb.css does the rest.
+// ---- The column of the board stays on screen while the moves scroll, in one
+// piece (seaside_cliff, 28-Dec-2026); atomicdb.css needs its height for that.
     (function () {
       let col = null;
-      const grown = window.ResizeObserver && new ResizeObserver(function () {
-        if (col.classList.contains('whole')) { col.style.setProperty('--col-h', col.offsetHeight + 'px'); }
-      });
+      const measure = () => col.style.setProperty('--col-h', col.offsetHeight + 'px');
+      const grown = window.ResizeObserver && new ResizeObserver(measure);
       window.atomicdbFitColumn = function () {
         const now = document.querySelector('.cols > .board-col');
-        if (!now || !grown) { return; }
-        if (now !== col) {
-          grown.disconnect();
-          col = now;
-          grown.observe(col);
-        }
+        if (!now || !grown || now === col) { return; }
+        grown.disconnect();
+        col = now;
+        measure();
         col.classList.add('whole');
-        if (col.offsetHeight + 20 > window.innerHeight) { col.classList.remove('whole'); }
+        grown.observe(col);
       };
-      window.addEventListener('resize', () => window.atomicdbFitColumn());
     }());
 
 // ---- A click on a line of the table plays its move (vote of 30-Dec-2026);

@@ -159,7 +159,7 @@ pub fn render(q: QueueView, user: Option<&User>, viewer: BacklogViewer, query: s
                         <span>"Account"</span>
                         <span>"Waiting"</span>
                         <span title="Searches that workers are doing at this moment">"Running"</span>
-                        <span title="Requests that workers started in the last hour">"Started in 1 h"</span>
+                        <span title="Requests that workers took in the last hour; most of them are done">"Searches in 1 h"</span>
                         <span title="Part of all the nodes searched for requests in the last hour">"Nodes in 1 h"</span>
                         <span>"Oldest wait"</span>
                     </div>

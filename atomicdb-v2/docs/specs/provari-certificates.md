@@ -112,6 +112,10 @@ itself (31-Dec-2026).
   not bound the mate there (a proof rooted at a tablebase win can even have
   `moves = 0`). It closes like a TB closure today: a win, no `M<=N`, and it
   never feeds a mate distance up the tree.
+- The 50-move margin is the highest counter that the check names. It is written
+  with the closure, so that the position above closes in the same step when this
+  was its last open reply (math_god, 2-Jan-2027; until then the margin came with
+  the proof's positions, up to a minute later). The rows below can raise it.
 - Display: the usual `M<=N` with the MATE_PV text, nothing special (decided
   by jean, 15-Dec). Tablebase-assisted proofs show as a win, not a mate count.
 - The `.pvr` bytes are stored (they are small) so a re-check
