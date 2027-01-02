@@ -4556,28 +4556,14 @@ tr.fleet-quiet-row td {
   min-width: 0;
 }
 
-/* The board stays on screen while the moves scroll (Max, 28-Dec-2026), with
-   everything under it when the screen is tall enough (`whole`, explore.js;
-   seaside_cliff, 28-Dec-2026).  What opens there later moves its top up. */
+/* The board stays on screen while the moves scroll (Max, 28-Dec-2026), in one
+   piece with everything under it (`whole`, explore.js; seaside_cliff).  Where
+   that is taller than the screen its top goes up and its end stays in sight:
+   no button slides under the board (math_god, 30-Dec-2026). */
 @media (min-width: 821px) {
   .cols > .board-col.whole {
     position: sticky;
     top: min(.6rem, calc(100vh - var(--col-h, 0px) - .6rem));
-  }
-}
-
-/* On a lower screen the board and its line stay, and the rest goes behind
-   them. */
-@media (min-width: 821px) and (min-height: 600px) {
-  .cols > .board-col:not(.whole) { align-self: stretch; }
-
-  .board-col:not(.whole) .board-keep {
-    position: sticky;
-    top: .6rem;
-    z-index: 3;
-    padding-bottom: .4rem;
-    background: var(--canvas);
-    box-shadow: 0 -.6rem 0 var(--canvas);
   }
 }
 
@@ -5291,7 +5277,7 @@ span.line-go { opacity: .35; }
 .evmarks { display: inline-flex; justify-content: flex-end; gap: 4px; white-space: nowrap; }
 .evmarks .backed-mark { margin: 0; padding: 2px 5px; border-radius: 4px; font-size: 11px; line-height: 1.3; }
 .evmarks a.backed-mark { padding: 0; border: 0; font-size: 12px; }
-.evval { min-width: 54px; font-size: 14.5px; text-align: right; font-variant-numeric: tabular-nums; }
+.evval { min-width: 54px; font-size: 14.5px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .evval .ev-proven, .evval strong { font-size: inherit; font-weight: 400; }
 
 /* How promising a move is, as a strip; with the mouse on the row, or once a
