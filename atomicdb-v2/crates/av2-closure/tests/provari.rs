@@ -5,8 +5,8 @@
 use av2_closure::Out;
 use av2_closure::provari::{ProvariProof, apply_provari};
 use av2_expand::NewPosition;
-use av2_model::record::NO_MATE;
-use av2_model::{BlobRef, Closure, GraphRead, GraphWrite, PosId, Proof, Status};
+use av2_model::record::{F_EXPANDED, NO_MATE};
+use av2_model::{BlobRef, Closure, Edge, GraphRead, GraphWrite, Move, PosId, Proof, Status};
 use av2_prepare::provari_check::{PROVARI_COMMIT, PROVARI_VERSION, Report};
 use av2_rules::climb::ClimbEnv;
 use av2_rules::config::RulesConfig;
@@ -119,6 +119,33 @@ fn an_open_position_closes_with_the_bound() {
     // its own witness: the climb keeps it.
     assert!(av2_rules::conv::is_verified(&c) && av2_rules::conv::closure_is_independent(&c));
     assert_eq!(av2_rules::read::own_witness(&g, p, &c).plies, Some(31));
+}
+
+/// The last reply to be proven closes the position above with it, not when
+/// the proof's rows are written (math_god, 2-Jan-2027), unless the proof has
+/// no margin left for a quiet move.
+#[test]
+fn the_position_above_closes_with_the_proof() {
+    for (counter, closes) in [(Some(99), true), (Some(0), false), (None, false)] {
+        let mut g = MemGraph::new();
+        let p = position(&mut g);
+        // Before 2...Qf6, with that reply alone.
+        let before = NewPosition::from_fen("rnbqkbnr/pppp1ppp/8/4p3/3P4/5N2/PPP1PPPP/RNBQKB1R b KQkq - 0 2").unwrap();
+        let above = av2_expand::get_or_create_position(&mut g, &before, None).unwrap().0;
+        g.set_children(above, &[Edge { child: p, mv: Move::parse("d8f6").unwrap() }]).unwrap();
+        let mut c = g.core(above);
+        c.set_flag(F_EXPANDED, true);
+        g.put_core(above, c).unwrap();
+        let mut h = H::new();
+        h.apply(&mut g, p, &Report { highest_counter: counter, ..report(true, 16, 0) });
+        assert_eq!(g.core(p).slack(), counter.map(|n| n as u8));
+        let c = g.core(above);
+        assert_eq!(c.is_open(), !closes, "{counter:?}");
+        if closes {
+            assert_eq!((c.status(), c.closure(), c.mate(), c.slack()), (Status::WhiteWin, Closure::Minimax, Some(32), Some(98)));
+            assert!(h.rec.closed.iter().any(|n| n.pos == above));
+        }
+    }
 }
 
 #[test]

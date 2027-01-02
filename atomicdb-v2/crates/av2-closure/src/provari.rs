@@ -6,7 +6,10 @@
 //! - An open position closes as `closure = SOLVE`, `proof = PROVARI`, the win
 //!   of the proof's attacker, whoever is to move: with the other side to move
 //!   the proof has every reply.  `mate_in` = `M<=moves` (in plies) or, when its
-//!   lines may end in the tablebases, no mate distance.
+//!   lines may end in the tablebases, no mate distance.  The highest 50-move
+//!   counter that the check names is its margin, so that the positions above
+//!   close with it and not when the proof's rows are written, up to a minute
+//!   later (math_god, 2-Jan-2027).
 //! - A position already won by the attacker takes the proof's bound when it
 //!   is lower than the one it holds (or it holds none), as a PROVARI closure
 //!   of the same status; otherwise the proof is recorded and changes nothing
@@ -26,7 +29,7 @@ use av2_model::record::{F_EXPANDED, NO_MATE, NO_SLACK};
 use av2_model::{BlobRef, Closure, GraphWrite, PosId, Proof};
 use av2_prepare::provari_check::Report;
 use av2_rules::climb::{ClimbEnv, climb};
-use av2_rules::conv::{closure_is_independent, mate_moves_to_plies};
+use av2_rules::conv::{CLOCK_SLACK_MAX, closure_is_independent, mate_moves_to_plies};
 use av2_rules::read::{by_provari, proof_length, set_proof_length};
 use serde_json::{Value, json};
 
@@ -114,6 +117,7 @@ pub fn apply_provari(g: &mut dyn GraphWrite, env: &mut ClimbEnv, out: &mut Out, 
     // The bound in plies (`_mate_moves_to_plies`); none when a line may end
     // in the tablebases.
     let plies = r.bound().map(|m| mate_moves_to_plies(m as i64, r.attacker_white, stm_white).min(NO_MATE as i64 - 1) as u16);
+    let margin = r.highest_counter.map(|n| n.min(CLOCK_SLACK_MAX.into()) as u8);
     let mut s = ProvariSummary::default();
     let refuse = |out: &mut Out, s: &mut ProvariSummary, reason: String| {
         out.event("PROVARI_REJECTED", payload(key.clone(), p, vec![("reason", json!(reason)), ("stage", json!("tree"))]));
@@ -122,6 +126,7 @@ pub fn apply_provari(g: &mut dyn GraphWrite, env: &mut ClimbEnv, out: &mut Out, 
     if c.is_open() {
         c.set_status(win, Closure::Solve, Proof::Provari);
         c.mate_in = plies.unwrap_or(NO_MATE);
+        c.clock_slack = margin.unwrap_or(NO_SLACK);
         g.put_core(p.pos, c)?;
         set_proof_length(g, p.pos, plies)?;
         let mut extra = provenance(p);
@@ -133,11 +138,9 @@ pub fn apply_provari(g: &mut dyn GraphWrite, env: &mut ClimbEnv, out: &mut Out, 
         refuse(out, &mut s, reason);
         return Ok(s);
     } else if !matches!(c.closure(), Closure::Terminal | Closure::Tb) && plies.is_some_and(|b| c.mate().is_none_or(|m| b < m)) {
-        // The margin of a closure without a proof of its own goes with it;
-        // `proof_rows` writes the proof's.
-        if !closure_is_independent(&c) {
-            c.clock_slack = NO_SLACK;
-        }
+        // The margin of a closure without a proof of its own goes with it.
+        let own = if closure_is_independent(&c) { c.slack() } else { None };
+        c.clock_slack = own.max(margin).unwrap_or(NO_SLACK);
         c.set_status(win, Closure::Solve, Proof::Provari);
         c.mate_in = plies.unwrap();
         g.put_core(p.pos, c)?;
